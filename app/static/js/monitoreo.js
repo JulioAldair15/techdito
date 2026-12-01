@@ -554,7 +554,8 @@
                     dato('GPS', o.gps === false ? 'Apagado' : (o.gps ? 'Encendido' : '—')),
                     dato('RED', o.red || '—'),
                     dato('CELULAR', o.modelo || '—'),
-                    dato('APP', o.version || '—')
+                    dato('APP', o.version || '—'),
+                    dato('CUENTA ATADA A', o.vinculo_modelo ? (o.vinculo_modelo + (o.vinculado_el ? ' · ' + o.vinculado_el.slice(0, 10) : '')) : 'Sin vincular')
                 ]),
                 el('div', { class: 'mo-acc' }, [
                     el('button', { type: 'button', class: 'mo-b mo-prim', onclick: function () { self.mapa.closePopup(); self.verRecorrido(o.id); } },
@@ -563,7 +564,10 @@
                         href: 'https://www.google.com/maps/search/?api=1&query=' + o.lat + ',' + o.lon }, [icono('fa-map-marked-alt'), 'Google Maps']),
                     el('button', { type: 'button', class: 'mo-b mo-peligro' + (o.alerta ? ' mo-on' : ''),
                         onclick: function () { self.alternarAlerta(o); } },
-                        [icono(o.alerta ? 'fa-shield-alt' : 'fa-exclamation-triangle'), o.alerta ? 'Quitar modo robo' : 'Marcar robado / perdido'])
+                        [icono(o.alerta ? 'fa-shield-alt' : 'fa-exclamation-triangle'), o.alerta ? 'Quitar modo robo' : 'Marcar robado / perdido']),
+                    o.vinculo_modelo ? el('button', { type: 'button', class: 'mo-b',
+                        onclick: function () { self.liberarEquipo(o); } },
+                        [icono('fa-unlink'), 'Liberar equipo']) : null
                 ])
             ]);
             return caja;
@@ -588,6 +592,17 @@
             if (!window.confirm(msg)) return;
             try {
                 await pedir('/api/monitoreo/alerta', { method: 'POST', body: JSON.stringify({ usuario: o.id, activa: activar }) });
+                this.mapa.closePopup();
+                await this.cargarVivo(false);
+            } catch (e) {
+                window.alert(e.message);
+            }
+        },
+
+        liberarEquipo: async function (o) {
+            if (!window.confirm('¿Liberar el equipo de ' + o.nombre + '?\n\nSu cuenta quedará desvinculada y podrá iniciar sesión en un celular nuevo. El próximo celular donde entre quedará vinculado.')) return;
+            try {
+                await pedir('/api/monitoreo/desvincular', { method: 'POST', body: JSON.stringify({ usuario: o.id }) });
                 this.mapa.closePopup();
                 await this.cargarVivo(false);
             } catch (e) {
