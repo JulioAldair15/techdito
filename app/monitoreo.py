@@ -279,6 +279,15 @@ def registrar_monitoreo(app, db, Usuario, cfg=None):
         alerta_desde = db.Column(db.DateTime, nullable=True)
         alerta_por = db.Column(db.String(80), nullable=True)
 
+    class VinculoDispositivo(db.Model):
+        # Una cuenta queda atada a un solo celular (identificado por device_id).
+        __tablename__ = "vinculo_dispositivo"
+        id_usuario = db.Column(db.Integer, primary_key=True, autoincrement=False)
+        device_id = db.Column(db.String(120), nullable=False)
+        modelo = db.Column(db.String(80), nullable=True)
+        vinculado_el = db.Column(db.DateTime, nullable=True)
+        ultimo_acceso = db.Column(db.DateTime, nullable=True)
+
     estado_tablas = {"ok": False}
     limpieza = {"ultima": 0.0}
 
@@ -288,6 +297,7 @@ def registrar_monitoreo(app, db, Usuario, cfg=None):
         try:
             UbicacionOperario.__table__.create(bind=db.engine, checkfirst=True)
             EstadoDispositivo.__table__.create(bind=db.engine, checkfirst=True)
+            VinculoDispositivo.__table__.create(bind=db.engine, checkfirst=True)
             estado_tablas["ok"] = True
         except Exception:
             log.exception("Monitoreo: no se pudieron crear/verificar las tablas")
@@ -321,6 +331,28 @@ def registrar_monitoreo(app, db, Usuario, cfg=None):
         except SQLAlchemyError:
             db.session.rollback()
             log.exception("Monitoreo: no se pudieron borrar los recorridos antiguos")
+
+    def revisar_vinculo(u, device_id, modelo):
+        """'ok' (mismo equipo), 'nuevo' (recien vinculado) u 'otro' (cuenta en otro celular).
+        Si no llega device_id (app vieja), no bloquea: devuelve 'ok'."""
+        device_id = str(device_id or "").strip()[:120]
+        if not device_id:
+            return "ok", None
+        ahora = ahora_lima()
+        v = VinculoDispositivo.query.get(u.id_usuario)
+        if v is None:
+            v = VinculoDispositivo(id_usuario=u.id_usuario, device_id=device_id,
+                                   modelo=(modelo or "")[:80], vinculado_el=ahora, ultimo_acceso=ahora)
+            db.session.add(v)
+            db.session.commit()
+            return "nuevo", v.modelo
+        if v.device_id == device_id:
+            v.ultimo_acceso = ahora
+            if modelo:
+                v.modelo = str(modelo)[:80]
+            db.session.commit()
+            return "ok", v.modelo
+        return "otro", v.modelo
 
     def usuario_web():
         uid = session.get("user_id")
@@ -387,6 +419,10 @@ def registrar_monitoreo(app, db, Usuario, cfg=None):
             if not valido:
                 return jsonify({"success": False, "error": "Usuario o contraseña incorrectos."}), 401
             asegurar_tablas()
+            estado_v, modelo_v = revisar_vinculo(u, datos.get("device_id"), datos.get("modelo"))
+            if estado_v == "otro":
+                return jsonify({"success": False, "estado": "otro",
+                                "error": "Tu cuenta está activa en otro celular."}), 403
             token = firmador.dumps({"u": u.id_usuario, "h": huella_clave(u)})
             log.info("[MONITOREO] pase de ubicación entregado a %s (id %s)", u.user, u.id_usuario)
             return jsonify({"success": True, "token": token, "user_id": u.id_usuario,
@@ -447,6 +483,63 @@ def registrar_monitoreo(app, db, Usuario, cfg=None):
             return jsonify({"success": False, "error": "No se pudo guardar la ubicación."}), 500
 
     # ------------------------------------------------------------------ WEB
+    @app.route("/api/movil/vincular", methods=["POST"])
+    def monitoreo_movil_vincular():
+        """Al iniciar sesión, la app pregunta si esta cuenta puede usarse en ESTE celular."""
+        try:
+            datos = request.get_json(silent=True) or {}
+            nombre = str(datos.get("user") or "").strip()
+            clave = str(datos.get("password") or "")
+            if not nombre or not clave:
+                return jsonify({"success": False, "error": "Falta el usuario o la contraseña."}), 400
+            u = Usuario.query.filter_by(user=nombre).first()
+            valido = False
+            if u is not None and u.contraseña:
+                try:
+                    valido = check_password_hash(u.contraseña, clave)
+                except Exception:
+                    valido = False
+            if not valido:
+                return jsonify({"success": False, "error": "Usuario o contraseña incorrectos."}), 401
+            asegurar_tablas()
+            estado_v, modelo_v = revisar_vinculo(u, datos.get("device_id"), datos.get("modelo"))
+            if estado_v == "otro":
+                log.warning("[VINCULO] %s intentó entrar desde otro celular (registrado: %s)",
+                            u.user, modelo_v)
+                return jsonify({"success": True, "estado": "otro", "modelo": modelo_v,
+                                "mensaje": ("Tu cuenta ya está activa en otro celular%s. "
+                                            "Pide a tu supervisor que la libere." %
+                                            ((" (" + modelo_v + ")") if modelo_v else ""))}), 200
+            return jsonify({"success": True, "estado": estado_v}), 200
+        except Exception:
+            db.session.rollback()
+            log.error("Vínculo de dispositivo:\n%s", traceback.format_exc())
+            # No bloquear por un error del servidor
+            return jsonify({"success": True, "estado": "error"}), 200
+
+    @app.route("/api/monitoreo/desvincular", methods=["POST"])
+    def monitoreo_desvincular():
+        yo = usuario_web()
+        if yo is None:
+            return jsonify({"success": False, "error": "Sesión expirada. Inicia sesión nuevamente."}), 401
+        if not puede_monitorear(yo, conf):
+            return sin_permiso()
+        try:
+            datos = request.get_json(silent=True) or {}
+            uid = int(datos.get("usuario") or 0)
+            v = VinculoDispositivo.query.get(uid)
+            if v is not None:
+                db.session.delete(v)
+                db.session.commit()
+            log.warning("[VINCULO] %s liberó el equipo del usuario %s", yo.user, uid)
+            return jsonify({"success": True}), 200
+        except (ValueError, TypeError):
+            return jsonify({"success": False, "error": "Datos no válidos."}), 400
+        except Exception:
+            db.session.rollback()
+            log.error("Desvincular:\n%s", traceback.format_exc())
+            return jsonify({"success": False, "error": "No se pudo liberar el equipo."}), 500
+
     @app.route("/api/monitoreo/en_vivo", methods=["GET"])
     def monitoreo_en_vivo():
         yo = usuario_web()
@@ -461,6 +554,7 @@ def registrar_monitoreo(app, db, Usuario, cfg=None):
             estados = EstadoDispositivo.query.all()
             ids = [e.id_usuario for e in estados]
             usuarios = {x.id_usuario: x for x in Usuario.query.filter(Usuario.id_usuario.in_(ids)).all()} if ids else {}
+            vinculos = {x.id_usuario: x for x in VinculoDispositivo.query.filter(VinculoDispositivo.id_usuario.in_(ids)).all()} if ids else {}
             salida = []
             for e in estados:
                 u = usuarios.get(e.id_usuario)
@@ -482,6 +576,9 @@ def registrar_monitoreo(app, db, Usuario, cfg=None):
                     "gps": e.gps_activo, "red": e.red, "version": e.version_app, "modelo": e.modelo,
                     "alerta": bool(e.alerta),
                     "alerta_desde": e.alerta_desde.strftime("%Y-%m-%d %H:%M") if e.alerta_desde else None,
+                    "vinculo_modelo": vinculos[e.id_usuario].modelo if e.id_usuario in vinculos else None,
+                    "vinculado_el": (vinculos[e.id_usuario].vinculado_el.strftime("%Y-%m-%d %H:%M")
+                                     if e.id_usuario in vinculos and vinculos[e.id_usuario].vinculado_el else None),
                 })
             salida.sort(key=lambda x: (not x["alerta"], x["estado"] != "en_linea", x["nombre"]))
             return jsonify({"success": True, "ahora": ahora.strftime("%Y-%m-%d %H:%M:%S"),
@@ -562,4 +659,4 @@ def registrar_monitoreo(app, db, Usuario, cfg=None):
             log.error("Monitoreo alerta:\n%s", traceback.format_exc())
             return jsonify({"success": False, "error": "No se pudo cambiar el modo robo."}), 500
 
-    return UbicacionOperario, EstadoDispositivo
+    return UbicacionOperario, EstadoDispositivo, VinculoDispositivo
