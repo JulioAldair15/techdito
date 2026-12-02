@@ -1,12 +1,12 @@
 import os
-from flask import g, Flask, after_this_request, render_template, request, redirect, url_for, flash, session, jsonify, send_file, current_app, send_from_directory, render_template, make_response
+from flask import Flask, after_this_request, render_template, request, redirect, url_for, flash, session, jsonify, send_file, current_app, send_from_directory, render_template, make_response
 from .models import Usuario, Empleado, DataCatastroV2, RegistroTrabajo, EmpleadoLectura, EmpleadoDistribucion, EmpleadoInspecciones, EmpleadoCatastro, EmpleadoPersuasivas, EmpleadoMedidores, EmpleadoRecaudacion, EmpleadoAdministrativo, EmpleadoNorte, ReporteLectura, AuditoriaAcceso ,CargaDia, MaterialAsignado, CargaEjecutada, MaterialDevuelto,Remuneracion, DatosBancarios, BeneficioSocial, DocumentoEmpleado, Imagen, Categoria, Producto, Proveedor, Entrada, Salida, MovimientoDetalle, InventarioAuditoria, UnidadMedida, MatrizValidacion, Carta, Produccion, CoordenadasCatastro, CargaDiaria, BitacoraAlmacen, Digitacion, OperadorAlias, CoordenadaManual, CoordenadaGisSedalib, FotoFecha
 from flask_bcrypt import check_password_hash 
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy import func, case
 from app import app, db
 from datetime import datetime, timedelta, date
-from sqlalchemy import extract, or_, and_, text
+from sqlalchemy import extract, or_, and_, text 
 from calendar import monthrange
 import traceback  # Importamos para imprimir detalles de errores
 # from barcode import Code128
@@ -99,7 +99,6 @@ import click
 
 from decimal import Decimal
 from sqlalchemy import inspect as sa_inspect
-
 from sqlalchemy.exc import IntegrityError
 
 app.config['PERMANENT_SESSION_LIFETIME'] = timedelta(minutes=30)
@@ -967,6 +966,30 @@ def filtrar_empleados_añadir():
     empleados = Empleado.query.filter(Empleado.estado != 'CESADO').all()
     return jsonify([_empleado_basico(e) for e in empleados])
  
+ 
+# ============================================================================
+# CONTROL DE PERIODOS DE REGISTRO (26 de un mes al 25 del siguiente)
+# ----------------------------------------------------------------------------
+# Regla automática: solo se puede registrar/eliminar asistencia de fechas que
+# pertenecen al periodo EN CURSO (según la fecha de hoy en Lima).
+# Excepciones (solo ADMINS_PERIODO):
+#   - Reabrir un periodo por 24/48/72 h  -> se vuelve a cerrar solo.
+#   - Cerrar un periodo antes de tiempo.
+#   - Volver a automático.
+#
+# Nombre del periodo = mes en que TERMINA:  '2026-09' = 26/08/2026 al 25/09/2026
+#
+# Tabla necesaria (ejecutar una vez en MySQL):
+#   CREATE TABLE periodo_asistencia (
+#       id              INT AUTO_INCREMENT PRIMARY KEY,
+#       periodo         CHAR(7)      NOT NULL UNIQUE,
+#       modo            VARCHAR(10)  NOT NULL,          -- 'ABIERTO' | 'CERRADO'
+#       abierto_hasta   DATETIME     NULL,
+#       motivo          VARCHAR(255) NULL,
+#       actualizado_por VARCHAR(100) NULL,
+#       actualizado_en  DATETIME     NULL
+#   ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+# ============================================================================
 import re
 from datetime import date, timedelta
 try:
@@ -1145,6 +1168,14 @@ def api_cambiar_periodo():
         db.session.rollback()
         return jsonify({'success': False, 'message': f'Error en la base de datos: {e}'}), 500
  
+ 
+# ----------------------------------------------------------------------------
+# LIMPIEZA DE DUPLICADOS (comando de consola, no es una ruta web)
+#   Simulación:  flask limpiar-duplicados-asistencia
+#   Aplicar:     flask limpiar-duplicados-asistencia --aplicar
+# Conserva por cada (empleado, fecha) el registro más completo; si empatan,
+# el más reciente (id más alto).
+# ----------------------------------------------------------------------------
 @app.cli.command('limpiar-duplicados-asistencia')
 @click.option('--aplicar', is_flag=True, help='Borra de verdad (sin esto solo muestra lo que haría).')
 def limpiar_duplicados_asistencia(aplicar):
@@ -1181,7 +1212,7 @@ def limpiar_duplicados_asistencia(aplicar):
         print("\n".join(sentencias))
     else:
         print("\nPara aplicar:  flask limpiar-duplicados-asistencia --aplicar")
-   
+ 
 
 
 ##ADMINISTRATIVO
@@ -4742,11 +4773,18 @@ def handle_renombrar():
     data = request.get_json()
     folder_path = data.get('path')
     
+    # --- PRINTS DE DEPURACIÓN ---
+    print("----------------------------------------")
+    print(f"[DEBUG] Ruta recibida del cliente: {folder_path}")
+    print(f"[DEBUG] ¿La ruta existe?: {os.path.exists(folder_path) if folder_path else False}")
+    print(f"[DEBUG] ¿Es un directorio válido?: {os.path.isdir(folder_path) if folder_path else False}")
+    print("----------------------------------------")
+    
     if folder_path and os.path.isdir(folder_path):
         resultados = renombrar_con_ia_total(folder_path)
         return jsonify(resultados)
     else:
-        return jsonify([{"status": "ERROR", "message": "⛔ ERROR: Ruta inválida."}])
+        return jsonify([{"status": "ERROR", "message": f"⛔ ERROR: Ruta inválida ({folder_path})."}])
 
 
 @app.route('/api/guardar_carga_dia', methods=['POST'])
@@ -4905,183 +4943,373 @@ OUTPUT_DIR = 'temp_dbf_output'
 if not os.path.exists(OUTPUT_DIR):
     os.makedirs(OUTPUT_DIR)
 
+TEMPLATE_DBF_PATH = r'C:\RADIAN\ASISTENCIAS\app\templates_excel\PLANTILLA_VL229082023.dbf'
+
+
+
+# 2. Carpeta temporal para guardar los DBF antes de zippear
+
+OUTPUT_DIR = 'temp_dbf_output'
+
+if not os.path.exists(OUTPUT_DIR):
+
+    os.makedirs(OUTPUT_DIR)
+
+
+
 # --- RUTA 1 (NUEVA VERSIÓN): PREVISUALIZAR CON GRUPOS ---
+
 @app.route('/previsualizar-dbf', methods=['POST'])
+
 def previsualizar_dbf():
+
     try:
+
         if 'archivo' not in request.files:
+
             return jsonify({'error': 'No se encontró el archivo Excel.'}), 400
-        
+
+       
+
         file = request.files['archivo']
-        fecha_seleccionada_str = request.form['fecha'] 
-        
+
+        fecha_seleccionada_str = request.form['fecha']
+
+       
+
         # Leemos el Excel, forzando que TODO se lea como STRING (texto)
+
         df = pd.read_excel(file, skiprows=5, dtype=str)
-        
+
+       
+
         df = df.drop(columns=['T', 'U', 'V'], errors='ignore')
+
         df = df.dropna(how='all')
 
+
+
         # Convertimos la fecha seleccionada por el usuario a un string dd/mm/YYYY
+
         fecha_obj_seleccionada = datetime.strptime(fecha_seleccionada_str, '%Y-%m-%d')
+
         df['FECNOTIMED'] = fecha_obj_seleccionada.strftime('%d/%m/%Y')
-        
+
+       
+
         # --- LÓGICA DE AGRUPACIÓN (COMO EN LA FUNCIÓN DE DESCARGA) ---
+
         columna_filtro = 'CICLOREAL' # Basado en tus logs
-        
+
+       
+
         if columna_filtro not in df.columns:
+
              return jsonify({'error': f'No se encontró la columna de filtro "{columna_filtro}" en el Excel.'}), 400
-        
+
+       
+
         grupos_unicos = df[columna_filtro].dropna().unique()
-        
+
+       
+
         # ¡IMPORTANTE! Creamos un diccionario para guardar los datos por grupo
+
         data_por_grupo = {}
 
+
+
         for grupo in grupos_unicos:
+
             df_partido = df[df[columna_filtro] == grupo].copy()
-            
+
+           
+
             # --- Preparamos los datos para JSON ---
+
             df_partido['LECTURA'] = pd.to_numeric(df_partido['LECTURA'], errors='coerce')
-            
+
+           
+
             # Convertimos el DataFrame DE ESTE GRUPO a JSON
+
             data_para_json = df_partido.fillna('').to_dict(orient='records')
-            
+
+           
+
             # Lo añadimos al diccionario principal
+
             data_por_grupo[str(grupo)] = data_para_json # Usamos str(grupo) para la clave JSON
-        
+
+       
+
         # Devolvemos el diccionario de grupos
+
         # Ejemplo: {"21": [...datos...], "22": [...datos...]}
+
         return jsonify(data_por_grupo)
 
+
+
     except Exception as e:
+
         print(f"Error grave en /previsualizar-dbf: {e}")
+
         return jsonify({'error': str(e)}), 500
 
 
 
 
+
+
+
+
+
 # --- RUTA 2 (MODIFICADA): TU CÓDIGO FUNCIONAL PARA DESCARGAR EL ZIP ---
+
 @app.route('/descargar-dbf', methods=['POST'])
+
 def descargar_dbf():
     # Este es el código que me enviaste y que funciona perfectamente
+
     try:
+
         if 'archivo' not in request.files:
+
             return jsonify({'error': 'No se encontró el archivo Excel.'}), 400
-        
+
+       
+
         file = request.files['archivo']
-        fecha_seleccionada_str = request.form['fecha'] 
-        
+
+        fecha_seleccionada_str = request.form['fecha']
+
+       
+
         if not os.path.exists(TEMPLATE_DBF_PATH):
+
              return jsonify({'error': 'No se encontró el archivo de plantilla DBF en el servidor.'}), 500
 
+
+
         # --- 1. PROCESAMIENTO DE EXCEL ---
+
         df = pd.read_excel(file, skiprows=5, dtype=str)
-        
+
+       
+
         print("\nDEBUG 1: Nombres de columna leídos del EXCEL:", list(df.columns))
 
+
+
         df = df.drop(columns=['T', 'U', 'V'], errors='ignore')
+
         df = df.dropna(how='all')
 
+
+
         fecha_obj_seleccionada = datetime.strptime(fecha_seleccionada_str, '%Y-%m-%d').date()
+
         df['FECNOTIMED'] = fecha_obj_seleccionada
-        
+
+       
+
         # --- 2. DIVISIÓN DEL EXCEL ---
-        columna_filtro = 'CICLOREAL' 
-        
+
+        columna_filtro = 'CICLOREAL'
+
+       
+
         if columna_filtro not in df.columns:
+
              return jsonify({'error': f'No se encontró la columna de filtro "{columna_filtro}" en el Excel.'}), 400
-        
+
+       
+
         grupos_unicos = df[columna_filtro].dropna().unique()
+
         dataframes_partidos = {}
+
         for grupo in grupos_unicos:
+
             dataframes_partidos[grupo] = df[df[columna_filtro] == grupo].copy()
+
+
 
         archivos_dbf_generados = []
 
+
+
         # --- 3. LÓGICA DBF CON CORRECCIÓN DE TIPO ---
+
         with dbf.Table(TEMPLATE_DBF_PATH) as plantilla:
+
             lista_campos_dbf = [f.lower() for f in plantilla.field_names]
+
+
 
         print(f"DEBUG 2 (Simplificado): Campos detectados en DBF: {lista_campos_dbf}")
 
+
+
         for grupo, df_partido in dataframes_partidos.items():
-            
+
+           
+
             dbf_filename = f'resultado_{grupo}.dbf'
+
             dbf_filepath = os.path.join(OUTPUT_DIR, dbf_filename)
-            
+
+           
+
             shutil.copy(TEMPLATE_DBF_PATH, dbf_filepath)
-            
+
+           
+
             dbf_table = dbf.Table(dbf_filepath)
+
             dbf_table.open(dbf.READ_WRITE)
+
             dbf_table.zap()
-            
+
+           
+
             col_map = {}
+
             for col_excel in df_partido.columns:
+
                 if col_excel.lower() in lista_campos_dbf:
+
                     col_map[col_excel.lower()] = col_excel
 
+
+
             print(f"\n--- DEBUG 3 (Grupo {grupo}): Mapeo de columnas (DBF -> Excel) ---")
+
             print(col_map)
 
+
+
             for index, fila_excel in df_partido.iterrows():
-                
+
+               
+
                 nuevo_registro = {}
-                
+
+               
+
                 for campo_dbf_lower, col_excel_original in col_map.items():
-                    
+
+                   
+
                     valor = fila_excel[col_excel_original]
-                    
+
+                   
+
                     if pd.isna(valor) or valor in (None, 'None', ''):
+
                         nuevo_registro[campo_dbf_lower] = None
+
                         continue
 
+
+
                     try:
+
                         if campo_dbf_lower == 'fecnotimed':
+
                             nuevo_registro[campo_dbf_lower] = valor
+
                         elif campo_dbf_lower == 'fchinsreal':
+
                             nuevo_registro[campo_dbf_lower] = datetime.strptime(str(valor), '%d/%m/%Y').date()
+
                         elif campo_dbf_lower == 'lectura':
+
                             nuevo_registro[campo_dbf_lower] = float(valor)
+
                         else:
+
                             # --- CORRECCIÓN AQUÍ ---
+
                             val_str = str(valor)
+
                             # Si el texto supera los 254 caracteres, lo cortamos
+
                             if len(val_str) > 254:
-                                val_str = val_str[:254] 
-                            
+
+                                val_str = val_str[:254]
+
+                           
+
                             nuevo_registro[campo_dbf_lower] = val_str
 
+
+
                     except Exception as e:
+
                         print(f"  -> Advertencia: No se pudo convertir '{valor}' para el campo '{campo_dbf_lower}'. Error: {e}")
+
                         nuevo_registro[campo_dbf_lower] = None
 
+
+
                 if nuevo_registro:
+
                     try:
+
                         dbf_table.append(nuevo_registro)
+
                     except Exception as e:
+
                         print(f"¡ERROR AL ANEXAR! {e}. Datos: {nuevo_registro}")
 
+
+
             dbf_table.close()
+
             archivos_dbf_generados.append(dbf_filepath)
 
+
+
         # 4. Comprimir y enviar
+
         if not archivos_dbf_generados:
+
             return jsonify({'error': 'No se generaron archivos, revise los datos del Excel.'}), 500
 
+
+
         zip_io = io.BytesIO()
+
         with zipfile.ZipFile(zip_io, 'w', zipfile.ZIP_DEFLATED) as zf:
+
             for f_path in archivos_dbf_generados:
+
                 zf.write(f_path, os.path.basename(f_path))
+
                 os.remove(f_path)
-                
+
+               
+
         zip_io.seek(0)
 
+
+
         return send_file(zip_io,
+
                          mimetype='application/zip',
+
                          as_attachment=True,
+
                          download_name='conversiones_dbf.zip')
 
+
+
     except Exception as e:
+
         print(f"Error grave en /descargar-dbf: {e}")
+
         return jsonify({'error': str(e)}), 500
 
 
@@ -7265,7 +7493,7 @@ def obtener_siguiente_codigo(id_cat):
     total_productos = Producto.query.filter_by(id_categoria=id_cat).count()
     codigo_final = f"{categoria.codigo_prefijo}-{str(total_productos + 1).zfill(4)}"
     return jsonify({"success": True, "codigo": codigo_final})
- 
+
  
 def _query_kardex_filtrada(tipo, search, fecha_inicio, fecha_fin):
     """Misma consulta para la pantalla y para el Excel del kardex."""
@@ -7310,7 +7538,7 @@ def _query_kardex_filtrada(tipo, search, fecha_inicio, fecha_fin):
  
     return query.order_by(MovimientoDetalle.id_movimiento.desc())
  
-
+ 
 def _ultima_entrada_por_producto(ids_productos=None):
     """
     Devuelve {id_producto: fila} con la última entrada de cada producto.
@@ -7783,7 +8011,6 @@ def api_historico_kardex():
  
     except Exception as e:
         return error_interno(e)
-
  
  
 @app.route('/almacen/api/exportar-excel-kardex', methods=['GET'])
@@ -8186,8 +8413,8 @@ def agregar_unidad():
         return jsonify({'mensaje': 'Unidad guardada', 'unidad': nombre}), 201
     except Exception as e:
         return error_interno(e)
- 
- 
+
+
 def _siguiente_codigo(prefijo):
     codigos = (db.session.query(Producto.codigo_identificador)
                .filter(Producto.codigo_identificador.like(f"{prefijo}-%")).all())
@@ -8839,6 +9066,7 @@ def api_bitacora():
         })
     except Exception as e:
         return error_interno(e)
+ 
 
 
 ##### MODULO DE REVALIDACION DE LECTURAS #####
@@ -10066,7 +10294,6 @@ def _resumen_referencias(carta):
         "ids": sorted(r.id for r in refs),
         "numeros": ", ".join(r.numero_carta for r in refs) or "-"
     }
- 
 
 # ---------------------------------------------------------
 # 2. GUARDAR CARTA Y ARMAR EL HILO
@@ -10167,6 +10394,7 @@ def registrar_carta():
         traceback.print_exc()
         return error_interno(e)
 
+
 # ==============================================================================
 # LISTAR CARTAS
 # ==============================================================================
@@ -10236,6 +10464,7 @@ def listar_cartas_basico():
     except Exception as e:
         return error_interno(e)
 
+
 # IVARGAS - 11/07/2026
 # ========================================
 @app.route('/api/cartas/documento/<int:carta_id>', methods=['GET'])
@@ -10257,7 +10486,7 @@ def obtener_documento_carta(carta_id):
  
     except Exception as e:
         return error_interno(e)
-
+    
 
 @app.route('/api/cartas/descargar/<int:carta_id>', methods=['GET'])
 @requiere_login
@@ -10278,6 +10507,7 @@ def descargar_carta(carta_id):
  
     except Exception as e:
         return error_interno(e)
+ 
 
 
 @app.route('/api/cartas/eliminar/<int:carta_id>', methods=['DELETE'])
@@ -10482,7 +10712,7 @@ def obtener_hilo_carta(carta_id):
  
     except Exception as e:
         return error_interno(e)
-
+    
 
 @app.route('/api/cartas/detalle/<int:carta_id>', methods=['GET'])
 @requiere_login
@@ -10536,7 +10766,6 @@ def bitacora_de_carta(carta_id):
  
     except Exception as e:
         return error_interno(e)
-
 
 
 ######## PRODUCCION ########
@@ -11419,18 +11648,6 @@ def api_filtros_digitacion():
         app.logger.exception("Error cargando filtros de digitación")
         return jsonify({'analistas': []})
 
-def areas_del_filtro(data):
-    """Lista de áreas a filtrar, o [] si no hay filtro.
-    Acepta 'areas' (lista) y 'area' (texto) para no romper lo anterior."""
-    areas = data.get('areas')
-    if not areas:
-        una = data.get('area')
-        areas = [una] if una else []
-    if isinstance(areas, str):
-        areas = [a.strip() for a in areas.split(',')]
-    return [a.strip() for a in areas
-            if a and str(a).strip().upper() not in ('TODAS', 'TODOS', '')]
-    
 
 # ========================================================
 # DICCIONARIO MAESTRO DE METAS POR ACTIVIDAD
@@ -11765,6 +11982,18 @@ def generar_matriz():
     except Exception as e:
         app.logger.exception(f"[MATRIZ] Error generando la matriz: {e}")
         return jsonify({"error": "Error interno"}), 500
+
+def areas_del_filtro(data):
+    """Lista de áreas a filtrar, o [] si no hay filtro.
+    Acepta 'areas' (lista) y 'area' (texto) para no romper lo anterior."""
+    areas = data.get('areas')
+    if not areas:
+        una = data.get('area')
+        areas = [una] if una else []
+    if isinstance(areas, str):
+        areas = [a.strip() for a in areas.split(',')]
+    return [a.strip() for a in areas
+            if a and str(a).strip().upper() not in ('TODAS', 'TODOS', '')]
 
 def detectar_orden_dig_fecha(muestras):
     """
@@ -17165,3 +17394,9 @@ registrar_rutas(app, db, CoordenadasCatastro, DataCatastroV2)
 # Monitoreo de operarios: ubicación que manda la app móvil (ver monitoreo.py)
 from .monitoreo import registrar_monitoreo
 registrar_monitoreo(app, db, Usuario)
+
+# Asistencia con marcación real: marcación desde la app, permisos y banco de horas
+# (ver asistencia_movil.py). No reemplaza a las tablas de planilla: las alimenta.
+from .asistencia_movil import registrar_asistencia
+registrar_asistencia(app, db, Usuario, Empleado, es_feriado=es_feriado_peru,
+                     areas=ASISTENCIA_AREAS, bloqueo_periodo=_mensaje_periodo_bloqueado)
