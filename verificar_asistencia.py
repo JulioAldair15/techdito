@@ -1,0 +1,722 @@
+# -*- coding: utf-8 -*-
+"""
+VERIFICACION DEL MODULO DE ASISTENCIA
+=====================================
+Comprueba las reglas de asistencia SIN tocar la base de datos de produccion:
+arma una base sqlite temporal, la usa y la borra sola.
+
+    python verificar_asistencia.py
+
+Cada linea "OK" de abajo es una regla escrita: tolerancia de ingreso, permiso de
+ingreso tarde, sobretiempo, compensacion con el banco de horas, olvido de salida,
+domingo trabajado, turno nocturno, otro celular, ubicacion simulada, etc.
+Conviene correrlo cada vez que se cambie una regla, para ver que no se rompio otra.
+"""
+import base64
+import importlib.util
+import os
+import sys
+from datetime import date, datetime, time as hora_t, timedelta
+
+AQUI = os.path.dirname(os.path.abspath(__file__))
+RUTA = os.path.join(AQUI, "app", "asistencia_movil.py")
+if not os.path.exists(RUTA):
+    print("No encuentro app/asistencia_movil.py junto a este script.")
+    raise SystemExit(2)
+spec = importlib.util.spec_from_file_location("asistencia_movil", RUTA)
+am = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(am)
+
+fallos = []
+
+
+def chk(nombre, cond, extra=""):
+    print(("  OK   " if cond else "  FALLA") + "  " + nombre + (("  -> " + str(extra)) if extra and not cond else ""))
+    if not cond:
+        fallos.append(nombre)
+
+
+HOY = date(2026, 12, 2)          # miercoles
+PROG = {"laborable": True, "ingreso": "08:00", "salida": "17:00",
+        "refrigerio_inicio": "13:00", "refrigerio_fin": "14:00"}
+
+
+def m(tipo, h, mi=0):
+    return {"tipo": tipo, "fecha_hora": datetime.combine(HOY, hora_t(h, mi))}
+
+
+print("\n=== 1. parse y utilidades ===")
+chk("parse_hora '08:00'", am.parse_hora("08:00") == hora_t(8, 0))
+chk("parse_hora '8:5' invalido -> None", am.parse_hora("ocho") is None)
+chk("parse_hora ya time", am.parse_hora(hora_t(7, 30)) == hora_t(7, 30))
+chk("parse_fecha_hora ISO con T", am.parse_fecha_hora("2026-12-02T14:30") == datetime(2026, 12, 2, 14, 30))
+chk("texto_minutos 125", am.texto_minutos(125) == "2 h 5 min", am.texto_minutos(125))
+chk("texto_minutos 120", am.texto_minutos(120) == "2 h", am.texto_minutos(120))
+chk("texto_minutos 0", am.texto_minutos(0) == "0 min")
+chk("distancia_m ~0", am.distancia_m(-8.11, -79.02, -8.11, -79.02) < 1)
+chk("distancia_m Trujillo-Chepen ~ 100km",
+    90000 < am.distancia_m(-8.1116, -79.0288, -7.2256, -79.4294) < 115000,
+    am.distancia_m(-8.1116, -79.0288, -7.2256, -79.4294))
+
+print("\n=== 2. siguiente_tipo ===")
+chk("dia vacio -> ENTRADA", am.siguiente_tipo([]) == "ENTRADA")
+chk("con entrada -> SALIDA (sin refrigerio)", am.siguiente_tipo(["ENTRADA"], False) == "SALIDA")
+chk("salio a refrigerio -> RET_REFRIG", am.siguiente_tipo(["ENTRADA", "SAL_REFRIG"]) == "RET_REFRIG")
+chk("volvio de refrigerio -> SALIDA", am.siguiente_tipo(["ENTRADA", "SAL_REFRIG", "RET_REFRIG"]) == "SALIDA")
+chk("dia cerrado -> None", am.siguiente_tipo(["ENTRADA", "SALIDA"]) is None)
+chk("salio por permiso -> RET_PERMISO", am.siguiente_tipo(["ENTRADA", "SAL_PERMISO"]) == "RET_PERMISO")
+
+print("\n=== 3. validar_orden ===")
+chk("entrada doble se rechaza", am.validar_orden("ENTRADA", ["ENTRADA"])[0] is False)
+chk("salida sin entrada se rechaza", am.validar_orden("SALIDA", [])[0] is False)
+chk("salida tras entrada se acepta", am.validar_orden("SALIDA", ["ENTRADA"])[0] is True)
+chk("ret_refrig sin sal_refrig se rechaza", am.validar_orden("RET_REFRIG", ["ENTRADA"])[0] is False)
+chk("salida con refrigerio abierto se rechaza",
+    am.validar_orden("SALIDA", ["ENTRADA", "SAL_REFRIG"])[0] is False)
+chk("tipo inventado se rechaza", am.validar_orden("ALMUERZO", ["ENTRADA"])[0] is False)
+chk("marcar tras cerrar el dia se rechaza",
+    am.validar_orden("SAL_REFRIG", ["ENTRADA", "SALIDA"])[0] is False)
+
+print("\n=== 4. calcular_jornada: dia normal ===")
+j = am.calcular_jornada(HOY, PROG, [m("ENTRADA", 7, 58), m("SAL_REFRIG", 13), m("RET_REFRIG", 14), m("SALIDA", 17, 2)])
+chk("estado A", j["estado_sugerido"] == "A", j["estado_sugerido"])
+chk("sin tardanza", j["minutos_tardanza"] == 0, j["minutos_tardanza"])
+chk("sin sobretiempo (2 min < 15)", j["minutos_sobretiempo"] == 0, j["minutos_sobretiempo"])
+chk("refrigerio 60", j["minutos_refrigerio"] == 60, j["minutos_refrigerio"])
+chk("trabajadas 484", j["minutos_trabajados"] == 484, j["minutos_trabajados"])
+chk("no requiere revision", j["requiere_revision"] is False, j["motivo_revision"])
+
+print("\n=== 5. tolerancia y tardanza ===")
+j = am.calcular_jornada(HOY, PROG, [m("ENTRADA", 8, 4), m("SALIDA", 17)])
+chk("4 min dentro de tolerancia", j["minutos_tardanza"] == 0, j["minutos_tardanza"])
+j = am.calcular_jornada(HOY, PROG, [m("ENTRADA", 8, 25), m("SALIDA", 17)])
+chk("25 min = tardanza 25", j["minutos_tardanza"] == 25, j["minutos_tardanza"])
+
+print("\n=== 6. permiso de ingreso tarde ===")
+permisos = [{"tipo": "INGRESO_TARDE", "estado": "APROBADO",
+             "desde": datetime.combine(HOY, hora_t(8, 0)),
+             "hasta": datetime.combine(HOY, hora_t(10, 0)),
+             "minutos_compensados": 0, "estado_planilla": None}]
+j = am.calcular_jornada(HOY, PROG, [m("ENTRADA", 9, 50), m("SALIDA", 17)], permisos)
+chk("llego 9:50 con permiso hasta 10:00 -> sin tardanza", j["minutos_tardanza"] == 0, j["minutos_tardanza"])
+j = am.calcular_jornada(HOY, PROG, [m("ENTRADA", 10, 30), m("SALIDA", 17)], permisos)
+chk("llego 10:30 con permiso hasta 10:00 -> 30 min", j["minutos_tardanza"] == 30, j["minutos_tardanza"])
+
+print("\n=== 7. sobretiempo ===")
+j = am.calcular_jornada(HOY, PROG, [m("ENTRADA", 8), m("SAL_REFRIG", 13), m("RET_REFRIG", 14), m("SALIDA", 19, 30)])
+chk("sobretiempo 150", j["minutos_sobretiempo"] == 150, j["minutos_sobretiempo"])
+chk("marca revision por ratificar", "por ratificar" in (j["motivo_revision"] or ""), j["motivo_revision"])
+
+print("\n=== 8. olvido de salida ===")
+j = am.calcular_jornada(HOY, PROG, [m("ENTRADA", 8)])
+chk("estado sigue A (no F)", j["estado_sugerido"] == "A", j["estado_sugerido"])
+chk("requiere revision", j["requiere_revision"] is True)
+chk("motivo menciona la salida", "salida" in (j["motivo_revision"] or ""), j["motivo_revision"])
+chk("trabajadas 0 sin salida", j["minutos_trabajados"] == 0)
+
+print("\n=== 9. no marco nada: NO se pone F solo ===")
+j = am.calcular_jornada(HOY, PROG, [])
+chk("estado None (lo decide RRHH)", j["estado_sugerido"] is None, j["estado_sugerido"])
+chk("requiere revision", j["requiere_revision"] is True)
+
+print("\n=== 10. permiso de dia completo sin marcaciones ===")
+dia = [{"tipo": "DIA_COMPLETO", "estado": "APROBADO",
+        "desde": datetime.combine(HOY, hora_t(0, 0)),
+        "hasta": datetime.combine(HOY, hora_t(23, 59)),
+        "minutos_compensados": 0, "estado_planilla": "DM"}]
+j = am.calcular_jornada(HOY, PROG, [], dia)
+chk("toma la letra del permiso (DM)", j["estado_sugerido"] == "DM", j["estado_sugerido"])
+
+print("\n=== 11. domingo y feriado ===")
+DOM = date(2026, 12, 6)
+prog_dom = dict(PROG, laborable=False)
+j = am.calcular_jornada(DOM, prog_dom, [{"tipo": "ENTRADA", "fecha_hora": datetime.combine(DOM, hora_t(8, 0))},
+                                        {"tipo": "SALIDA", "fecha_hora": datetime.combine(DOM, hora_t(13, 0))}])
+chk("domingo trabajado -> DT", j["estado_sugerido"] == "DT", j["estado_sugerido"])
+chk("avisa que trabajo en descanso", "descanso" in (j["motivo_revision"] or ""), j["motivo_revision"])
+j = am.calcular_jornada(HOY, PROG, [m("ENTRADA", 8), m("SALIDA", 17)], es_feriado=True)
+chk("feriado trabajado -> FT", j["estado_sugerido"] == "FT", j["estado_sugerido"])
+j = am.calcular_jornada(HOY, PROG, [], es_feriado=True)
+chk("feriado sin marcar no pide revision", j["requiere_revision"] is False, j["motivo_revision"])
+
+print("\n=== 12. media jornada ===")
+j = am.calcular_jornada(HOY, PROG, [m("ENTRADA", 8), m("SALIDA", 11, 30)])
+chk("3.5 h de 8 h -> MJ", j["estado_sugerido"] == "MJ", j["estado_sugerido"])
+
+print("\n=== 13. refrigerio excedido ===")
+j = am.calcular_jornada(HOY, PROG, [m("ENTRADA", 8), m("SAL_REFRIG", 13), m("RET_REFRIG", 15), m("SALIDA", 17)])
+chk("refrigerio 120", j["minutos_refrigerio"] == 120)
+chk("avisa exceso", "excedido" in (j["motivo_revision"] or ""), j["motivo_revision"])
+
+print("\n=== 14. salida antes de hora ===")
+j = am.calcular_jornada(HOY, PROG, [m("ENTRADA", 8), m("SAL_REFRIG", 13), m("RET_REFRIG", 14), m("SALIDA", 15)])
+chk("salio 120 min antes", j["minutos_salida_antes"] == 120, j["minutos_salida_antes"])
+perm_sal = [{"tipo": "SALIDA_TEMPRANA", "estado": "APROBADO",
+             "desde": datetime.combine(HOY, hora_t(15, 0)),
+             "hasta": datetime.combine(HOY, hora_t(17, 0)),
+             "minutos_compensados": 120, "estado_planilla": "DC"}]
+j = am.calcular_jornada(HOY, PROG, [m("ENTRADA", 8), m("SAL_REFRIG", 13), m("RET_REFRIG", 14), m("SALIDA", 15)], perm_sal)
+chk("con permiso compensado -> 0", j["minutos_salida_antes"] == 0, j["minutos_salida_antes"])
+
+print("\n=== 15. turno nocturno (cruza medianoche) ===")
+prog_noche = {"laborable": True, "ingreso": "22:00", "salida": "06:00",
+              "refrigerio_inicio": None, "refrigerio_fin": None}
+marcas = [{"tipo": "ENTRADA", "fecha_hora": datetime.combine(HOY, hora_t(21, 58))},
+          {"tipo": "SALIDA", "fecha_hora": datetime.combine(HOY + timedelta(days=1), hora_t(6, 5))}]
+j = am.calcular_jornada(HOY, prog_noche, marcas)
+chk("sin tardanza", j["minutos_tardanza"] == 0, j["minutos_tardanza"])
+chk("sin sobretiempo (5 min)", j["minutos_sobretiempo"] == 0, j["minutos_sobretiempo"])
+chk("estado A", j["estado_sugerido"] == "A", j["estado_sugerido"])
+chk("trabajadas 487", j["minutos_trabajados"] == 487, j["minutos_trabajados"])
+
+print("\n=== 16. sin horario cargado ===")
+j = am.calcular_jornada(HOY, {"laborable": True}, [m("ENTRADA", 8), m("SALIDA", 17)])
+chk("no explota y da A", j["estado_sugerido"] == "A", j["estado_sugerido"])
+chk("sin tardanza si no hay hora programada", j["minutos_tardanza"] == 0)
+
+print("\n=== 17. opciones_salida_temprana (el caso pedido) ===")
+o = am.opciones_salida_temprana(180, 120)
+chk("saldo alcanza -> puede compensar", o["puede_compensar"] and o["minutos_a_rrhh"] == 0)
+chk("mensaje ofrece compensar", "compensar" in o["mensaje"], o["mensaje"])
+o = am.opciones_salida_temprana(60, 120)
+chk("saldo parcial: 60 compensa, 60 a RRHH",
+    o["minutos_compensables"] == 60 and o["minutos_a_rrhh"] == 60, o)
+chk("mensaje menciona RRHH", "Recursos Humanos" in o["mensaje"], o["mensaje"])
+o = am.opciones_salida_temprana(0, 120)
+chk("sin saldo -> todo a RRHH", not o["puede_compensar"] and o["minutos_a_rrhh"] == 120)
+o = am.opciones_salida_temprana(300, 0)
+chk("no hace falta permiso", o["minutos_compensables"] == 0 and "No hace falta" in o["mensaje"])
+o = am.opciones_salida_temprana(180, 120, {"COMPENSACION_AUTOMATICA": 1})
+chk("con politica automatica -> automatico", o["automatico"] is True)
+o = am.opciones_salida_temprana(180, 120, {"COMPENSACION_AUTOMATICA": 0})
+chk("sin politica automatica -> no automatico", o["automatico"] is False)
+
+print("\n=== 18. geocerca ===")
+cercas = [
+    {"id": 1, "nombre": "Oficina", "lat": -8.1116, "lon": -79.0288, "radio_m": 150, "areas": None},
+    {"id": 2, "nombre": "Chepen", "lat": -7.2256, "lon": -79.4294, "radio_m": 800, "areas": "NORTE"},
+]
+g, d, dentro = am.geocerca_mas_cercana(-8.1117, -79.0289, cercas)
+chk("dentro de la oficina", g["id"] == 1 and dentro is True, (d, dentro))
+g, d, dentro = am.geocerca_mas_cercana(-8.2000, -79.1000, cercas)
+chk("lejos -> fuera", dentro is False, (g["nombre"], d))
+g, d, dentro = am.geocerca_mas_cercana(-7.2256, -79.4294, cercas, area="CATASTRO")
+chk("Chepen filtrada por area", g["id"] == 1, g["nombre"])
+g, d, dentro = am.geocerca_mas_cercana(-7.2256, -79.4294, cercas, area="NORTE")
+chk("Chepen permitida para NORTE", g["id"] == 2 and dentro is True)
+chk("sin coordenadas -> None", am.geocerca_mas_cercana(None, None, cercas)[0] is None)
+
+print("\n=== 19. revisar_rastro ===")
+base = datetime.combine(HOY, hora_t(8, 0))
+punto = {"fecha_hora": base, "lat": -8.1116, "lon": -79.0288}
+cerca = [{"fecha_hora": base - timedelta(minutes=5), "lat": -8.1120, "lon": -79.0290}]
+chk("rastro coherente -> sin avisos", am.revisar_rastro(punto, cerca) == [])
+lejos = [{"fecha_hora": base - timedelta(minutes=2), "lat": -7.2256, "lon": -79.4294}]
+chk("100 km en 2 min -> incoherente",
+    am.revisar_rastro(punto, lejos) == ["trayectoria_incoherente"])
+chk("sin rastro -> aviso", am.revisar_rastro(punto, []) == ["sin_rastro"])
+chk("sin coordenadas -> nada que revisar",
+    am.revisar_rastro({"fecha_hora": base, "lat": None, "lon": None}, []) == [])
+
+print("\n=== 20. firma biometrica (llave real) ===")
+try:
+    from cryptography.hazmat.primitives import hashes, serialization
+    from cryptography.hazmat.primitives.asymmetric import ec
+    priv = ec.generate_private_key(ec.SECP256R1())
+    pub_b64 = base64.b64encode(priv.public_key().public_bytes(
+        serialization.Encoding.DER,
+        serialization.PublicFormat.SubjectPublicKeyInfo)).decode()
+    msg = am.mensaje_canonico(7, "ENTRADA", 1764700000000, -8.1116, -79.0288, "abc123")
+    firma = base64.b64encode(priv.sign(msg.encode(), ec.ECDSA(hashes.SHA256()))).decode()
+    chk("firma valida se acepta", am.verificar_firma(msg, firma, pub_b64) is True)
+    chk("mensaje alterado se rechaza",
+        am.verificar_firma(msg.replace("ENTRADA", "SALIDA"), firma, pub_b64) is False)
+    otra = ec.generate_private_key(ec.SECP256R1())
+    otra_b64 = base64.b64encode(otra.public_key().public_bytes(
+        serialization.Encoding.DER,
+        serialization.PublicFormat.SubjectPublicKeyInfo)).decode()
+    chk("otra llave se rechaza", am.verificar_firma(msg, firma, otra_b64) is False)
+    chk("sin firma se rechaza", am.verificar_firma(msg, "", pub_b64) is False)
+    chk("mensaje canonico estable",
+        msg == "7|ENTRADA|1764700000000|-8.111600|-79.028800|abc123", msg)
+except ImportError:
+    print("  (sin cryptography: no se probo la firma)")
+
+print("\n=== 21. arranque real en sqlite + endpoints ===")
+from flask import Flask
+from flask_sqlalchemy import SQLAlchemy
+from flask_bcrypt import Bcrypt
+
+import tempfile
+carpeta = tempfile.mkdtemp(prefix="verifica_asistencia_")   # fuera del repositorio
+app = Flask(__name__, root_path=carpeta)
+app.config["SQLALCHEMY_DATABASE_URI"] = "sqlite:///" + os.path.join(carpeta, "prueba.db")
+app.config["SQLALCHEMY_TRACK_MODIFICATIONS"] = False
+app.secret_key = "clave-de-prueba"
+db = SQLAlchemy(app)
+bc = Bcrypt(app)
+
+
+class Empleado(db.Model):
+    __tablename__ = "empleado"
+    id_empleado = db.Column(db.Integer, primary_key=True)
+    nombres = db.Column(db.String(250))
+    apellidos = db.Column(db.String(250))
+    dni = db.Column(db.String(250))
+    cargo = db.Column(db.String(250))
+    area = db.Column(db.String(250))
+    estado = db.Column(db.String(20), default="ACTIVO")
+    fecha_cese = db.Column(db.Date)
+    hora_ingreso = db.Column(db.String(10))
+    hora_salida = db.Column(db.String(10))
+    refrigerio_inicio = db.Column(db.String(10))
+    refrigerio_fin = db.Column(db.String(10))
+
+
+class Usuario(db.Model):
+    __tablename__ = "usuario"
+    id_usuario = db.Column(db.Integer, primary_key=True)
+    user = db.Column(db.String(255))
+    contraseña = db.Column(db.String(255))
+    tipousu = db.Column(db.String(255))
+    rol = db.Column(db.String(255), nullable=False)
+    id_empleado = db.Column(db.Integer, db.ForeignKey("empleado.id_empleado"))
+    empleado = db.relationship("Empleado")
+
+
+class EmpleadoCatastro(db.Model):
+    """Una de las 9 tablas de planilla, igual que la de verdad, para probar que
+    la letra se escribe donde debe y no en otro lado."""
+    __tablename__ = "empleado_catastro"
+    id_catastro = db.Column(db.Integer, primary_key=True)
+    nombres = db.Column(db.String(250))
+    dni = db.Column(db.String(250))
+    cargo = db.Column(db.String(250))
+    area = db.Column(db.String(250))
+    mes = db.Column(db.String(250))
+    fec_asist = db.Column(db.Date)
+    estado = db.Column(db.String(250))
+    justificacion = db.Column(db.String(250))
+    pasajes = db.Column(db.String(10))
+    ruta = db.Column(db.String(255))
+    viaticos = db.Column(db.Numeric(10, 2))
+    cod_ope = db.Column(db.String(255))
+    id_empleado = db.Column(db.Integer, db.ForeignKey("empleado.id_empleado"))
+
+
+class EmpleadoLectura(db.Model):
+    """Otra area, para probar que no se paga el mismo dia en dos planillas."""
+    __tablename__ = "empleado_lectura"
+    id_lectura = db.Column(db.Integer, primary_key=True)
+    nombres = db.Column(db.String(250))
+    dni = db.Column(db.String(250))
+    cargo = db.Column(db.String(250))
+    area = db.Column(db.String(250))
+    mes = db.Column(db.String(250))
+    fec_asist = db.Column(db.Date)
+    estado = db.Column(db.String(250))
+    justificacion = db.Column(db.String(250))
+    id_empleado = db.Column(db.Integer, db.ForeignKey("empleado.id_empleado"))
+
+
+AREAS_PRUEBA = {
+    "catastro": dict(modelo=EmpleadoCatastro, nombre="Gestion Catastral",
+                     areas=["CATASTRO"], area_filtro="CATASTRO", valida_otras=True,
+                     otras_tablas=[EmpleadoLectura]),
+    "lecturas": dict(modelo=EmpleadoLectura, nombre="Lecturas",
+                     areas=["TOMA DE ESTADO"], area_filtro="TOMA DE ESTADO", valida_otras=True,
+                     otras_tablas=[EmpleadoCatastro]),
+}
+
+# Interruptor del cierre de periodo 26->25, para probar las dos caras
+BLOQUEO = {"mensaje": None}
+
+
+def bloqueo_prueba(fechas):
+    return BLOQUEO["mensaje"]
+
+
+piezas = am.registrar_asistencia(app, db, Usuario, Empleado,
+                                 es_feriado=lambda f: f == date(2026, 12, 25),
+                                 areas=AREAS_PRUEBA, bloqueo_periodo=bloqueo_prueba)
+
+ruta_db = os.path.join(carpeta, "prueba.db")
+if os.path.exists(ruta_db):
+    os.remove(ruta_db)
+
+with app.app_context():
+    db.create_all()
+    chk("asegurar_tablas() crea todo", piezas["asegurar_tablas"]() is True)
+    e = Empleado(id_empleado=1, nombres="JULIO", apellidos="RODRIGUEZ", dni="12345678",
+                 cargo="TECNICO", area="CATASTRO", estado="ACTIVO",
+                 hora_ingreso="08:00", hora_salida="17:00",
+                 refrigerio_inicio="13:00", refrigerio_fin="14:00")
+    db.session.add(e)
+    u = Usuario(id_usuario=1, user="jrodriguez",
+                contraseña=bc.generate_password_hash("clave123").decode(),
+                tipousu="operario", rol="OPERARIO", id_empleado=1)
+    db.session.add(u)
+    db.session.add(piezas["Geocerca"](id=1, nombre="Oficina Trujillo", tipo="OFICINA",
+                                      lat=-8.1116, lon=-79.0288, radio_m=150, activo=True))
+    db.session.commit()
+    chk("reglas() lee la configuracion", isinstance(piezas["reglas"](), dict))
+
+cli = app.test_client()
+
+r = cli.post("/api/movil/asistencia/sesion", json={"user": "jrodriguez", "password": "mala"})
+chk("clave mala -> 401", r.status_code == 401, r.status_code)
+
+r = cli.post("/api/movil/asistencia/sesion",
+             json={"user": "jrodriguez", "password": "clave123", "device_id": "CEL-1"})
+chk("sesion ok -> 200", r.status_code == 200, r.get_json())
+datos = r.get_json()
+chk("entrega token", bool(datos.get("token")))
+chk("dice que falta la llave", datos.get("necesita_llave") is True)
+chk("manda las geocercas", len(datos.get("geocercas") or []) == 1)
+TOK = {"Authorization": "Bearer " + datos["token"]}
+
+r = cli.get("/api/movil/asistencia/estado", headers={"Authorization": "Bearer basura"})
+chk("pase invalido -> 401", r.status_code == 401)
+
+r = cli.get("/api/movil/asistencia/estado", headers=TOK)
+est = r.get_json()
+chk("estado ok", r.status_code == 200, est)
+chk("siguiente = ENTRADA", est.get("siguiente") == "ENTRADA", est.get("siguiente"))
+chk("saldo 0", est.get("saldo_minutos") == 0)
+chk("trae el horario", (est.get("hoy") or {}).get("ingreso") == "08:00", est.get("hoy"))
+chk("horario sale de la tabla empleado", (est.get("hoy") or {}).get("origen_horario") == "empleado")
+
+import time as _t
+ahora_ms = _t.time() * 1000
+
+r = cli.post("/api/movil/asistencia/marcar", headers=TOK, json={
+    "tipo": "ENTRADA", "t": ahora_ms, "lat": -8.1117, "lon": -79.0289,
+    "acc": 12, "device_id": "CEL-1"})
+res = r.get_json()
+chk("marca entrada -> 200", r.status_code == 200, res)
+chk("resultado ok", res["resultados"][0]["ok"] is True, res["resultados"][0])
+chk("queda dentro de zona", res["resultados"][0]["marcacion"]["dentro_zona"] is True)
+chk("siguiente pasa a SAL_REFRIG o SALIDA", res["siguiente"] in ("SAL_REFRIG", "SALIDA"), res["siguiente"])
+chk("avisa que no hay firma", "sin_firma" in res["resultados"][0]["marcacion"]["banderas"],
+    res["resultados"][0]["marcacion"]["banderas"])
+
+r = cli.post("/api/movil/asistencia/marcar", headers=TOK, json={
+    "tipo": "ENTRADA", "t": ahora_ms + 1000, "lat": -8.1117, "lon": -79.0289, "device_id": "CEL-1"})
+res = r.get_json()
+chk("entrada repetida se trata como repetida, no error",
+    res["resultados"][0].get("repetida") is True, res["resultados"][0])
+
+r = cli.post("/api/movil/asistencia/marcar", headers=TOK, json={
+    "tipo": "RET_REFRIG", "t": ahora_ms, "lat": -8.1117, "lon": -79.0289, "device_id": "CEL-1"})
+chk("retorno sin salida a refrigerio se rechaza (409)", r.status_code == 409, r.get_json())
+
+r = cli.post("/api/movil/asistencia/marcar", headers=TOK, json={
+    "tipo": "SALIDA", "t": ahora_ms, "lat": -8.1117, "lon": -79.0289, "device_id": "OTRO-CEL"})
+chk("otro celular se rechaza (403)", r.status_code == 403 and
+    "celular registrado" in r.get_json()["error"], r.get_json())
+
+r = cli.post("/api/movil/asistencia/marcar", headers=TOK, json={
+    "tipo": "SALIDA", "t": ahora_ms, "lat": -8.1117, "lon": -79.0289})
+chk("sin device_id se rechaza (400)", r.status_code == 400, r.get_json())
+
+with app.app_context():
+    v = db.session.execute(db.text(
+        "SELECT device_id FROM vinculo_dispositivo WHERE id_usuario = 1")).first()
+    chk("el primer celular quedo vinculado solo", v is not None and v[0] == "CEL-1", v)
+
+r = cli.post("/api/movil/asistencia/marcar", headers=TOK, json={
+    "tipo": "SALIDA", "t": ahora_ms, "lat": -8.1117, "lon": -79.0289,
+    "device_id": "CEL-1", "mock": True})
+chk("ubicacion simulada se rechaza", r.status_code == 409 and
+    "simulada" in r.get_json()["resultados"][0]["error"], r.get_json())
+
+r = cli.post("/api/movil/asistencia/marcar", headers=TOK, json={
+    "tipo": "SALIDA", "t": ahora_ms - 30 * 86400000, "lat": -8.1117, "lon": -79.0289,
+    "device_id": "CEL-1"})
+chk("marcacion de hace 30 dias se rechaza", r.status_code == 409 and
+    "ya no se puede" in r.get_json()["resultados"][0]["error"], r.get_json())
+
+r = cli.post("/api/movil/asistencia/marcar", headers=TOK, json={
+    "tipo": "SALIDA", "t": ahora_ms, "lat": -9.5, "lon": -77.5, "device_id": "CEL-1"})
+res = r.get_json()
+chk("lejos: marca igual y avisa",
+    res["resultados"][0]["ok"] is True and
+    "fuera_de_zona" in res["resultados"][0]["marcacion"]["banderas"], res["resultados"][0])
+
+with app.app_context():
+    j = piezas["JornadaDia"].query.filter_by(id_empleado=1).first()
+    chk("se calculo la jornada", j is not None and j.hora_entrada is not None)
+    chk("hay entrada y salida", j.hora_salida is not None)
+
+r = cli.get("/api/movil/asistencia/mis_marcaciones", headers=TOK)
+mis = r.get_json()
+chk("mis_marcaciones responde", r.status_code == 200, mis)
+chk("lista las marcaciones", len(mis.get("marcaciones") or []) >= 2, len(mis.get("marcaciones") or []))
+chk("trae totales", "minutos_tardanza" in (mis.get("totales") or {}))
+
+r = cli.post("/api/movil/asistencia/llave", headers=TOK, json={
+    "llave_publica": base64.b64encode(b"llave-de-prueba").decode(), "device_id": "CEL-1"})
+chk("registra la llave", r.status_code == 200 and r.get_json()["reemplazos"] == 0, r.get_json())
+r = cli.post("/api/movil/asistencia/llave", headers=TOK, json={
+    "llave_publica": base64.b64encode(b"llave-distinta").decode(), "device_id": "CEL-1"})
+chk("llave cambiada cuenta reemplazo", r.get_json()["reemplazos"] == 1, r.get_json())
+
+hoy = am.ahora_lima().date()
+r = cli.post("/api/movil/asistencia/permiso", headers=TOK, json={
+    "tipo": "SALIDA_TEMPRANA",
+    "desde": datetime.combine(hoy, hora_t(15, 0)).strftime("%Y-%m-%d %H:%M"),
+    "hasta": datetime.combine(hoy, hora_t(17, 0)).strftime("%Y-%m-%d %H:%M"),
+    "motivo": "tramite", "compensar": True})
+p = r.get_json()
+chk("permiso sin saldo queda SOLICITADO", p["estado"] == "SOLICITADO", p)
+chk("los 120 min van a RRHH", p["minutos_a_rrhh"] == 120, p)
+
+with app.app_context():
+    db.session.add(piezas["BancoHoras"](id_empleado=1, fecha=hoy, minutos=180,
+                                        tipo="SOBRETIEMPO", estado="RATIFICADO"))
+    db.session.commit()
+    chk("saldo ratificado = 180", piezas["saldo_minutos"](1) == 180, piezas["saldo_minutos"](1))
+    db.session.add(piezas["BancoHoras"](id_empleado=1, fecha=hoy - timedelta(days=400),
+                                        minutos=120, tipo="SOBRETIEMPO", estado="RATIFICADO",
+                                        vence=hoy - timedelta(days=10)))
+    db.session.commit()
+    chk("lo vencido no suma", piezas["saldo_minutos"](1) == 180, piezas["saldo_minutos"](1))
+    db.session.add(piezas["BancoHoras"](id_empleado=1, fecha=hoy, minutos=60,
+                                        tipo="SOBRETIEMPO", estado="PENDIENTE"))
+    db.session.commit()
+    chk("lo pendiente no suma", piezas["saldo_minutos"](1) == 180, piezas["saldo_minutos"](1))
+
+r = cli.get("/api/movil/asistencia/estado", headers=TOK)
+chk("el estado ya muestra el saldo", r.get_json()["saldo_minutos"] == 180, r.get_json()["saldo_minutos"])
+
+r = cli.get("/api/asistencia/dia")
+chk("web sin sesion -> 401", r.status_code == 401)
+
+with cli.session_transaction() as s:
+    s["user_id"] = 1
+r = cli.get("/api/asistencia/dia")
+chk("operario no puede supervisar -> 403", r.status_code == 403, r.status_code)
+
+with app.app_context():
+    db.session.add(Usuario(id_usuario=2, user="supervisor1",
+                           contraseña=bc.generate_password_hash("x").decode(),
+                           tipousu="admin", rol="SUPERVISOR"))
+    db.session.commit()
+with cli.session_transaction() as s:
+    s["user_id"] = 2
+r = cli.get("/api/asistencia/dia")
+dia = r.get_json()
+chk("supervisor ve el dia", r.status_code == 200, dia)
+chk("trae al empleado", len(dia.get("empleados") or []) >= 1, dia)
+chk("muestra el sobretiempo pendiente", len(dia.get("sobretiempo_pendiente") or []) >= 1)
+
+r = cli.post("/api/asistencia/marcar_por_tercero", json={
+    "id_empleado": 1, "tipo": "SAL_REFRIG",
+    "fecha_hora": datetime.combine(hoy, hora_t(13, 0)).strftime("%Y-%m-%d %H:%M")})
+chk("sin motivo se rechaza", r.status_code == 400, r.get_json())
+
+with app.app_context():
+    e2 = Empleado(id_empleado=2, nombres="ANA", apellidos="PEREZ", area="CATASTRO",
+                  estado="ACTIVO", hora_ingreso="08:00", hora_salida="17:00")
+    db.session.add(e2)
+    db.session.commit()
+r = cli.post("/api/asistencia/marcar_por_tercero", json={
+    "id_empleado": 2, "tipo": "ENTRADA",
+    "fecha_hora": datetime.combine(hoy, hora_t(8, 0)).strftime("%Y-%m-%d %H:%M"),
+    "motivo": "se le quedo el celular"})
+res = r.get_json()
+chk("tercero con motivo se registra", r.status_code == 200, res)
+chk("queda marcada como por_tercero",
+    "por_tercero" in res["marcacion"]["banderas"], res["marcacion"]["banderas"])
+chk("el metodo dice TERCERO", res["marcacion"]["metodo"] == "TERCERO", res["marcacion"]["metodo"])
+id_marc = res["marcacion"]["id"]
+
+r = cli.post("/api/asistencia/anular_marcacion", json={"id": id_marc})
+chk("anular sin motivo se rechaza", r.status_code == 400)
+r = cli.post("/api/asistencia/anular_marcacion", json={"id": id_marc, "motivo": "error de digitacion"})
+chk("anular con motivo funciona", r.status_code == 200, r.get_json())
+with app.app_context():
+    mm = piezas["Marcacion"].query.get(id_marc)
+    chk("la fila sigue existiendo (no se borro)", mm is not None)
+    chk("queda anulada con autor y motivo",
+        mm.anulada is True and mm.anulada_por == 2 and mm.anulada_motivo, mm.anulada_motivo)
+
+with app.app_context():
+    pend = piezas["BancoHoras"].query.filter_by(estado="PENDIENTE").first()
+r = cli.post("/api/asistencia/ratificar_sobretiempo", json={"id": pend.id, "aprueba": True})
+chk("ratificar sobretiempo", r.status_code == 200 and r.get_json()["estado"] == "RATIFICADO", r.get_json())
+chk("el saldo sube a 240", r.get_json()["saldo_minutos"] == 240, r.get_json()["saldo_minutos"])
+
+print("\n=== 22. empleado cesado ===")
+with app.app_context():
+    e = Empleado.query.get(1)
+    e.estado = "CESADO"
+    db.session.commit()
+r = cli.post("/api/movil/asistencia/marcar", headers=TOK, json={
+    "tipo": "SAL_REFRIG", "t": ahora_ms, "lat": -8.1117, "lon": -79.0289, "device_id": "CEL-1"})
+chk("cesado no puede marcar", r.status_code == 409 and
+    "baja" in r.get_json()["resultados"][0]["error"], r.get_json())
+
+print("\n=== 23. catalogo de la pantalla web ===")
+r = cli.get("/api/asistencia/catalogo")
+cat = r.get_json()
+chk("catalogo responde", r.status_code == 200, cat)
+chk("trae las 18 letras", len(cat.get("letras") or []) == 18, len(cat.get("letras") or []))
+chk("trae las areas", len(cat.get("areas") or []) == 2, cat.get("areas"))
+chk("dice que puede escribir planilla", cat.get("puede_planilla") is True)
+chk("trae las reglas", "tolerancia_ingreso_min" in (cat.get("reglas") or {}), cat.get("reglas"))
+
+print("\n=== 24. el dia con toda la nomina del area ===")
+r = cli.get("/api/asistencia/dia?fecha=%s&area=catastro" % HOY.strftime("%Y-%m-%d"))
+dia = r.get_json()
+chk("el dia del area responde", r.status_code == 200, dia)
+nombres_dia = [x["nombre"] for x in (dia.get("empleados") or [])]
+chk("sale ANA, que no marco nada", any("PEREZ" in n for n in nombres_dia), nombres_dia)
+ana = [x for x in dia["empleados"] if "PEREZ" in x["nombre"]][0]
+chk("a ANA no se le pone falta sola", not (ana["jornada"] or {}).get("estado_final"), ana["jornada"])
+chk("el resumen cuenta a los que no marcaron", (dia["resumen"]["sin_marcar"] >= 0) and
+    dia["resumen"]["total"] == len(dia["empleados"]), dia["resumen"])
+chk("el horario viene como texto, no como objeto",
+    ana["horario"]["ingreso"] in (None, "08:00"), ana["horario"])
+
+print("\n=== 25. confirmar la letra y pasarla a planilla ===")
+r = cli.post("/api/asistencia/confirmar_dia", json={
+    "id_empleado": 2, "fecha": HOY.strftime("%Y-%m-%d"), "letra": "ZZ"})
+chk("letra fuera de la leyenda se rechaza", r.status_code == 400, r.get_json())
+
+r = cli.post("/api/asistencia/confirmar_dia", json={
+    "id_empleado": 2, "fecha": HOY.strftime("%Y-%m-%d"), "letra": "", "a_planilla": True})
+chk("sin letra no se pasa a planilla", r.status_code == 400, r.get_json())
+
+r = cli.post("/api/asistencia/confirmar_dia", json={
+    "id_empleado": 2, "fecha": HOY.strftime("%Y-%m-%d"), "letra": "A",
+    "justificacion": "marco con el supervisor", "a_planilla": False, "area": "catastro"})
+res = r.get_json()
+chk("se confirma la letra sin tocar planilla", r.status_code == 200, res)
+chk("queda como estado_final", (res.get("jornada") or {}).get("estado_final") == "A", res.get("jornada"))
+chk("no escribio en planilla todavia", res.get("planilla") is None, res.get("planilla"))
+with app.app_context():
+    chk("la tabla de planilla sigue vacia",
+        EmpleadoCatastro.query.filter_by(id_empleado=2, fec_asist=HOY).first() is None)
+
+BLOQUEO["mensaje"] = "El periodo esta cerrado."
+r = cli.post("/api/asistencia/confirmar_dia", json={
+    "id_empleado": 2, "fecha": HOY.strftime("%Y-%m-%d"), "letra": "A",
+    "a_planilla": True, "area": "catastro"})
+chk("periodo cerrado -> no entra a planilla", r.status_code == 403 and
+    r.get_json().get("bloqueado") is True, r.get_json())
+with app.app_context():
+    chk("con el periodo cerrado no escribio nada",
+        EmpleadoCatastro.query.filter_by(id_empleado=2, fec_asist=HOY).first() is None)
+BLOQUEO["mensaje"] = None
+
+r = cli.post("/api/asistencia/confirmar_dia", json={
+    "id_empleado": 2, "fecha": HOY.strftime("%Y-%m-%d"), "letra": "A",
+    "justificacion": "marco con el supervisor", "a_planilla": True, "area": "catastro"})
+res = r.get_json()
+chk("ahora si pasa a planilla", r.status_code == 200 and res.get("planilla"), res)
+with app.app_context():
+    fila = EmpleadoCatastro.query.filter_by(id_empleado=2, fec_asist=HOY).first()
+    chk("la fila existe en empleado_catastro", fila is not None)
+    chk("con la letra correcta", fila is not None and fila.estado == "A", getattr(fila, "estado", None))
+    chk("con el mes en texto", fila is not None and fila.mes == "Diciembre", getattr(fila, "mes", None))
+    chk("con la justificacion", fila is not None and fila.justificacion == "marco con el supervisor",
+        getattr(fila, "justificacion", None))
+    chk("copia nombre y area del empleado", fila is not None and fila.area == "CATASTRO",
+        getattr(fila, "area", None))
+    # pasajes y viaticos NO los toca este modulo: los llena la pantalla de siempre
+    fila.pasajes = "8"
+    fila.viaticos = 20
+    db.session.commit()
+
+r = cli.post("/api/asistencia/confirmar_dia", json={
+    "id_empleado": 2, "fecha": HOY.strftime("%Y-%m-%d"), "letra": "MJ", "a_planilla": True, "area": "catastro"})
+chk("cambiar la letra funciona", r.status_code == 200, r.get_json())
+with app.app_context():
+    fila = EmpleadoCatastro.query.filter_by(id_empleado=2, fec_asist=HOY).first()
+    chk("la letra se actualizo", fila.estado == "MJ", fila.estado)
+    chk("NO le toco los pasajes", fila.pasajes == "8", fila.pasajes)
+    chk("NO le toco los viaticos", float(fila.viaticos) == 20.0, fila.viaticos)
+
+print("\n=== 26. no se paga el mismo dia en dos areas ===")
+with app.app_context():
+    db.session.add(EmpleadoLectura(id_empleado=2, nombres="ANA", area="TOMA DE ESTADO",
+                                   mes="Diciembre", fec_asist=HOY, estado="A"))
+    db.session.commit()
+r = cli.post("/api/asistencia/confirmar_dia", json={
+    "id_empleado": 2, "fecha": HOY.strftime("%Y-%m-%d"), "letra": "A",
+    "a_planilla": True, "area": "catastro"})
+chk("ya tiene asistencia en otra area -> se rechaza", r.status_code == 409, r.get_json())
+with app.app_context():
+    EmpleadoLectura.query.filter_by(id_empleado=2, fec_asist=HOY).delete()
+    db.session.commit()
+
+print("\n=== 27. permisos: RRHH responde ===")
+r = cli.get("/api/asistencia/permisos")
+lista = r.get_json()
+chk("lista los permisos por resolver", r.status_code == 200, lista)
+pendientes = lista.get("permisos") or []
+chk("hay al menos uno SOLICITADO", len(pendientes) >= 1, pendientes)
+uno = pendientes[0]
+chk("trae el nombre del trabajador", bool(uno.get("nombre")), uno)
+chk("trae su saldo", "saldo_minutos" in uno, uno)
+chk("trae la opcion de compensar", "puede_compensar" in (uno.get("opciones") or {}), uno.get("opciones"))
+
+saldo_antes = uno["saldo_minutos"]
+pide = uno["minutos"]
+r = cli.post("/api/asistencia/resolver_permiso",
+             json={"id": uno["id"], "aprueba": True, "compensar": True,
+                   "respuesta": "compensado con tus horas"})
+res = r.get_json()
+chk("se aprueba compensando", r.status_code == 200, res)
+compensado = (res.get("permiso") or {}).get("minutos_compensados", 0)
+chk("compenso lo que alcanzaba", compensado == min(saldo_antes, pide), (compensado, saldo_antes, pide))
+chk("el saldo bajo justo eso", res.get("saldo_minutos") == saldo_antes - compensado,
+    (res.get("saldo_minutos"), saldo_antes, compensado))
+chk("queda APROBADO", (res.get("permiso") or {}).get("estado") == "APROBADO", res.get("permiso"))
+if compensado >= pide:
+    chk("se marca DC para la planilla", (res.get("permiso") or {}).get("estado_planilla") == "DC",
+        res.get("permiso"))
+
+print("\n=== 28. si despues se rechaza, se le devuelven los minutos ===")
+saldo_medio = res.get("saldo_minutos")
+r = cli.post("/api/asistencia/resolver_permiso",
+             json={"id": uno["id"], "aprueba": False, "respuesta": "no corresponde"})
+res2 = r.get_json()
+chk("se puede rechazar despues", r.status_code == 200, res2)
+chk("queda RECHAZADO", (res2.get("permiso") or {}).get("estado") == "RECHAZADO", res2.get("permiso"))
+chk("le devolvieron los minutos", res2.get("saldo_minutos") == saldo_medio + compensado,
+    (res2.get("saldo_minutos"), saldo_medio, compensado))
+chk("ya no figura compensado", (res2.get("permiso") or {}).get("minutos_compensados") == 0,
+    res2.get("permiso"))
+with app.app_context():
+    movs = piezas["BancoHoras"].query.filter_by(id_permiso=uno["id"]).all()
+    chk("el banco guarda los dos movimientos, no borra nada", len(movs) >= 2, len(movs))
+
+print("\n=== 29. el operario no entra a la pantalla web ===")
+with cli.session_transaction() as sdata:
+    sdata["user_id"] = 1
+for url in ("/api/asistencia/catalogo", "/api/asistencia/permisos"):
+    r = cli.get(url)
+    chk("operario bloqueado en %s" % url, r.status_code == 403, r.status_code)
+r = cli.post("/api/asistencia/confirmar_dia", json={"id_empleado": 2, "fecha": HOY.strftime("%Y-%m-%d"), "letra": "A"})
+chk("operario no puede confirmar letras", r.status_code == 403, r.status_code)
+r = cli.post("/api/asistencia/resolver_permiso", json={"id": uno["id"], "aprueba": True})
+chk("operario no puede resolver permisos", r.status_code == 403, r.status_code)
+with cli.session_transaction() as sdata:
+    sdata["user_id"] = 2
+
+try:
+    db.engine.dispose()
+except Exception:
+    pass
+import shutil
+shutil.rmtree(carpeta, ignore_errors=True)
+
+print("\n" + "=" * 60)
+if fallos:
+    print("FALLARON %d prueba(s):" % len(fallos))
+    for f in fallos:
+        print("   - " + f)
+    sys.exit(1)
+print("TODAS LAS PRUEBAS PASARON")
