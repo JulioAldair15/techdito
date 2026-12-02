@@ -167,6 +167,21 @@
   .as-caja{overflow-x:auto}
   .as-tabla{min-width:900px}
 }
+.as-paneles{display:flex;flex-direction:column;gap:14px}
+.as-panel{background:#fff;border:1px solid #e2e8f0;border-radius:12px;padding:16px 18px}
+.as-panel h3{margin:0 0 4px;font-size:.98rem;color:#0f172a}
+.as-panel .as-sub{margin:0 0 14px;font-size:.78rem;color:#64748b;line-height:1.5}
+.as-puesto{display:flex;align-items:center;gap:12px;flex-wrap:wrap;border:1px solid #e2e8f0;border-radius:10px;
+  padding:10px 12px;margin-bottom:8px}
+.as-puesto-t{flex:1;min-width:180px}
+.as-puesto-t b{display:block;font-size:.88rem;color:#0f172a}
+.as-puesto-t span{display:block;font-size:.72rem;color:#64748b}
+.as-pin-grande{font-family:ui-monospace,Consolas,monospace;font-size:2.6rem;font-weight:800;letter-spacing:.34em;
+  text-align:center;color:#0f172a;background:#f1f5f9;border:2px dashed #cbd5e1;border-radius:12px;padding:16px 10px 16px 24px;
+  margin:10px 0 4px}
+.as-nota{font-size:.78rem;color:#475569;line-height:1.55;background:#f8fafc;border-left:3px solid #0891b2;
+  padding:10px 12px;border-radius:0 8px 8px 0}
+.as-nota.as-ojo{border-left-color:#b45309;background:#fffbeb;color:#92400e}
 @media (max-width:640px){
   .as-stats{grid-template-columns:repeat(2,1fr)}
   .as-tarjetas{grid-template-columns:1fr}
@@ -257,6 +272,9 @@
         filtroTexto: '',
         filtroEstado: 'todos',
         filtroPermiso: 'SOLICITADO',
+        kioscos: [],
+        pines: [],
+        areaPin: '',
         abierto: null,
         cargando: false,
 
@@ -283,6 +301,8 @@
                 [icono('fa-file-signature'), 'Permisos']);
             this.tabExtras = el('button', { type: 'button', class: 'as-tab', onclick: () => self.cambiarVista('extras') },
                 [icono('fa-hourglass-half'), 'Sobretiempo']);
+            this.tabQuiosco = el('button', { type: 'button', class: 'as-tab', onclick: () => self.cambiarVista('quiosco') },
+                [icono('fa-id-card'), 'Quiosco y PIN']);
             this.btnRefrescar = el('button', { type: 'button', class: 'as-ico', title: 'Actualizar', onclick: () => self.recargar() },
                 [icono('fa-sync-alt')]);
 
@@ -294,7 +314,7 @@
                         el('p', { text: 'Lo que marcó cada trabajador: hora, lugar y evidencia' })
                     ])
                 ]),
-                el('div', { class: 'as-tabs' }, [this.tabDia, this.tabPermisos, this.tabExtras]),
+                el('div', { class: 'as-tabs' }, [this.tabDia, this.tabPermisos, this.tabExtras, this.tabQuiosco]),
                 this.btnRefrescar
             ]);
 
@@ -370,6 +390,7 @@
             this.tabDia.classList.toggle('as-activo', v === 'dia');
             this.tabPermisos.classList.toggle('as-activo', v === 'permisos');
             this.tabExtras.classList.toggle('as-activo', v === 'extras');
+            this.tabQuiosco.classList.toggle('as-activo', v === 'quiosco');
             this.barra.style.display = (v === 'dia' || v === 'extras') ? '' : 'none';
             this.campoBuscar.style.display = (v === 'dia') ? '' : 'none';
             this.stats.style.display = (v === 'dia') ? '' : 'none';
@@ -378,6 +399,7 @@
 
         recargar: function () {
             if (this.vista === 'permisos') return this.cargarPermisos();
+            if (this.vista === 'quiosco') return this.cargarQuiosco();
             return this.cargarDia();
         },
 
@@ -440,6 +462,7 @@
         pintar: function () {
             if (this.vista === 'permisos') return this.pintarPermisos();
             if (this.vista === 'extras') return this.pintarExtras();
+            if (this.vista === 'quiosco') return this.pintarQuiosco();
             return this.pintarDia();
         },
 
@@ -1019,6 +1042,326 @@
         },
 
         /** modal(titulo, nodos, textoAceptar, claseAceptar, alAceptar, ancho) */
+        // ------------------------------------------------- quiosco y PIN
+        // El celular de la caseta es uno para todos, asi que ahi la huella del
+        // telefono no identifica a nadie. Lo que identifica es el PIN propio del
+        // trabajador mas la foto. Desde aqui se entrega el PIN temporal: el
+        // propio trabajador esta obligado a cambiarlo la primera vez, y desde
+        // ese momento Recursos Humanos ya no lo sabe.
+        cargarQuiosco: async function () {
+            const self = this;
+            this.cargando = true;
+            this.btnRefrescar.classList.add('as-girando');
+            this.cuerpo.innerHTML = '';
+            this.cuerpo.appendChild(el('div', { class: 'as-cargando' }, [icono('fa-circle-notch'), 'Cargando…']));
+            try {
+                const dos = await Promise.all([
+                    pedir('/api/asistencia/kioscos'),
+                    pedir('/api/asistencia/pines?area=' + encodeURIComponent(this.areaPin || ''))
+                ]);
+                this.kioscos = dos[0].kioscos || [];
+                this.areasPorDefecto = dos[0].areas_por_defecto || '';
+                this.pines = dos[1].empleados || [];
+                this.pinLargo = dos[1].pin_largo || 6;
+            } catch (e) {
+                this.kioscos = [];
+                this.pines = [];
+                this.cuerpo.innerHTML = '';
+                this.cuerpo.appendChild(this.vacio('fa-triangle-exclamation', 'No se pudo cargar', e.message));
+                return;
+            } finally {
+                self.cargando = false;
+                self.btnRefrescar.classList.remove('as-girando');
+            }
+            this.pintar();
+        },
+
+        pintarQuiosco: function () {
+            const self = this;
+            this.cuerpo.innerHTML = '';
+            const envoltura = el('div', { class: 'as-paneles' });
+
+            // ---- los puestos -------------------------------------------
+            const pan1 = el('div', { class: 'as-panel' });
+            pan1.appendChild(el('h3', { text: 'Puestos de marcación' }));
+            pan1.appendChild(el('p', {
+                class: 'as-sub',
+                text: 'Un puesto es una cuenta de usuario que vive en el celular de la caseta. ' +
+                      'Ese celular queda atado a la cuenta: si alguien intenta usarla en otro ' +
+                      'equipo, no entra.'
+            }));
+            if (!this.kioscos.length) {
+                pan1.appendChild(el('div', { class: 'as-nota' }, [
+                    'Todavía no hay ningún puesto. Crea en el sistema una cuenta para la caseta ' +
+                    '(por ejemplo "vigilancia"), y regístrala aquí.'
+                ]));
+            }
+            this.kioscos.forEach(function (k) {
+                const fila = el('div', { class: 'as-puesto' }, [
+                    el('div', { class: 'as-av', style: 'background:#ecfeff;color:#0891b2' }, [icono('fa-shield-halved')]),
+                    el('div', { class: 'as-puesto-t' }, [
+                        el('b', { text: k.nombre }),
+                        el('span', {
+                            text: 'cuenta ' + (k.user || '?') +
+                                  ' · áreas: ' + ((k.areas || []).join(', ') || '(las de por defecto)') +
+                                  (k.ultimo_uso ? ' · usado ' + k.ultimo_uso : ' · nunca usado')
+                        })
+                    ]),
+                    el('span', {
+                        class: 'as-etq',
+                        style: k.activo ? 'background:#dcfce7;color:#166534' : 'background:#f1f5f9;color:#64748b',
+                        text: k.activo ? 'activo' : 'apagado'
+                    }),
+                    el('span', {
+                        class: 'as-etq',
+                        style: k.device_id ? 'background:#e0f2fe;color:#075985' : 'background:#fffbeb;color:#92400e',
+                        text: k.device_id ? ('celular …' + k.device_id) : 'sin celular'
+                    }),
+                    el('button', {
+                        type: 'button', class: 'as-b as-chico',
+                        onclick: function () { self.modalPuesto(k); }
+                    }, [icono('fa-pen'), 'Editar']),
+                    el('button', {
+                        type: 'button', class: 'as-b as-chico as-peligro',
+                        onclick: function () { self.soltarCelular(k); }
+                    }, [icono('fa-mobile-screen'), 'Soltar celular'])
+                ]);
+                pan1.appendChild(fila);
+            });
+            pan1.appendChild(el('button', {
+                type: 'button', class: 'as-b as-prim',
+                onclick: function () { self.modalPuesto(null); }
+            }, [icono('fa-plus'), 'Registrar un puesto']));
+            envoltura.appendChild(pan1);
+
+            // ---- los PIN -----------------------------------------------
+            const pan2 = el('div', { class: 'as-panel' });
+            pan2.appendChild(el('h3', { text: 'PIN de los trabajadores' }));
+            pan2.appendChild(el('p', {
+                class: 'as-sub',
+                text: 'Entrega un PIN temporal y el trabajador está obligado a cambiarlo la ' +
+                      'primera vez que marque. Desde ese momento solo él lo sabe: ni tú ni ' +
+                      'Recursos Humanos pueden marcar por él.'
+            }));
+            pan2.appendChild(el('div', { class: 'as-nota as-ojo' }, [
+                'El PIN es una barrera contra el compañero de al lado, no un secreto a prueba ' +
+                'de todo. La prueba de verdad en el quiosco es la FOTO: lleva la hora y el lugar ' +
+                'quemados encima, y si marcó otro, se ve la cara equivocada.'
+            ]));
+
+            const sel = el('select', { class: 'as-sel', style: 'margin:12px 0' });
+            sel.appendChild(el('option', { value: '', text: 'Áreas del quiosco (por defecto)' }));
+            ((this.catalogo && this.catalogo.areas) || []).forEach(function (a) {
+                sel.appendChild(el('option', { value: a.clave, text: a.nombre }));
+            });
+            sel.value = this.areaPin || '';
+            sel.addEventListener('change', function () { self.areaPin = this.value; self.cargarQuiosco(); });
+            pan2.appendChild(sel);
+
+            if (!this.pines.length) {
+                pan2.appendChild(this.vacio('fa-users-slash', 'No hay trabajadores en esa área',
+                    'Revisa que el área tenga fichas activas.'));
+                envoltura.appendChild(pan2);
+                this.cuerpo.appendChild(envoltura);
+                return;
+            }
+
+            const cuerpoTabla = el('tbody');
+            const ETIQUETAS = {
+                sin_pin: ['sin PIN', 'background:#fff;color:#94a3b8;border:1px dashed #cbd5e1'],
+                temporal: ['temporal', 'background:#fffbeb;color:#92400e'],
+                activo: ['suyo', 'background:#dcfce7;color:#166534'],
+                bloqueado: ['bloqueado', 'background:#fef2f2;color:#b91c1c']
+            };
+            this.pines.forEach(function (p) {
+                const etq = ETIQUETAS[p.pin] || ETIQUETAS.sin_pin;
+                const acciones = el('td', { style: 'text-align:right;white-space:nowrap' });
+                acciones.appendChild(el('button', {
+                    type: 'button', class: 'as-b as-chico' + (p.pin === 'sin_pin' ? ' as-prim' : ''),
+                    onclick: function () { self.generarPin(p); }
+                }, [icono('fa-key'), p.pin === 'sin_pin' ? 'Dar PIN' : 'Reponer']));
+                if (p.pin === 'bloqueado') {
+                    acciones.appendChild(document.createTextNode(' '));
+                    acciones.appendChild(el('button', {
+                        type: 'button', class: 'as-b as-chico as-prim',
+                        onclick: function () { self.accionPin(p, 'desbloquear', 'PIN desbloqueado'); }
+                    }, [icono('fa-lock-open'), 'Desbloquear']));
+                }
+                if (p.pin !== 'sin_pin') {
+                    acciones.appendChild(document.createTextNode(' '));
+                    acciones.appendChild(el('button', {
+                        type: 'button', class: 'as-b as-chico as-peligro',
+                        onclick: function () { self.quitarPin(p); }
+                    }, [icono('fa-trash')]));
+                }
+                cuerpoTabla.appendChild(el('tr', {}, [
+                    el('td', {}, [el('div', { class: 'as-nom' }, [
+                        el('div', { class: 'as-av', style: 'background:#f1f5f9;color:#475569', text: iniciales(p.nombres) }),
+                        el('div', { class: 'as-nom-t' }, [
+                            el('b', { text: p.nombres || '(sin nombre)' }),
+                            el('span', { text: (p.cod_ope ? 'cód. ' + p.cod_ope + ' · ' : '') + (p.area || '') })
+                        ])
+                    ])]),
+                    el('td', {}, [el('span', { class: 'as-etq', style: etq[1], text: etq[0] })]),
+                    el('td', { class: 'as-num', style: 'font-size:.76rem;color:#64748b' }, [
+                        p.pin === 'bloqueado' && p.minutos_bloqueo
+                            ? el('span', { class: 'as-mal', text: 'se libera en ' + p.minutos_bloqueo + ' min' })
+                            : el('span', { text: p.cambiado_el ? ('lo cambió el ' + p.cambiado_el) : (p.creado_el ? ('entregado el ' + p.creado_el) : '—') })
+                    ]),
+                    el('td', { class: 'as-num', style: 'font-size:.76rem;color:#64748b' },
+                        [el('span', { text: p.ultimo_uso ? ('marcó ' + p.ultimo_uso) : 'todavía no marcó' })]),
+                    acciones
+                ]));
+            });
+
+            const tabla = el('table', { class: 'as-tabla' }, [
+                el('thead', {}, [el('tr', {}, [
+                    el('th', { text: 'Trabajador' }), el('th', { text: 'PIN' }),
+                    el('th', { text: 'Estado' }), el('th', { text: 'Último uso' }),
+                    el('th', { text: '' })
+                ])]),
+                cuerpoTabla
+            ]);
+            pan2.appendChild(el('div', { class: 'as-caja', style: 'margin-top:10px' }, [tabla]));
+            envoltura.appendChild(pan2);
+            this.cuerpo.appendChild(envoltura);
+        },
+
+        modalPuesto: function (k) {
+            const self = this;
+            const esNuevo = !k;
+            const inpUser = el('input', {
+                class: 'as-txt', style: 'width:100%',
+                placeholder: 'usuario del sistema, por ejemplo: vigilancia',
+                value: (k && k.user) || ''
+            });
+            const inpNombre = el('input', {
+                class: 'as-txt', style: 'width:100%',
+                placeholder: 'Caseta de vigilancia',
+                value: (k && k.nombre) || ''
+            });
+            const inpAreas = el('input', {
+                class: 'as-txt', style: 'width:100%',
+                placeholder: 'administrativo_1',
+                value: (k && (k.areas || []).join(',')) || ''
+            });
+            const chkActivo = el('input', { type: 'checkbox' });
+            chkActivo.checked = k ? !!k.activo : true;
+
+            const claves = ((this.catalogo && this.catalogo.areas) || [])
+                .map(function (a) { return a.clave; }).join(', ');
+
+            this.modal(esNuevo ? 'Registrar un puesto' : 'Editar el puesto', [
+                el('div', { class: 'as-nota' }, [
+                    'Esa cuenta de usuario se usa SOLO en el celular de la caseta. No la uses ' +
+                    'como cuenta de una persona: las marcaciones del puesto quedan a nombre del ' +
+                    'trabajador que pone su PIN, no de la cuenta.'
+                ]),
+                el('div', { class: 'as-campo', style: 'margin-top:12px' },
+                    [el('label', { text: 'Cuenta de usuario' }), inpUser]),
+                el('div', { class: 'as-campo', style: 'margin-top:10px' },
+                    [el('label', { text: 'Nombre del puesto' }), inpNombre]),
+                el('div', { class: 'as-campo', style: 'margin-top:10px' },
+                    [el('label', { text: 'Áreas que marcan ahí (separadas por coma)' }), inpAreas]),
+                el('p', { style: 'font-size:.72rem;color:#64748b;margin:6px 0 0', text: 'Disponibles: ' + claves }),
+                el('label', { style: 'display:flex;align-items:center;gap:8px;margin-top:12px;font-size:.84rem' },
+                    [chkActivo, 'Puesto activo'])
+            ], 'Guardar', 'as-prim', async function () {
+                const cuerpo = {
+                    user: inpUser.value.trim(),
+                    nombre: inpNombre.value.trim(),
+                    areas: inpAreas.value.trim(),
+                    activo: chkActivo.checked
+                };
+                if (!cuerpo.user) throw new Error('Escribe la cuenta de usuario del puesto.');
+                const r = await pedir('/api/asistencia/kiosco',
+                    { method: 'POST', body: JSON.stringify(cuerpo) });
+                self.aviso(r.mensaje || 'Puesto guardado', 'bien');
+                self.cargarQuiosco();
+            }, 560);
+        },
+
+        soltarCelular: function (k) {
+            const self = this;
+            this.modal('Soltar el celular del puesto', [
+                el('p', {
+                    style: 'font-size:.86rem;color:#334155;line-height:1.6',
+                    text: 'El puesto "' + k.nombre + '" va a quedar sin celular registrado. ' +
+                          'El PRÓXIMO equipo que inicie sesión con esa cuenta queda registrado ' +
+                          'como el puesto. Hazlo solo si cambiaste de teléfono.'
+                })
+            ], 'Soltar el celular', 'as-peligro', async function () {
+                const r = await pedir('/api/asistencia/kiosco',
+                    { method: 'POST', body: JSON.stringify({ user: k.user, soltar_celular: true }) });
+                self.aviso(r.mensaje || 'Celular liberado', 'bien');
+                self.cargarQuiosco();
+            }, 520);
+        },
+
+        generarPin: function (emp) {
+            const self = this;
+            const rehacer = emp.pin !== 'sin_pin';
+            this.modal(rehacer ? 'Reponer el PIN' : 'Dar un PIN', [
+                el('p', { style: 'font-size:.9rem;color:#0f172a;margin:0 0 4px' }, [
+                    el('b', { text: emp.nombres || '' })
+                ]),
+                el('p', {
+                    style: 'font-size:.84rem;color:#334155;line-height:1.6',
+                    text: rehacer
+                        ? 'Se le va a dar un PIN temporal nuevo. El que tenía deja de servir ' +
+                          'al instante, así que avísale.'
+                        : 'Se le va a dar un PIN temporal. La primera vez que marque, el sistema ' +
+                          'lo obliga a cambiarlo: desde ahí, solo él lo sabe.'
+                })
+            ], rehacer ? 'Generar uno nuevo' : 'Generar el PIN', 'as-prim', async function () {
+                const r = await pedir('/api/asistencia/pin', {
+                    method: 'POST',
+                    body: JSON.stringify({ id_empleado: emp.id_empleado, accion: 'generar' })
+                });
+                self.mostrarPin(emp, r.pin);
+                self.cargarQuiosco();
+            }, 520);
+        },
+
+        // El PIN se muestra UNA sola vez: no queda guardado en claro en ningun lado.
+        mostrarPin: function (emp, pin) {
+            this.modal('PIN temporal de ' + (emp.nombres || ''), [
+                el('p', {
+                    style: 'font-size:.84rem;color:#334155;line-height:1.6;margin:0',
+                    text: 'Anótalo y entrégaselo a la persona. No se puede volver a ver: ' +
+                          'el sistema no lo guarda en claro.'
+                }),
+                el('div', { class: 'as-pin-grande', text: String(pin || '') }),
+                el('div', { class: 'as-nota' }, [
+                    'La primera vez que marque en la caseta, el celular le va a pedir que cree ' +
+                    'su propio PIN. Recién ahí el PIN es suyo y nadie más lo sabe.'
+                ])
+            ], null, null, null, 460);
+        },
+
+        quitarPin: function (emp) {
+            const self = this;
+            this.modal('Quitar el PIN', [
+                el('p', {
+                    style: 'font-size:.86rem;color:#334155;line-height:1.6',
+                    text: (emp.nombres || 'Ese trabajador') + ' va a quedar sin PIN y no va a ' +
+                          'poder marcar en la caseta hasta que le des uno nuevo. Las marcaciones ' +
+                          'que ya hizo no se tocan.'
+                })
+            ], 'Quitar el PIN', 'as-peligro', async function () {
+                await self.accionPin(emp, 'quitar', 'PIN borrado');
+            }, 520);
+        },
+
+        accionPin: async function (emp, accion, textoOk) {
+            const r = await pedir('/api/asistencia/pin', {
+                method: 'POST',
+                body: JSON.stringify({ id_empleado: emp.id_empleado, accion: accion })
+            });
+            this.aviso(r.mensaje || textoOk, 'bien');
+            this.cargarQuiosco();
+        },
+
         modal: function (titulo, nodos, textoAceptar, claseAceptar, alAceptar, ancho) {
             const self = this;
             const caja = el('div', { class: 'as-modal', style: ancho ? 'max-width:' + ancho + 'px' : '' });
