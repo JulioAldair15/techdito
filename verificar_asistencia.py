@@ -23,9 +23,14 @@ RUTA = os.path.join(AQUI, "app", "asistencia_movil.py")
 if not os.path.exists(RUTA):
     print("No encuentro app/asistencia_movil.py junto a este script.")
     raise SystemExit(2)
+# app/ entra al path y el modulo se registra con su nombre: asi el quiosco
+# (asistencia_kiosco.py) lo encuentra aunque aqui no haya paquete.
+sys.path.insert(0, os.path.join(AQUI, "app"))
 spec = importlib.util.spec_from_file_location("asistencia_movil", RUTA)
 am = importlib.util.module_from_spec(spec)
+sys.modules["asistencia_movil"] = am
 spec.loader.exec_module(am)
+import asistencia_kiosco as ak
 
 fallos = []
 
@@ -703,6 +708,230 @@ r = cli.post("/api/asistencia/confirmar_dia", json={"id_empleado": 2, "fecha": H
 chk("operario no puede confirmar letras", r.status_code == 403, r.status_code)
 r = cli.post("/api/asistencia/resolver_permiso", json={"id": uno["id"], "aprueba": True})
 chk("operario no puede resolver permisos", r.status_code == 403, r.status_code)
+with cli.session_transaction() as sdata:
+    sdata["user_id"] = 2
+
+
+print("\n=== 30. el PIN del quiosco: forma y hash ===")
+chk("6 digitos normales se acepta", ak.pin_forma_ok("248613")[0] is True)
+chk("5 digitos se rechaza", ak.pin_forma_ok("24861")[0] is False)
+chk("con letras se rechaza", ak.pin_forma_ok("24a613")[0] is False)
+chk("todos iguales se rechaza", ak.pin_forma_ok("111111")[0] is False)
+chk("123456 se rechaza", ak.pin_forma_ok("123456")[0] is False)
+chk("654321 (al reves) se rechaza", ak.pin_forma_ok("654321")[0] is False)
+chk("121212 se rechaza", ak.pin_forma_ok("121212")[0] is False)
+chk("el motivo del rechazo se explica", bool(ak.pin_forma_ok("111111")[1]))
+azar = ak.pin_al_azar(6)
+chk("pin_al_azar sale valido", ak.pin_forma_ok(azar)[0] is True, azar)
+chk("pin_al_azar tiene 6 digitos", len(azar) == 6 and azar.isdigit(), azar)
+h1 = ak.hash_pin("248613", "sal-a", 1000)
+h2 = ak.hash_pin("248613", "sal-b", 1000)
+chk("misma clave con otra sal da otro hash", h1 != h2)
+chk("el PIN correcto coincide", ak.pin_coincide("248613", h1, "sal-a", 1000) is True)
+chk("el PIN incorrecto no coincide", ak.pin_coincide("248614", h1, "sal-a", 1000) is False)
+chk("el hash no guarda el PIN en claro", "248613" not in h1)
+
+print("\n=== 31. registrar el puesto de la caseta ===")
+with app.app_context():
+    db.session.add(Usuario(id_usuario=3, user="vigilancia",
+                           contraseña=bc.generate_password_hash("casetax").decode(),
+                           tipousu="kiosco", rol="VIGILANCIA"))
+    db.session.add(Empleado(id_empleado=3, nombres="MARIA", apellidos="QUISPE",
+                            dni="77777777", cargo="ASISTENTE", area="CATASTRO",
+                            estado="ACTIVO", hora_ingreso="08:00", hora_salida="17:00"))
+    db.session.commit()
+
+r = cli.post("/api/movil/asistencia/kiosco/sesion",
+             json={"user": "vigilancia", "password": "casetax", "device_id": "CEL-CASETA"})
+chk("cuenta que no es puesto -> 409", r.status_code == 409, r.get_json())
+chk("lo dice con es_kiosco=False", r.get_json().get("es_kiosco") is False)
+
+with cli.session_transaction() as sdata:
+    sdata["user_id"] = 1
+r = cli.post("/api/asistencia/kiosco", json={"user": "vigilancia", "nombre": "Caseta"})
+chk("el operario no puede crear puestos -> 403", r.status_code == 403, r.status_code)
+
+with cli.session_transaction() as sdata:
+    sdata["user_id"] = 2
+r = cli.post("/api/asistencia/kiosco", json={"user": "vigilancia",
+                                             "nombre": "Caseta de vigilancia",
+                                             "areas": "catastro"})
+res = r.get_json()
+chk("el supervisor registra el puesto", r.status_code == 200, res)
+chk("guarda el area del puesto", res["kiosco"]["areas"] == ["catastro"], res["kiosco"])
+
+r = cli.get("/api/asistencia/kioscos")
+res = r.get_json()
+chk("el puesto aparece en la lista", any(k["user"] == "vigilancia" for k in res["kioscos"]), res)
+
+print("\n=== 32. pase del puesto y lista de la caseta ===")
+r = cli.post("/api/movil/asistencia/kiosco/sesion",
+             json={"user": "vigilancia", "password": "mala", "device_id": "CEL-CASETA"})
+chk("clave mala del puesto -> 401", r.status_code == 401)
+
+r = cli.post("/api/movil/asistencia/kiosco/sesion",
+             json={"user": "vigilancia", "password": "casetax"})
+chk("puesto sin device_id -> 400", r.status_code == 400, r.get_json())
+
+r = cli.post("/api/movil/asistencia/kiosco/sesion",
+             json={"user": "vigilancia", "password": "casetax", "device_id": "CEL-CASETA"})
+res = r.get_json()
+chk("pase del puesto -> 200", r.status_code == 200, res)
+chk("avisa que la foto es obligatoria", res["reglas"]["exige_selfie"] is True, res["reglas"])
+chk("dice el largo del PIN", res["reglas"]["pin_largo"] == 6)
+TOKK = {"Authorization": "Bearer " + res["token"]}
+
+r = cli.post("/api/movil/asistencia/kiosco/sesion",
+             json={"user": "vigilancia", "password": "casetax", "device_id": "OTRO-CEL"})
+chk("el puesto en otro celular -> 403", r.status_code == 403, r.get_json())
+
+r = cli.get("/api/movil/asistencia/kiosco/empleados", headers=TOK)
+chk("el pase del trabajador no sirve en el quiosco -> 401", r.status_code == 401, r.status_code)
+
+r = cli.get("/api/movil/asistencia/estado", headers=TOKK)
+chk("el pase del puesto no sirve para marcar como persona -> 401", r.status_code == 401, r.status_code)
+
+r = cli.get("/api/movil/asistencia/kiosco/empleados", headers=TOKK)
+lista = r.get_json()
+chk("la lista del puesto carga", r.status_code == 200, lista)
+ids = [e["id_empleado"] for e in lista.get("empleados") or []]
+chk("salen los empleados del area", 3 in ids, ids)
+m3 = next(e for e in lista["empleados"] if e["id_empleado"] == 3)
+chk("dice que todavia no tiene PIN", m3["pin"] == "sin_pin", m3["pin"])
+chk("dice que le toca ENTRADA", m3["siguiente"] == "ENTRADA", m3["siguiente"])
+chk("trae su horario", m3["ingreso"] == "08:00", m3["ingreso"])
+
+print("\n=== 33. PIN temporal, cambio obligatorio y marcacion con foto ===")
+FOTO = "data:image/jpeg;base64," + base64.b64encode(b"foto-de-prueba-del-quiosco").decode()
+
+r = cli.post("/api/movil/asistencia/kiosco/marcar", headers=TOKK,
+             json={"id_empleado": 3, "pin": "248613", "device_id": "CEL-CASETA",
+                   "selfie": FOTO})
+chk("sin PIN asignado no se puede marcar -> 409", r.status_code == 409, r.get_json())
+chk("lo dice con sin_pin", r.get_json().get("sin_pin") is True)
+
+r = cli.post("/api/asistencia/pin", json={"id_empleado": 3, "accion": "generar"})
+res = r.get_json()
+chk("RRHH genera el PIN temporal", r.status_code == 200, res)
+PIN_TMP = res.get("pin") or ""
+chk("devuelve el PIN una sola vez", len(PIN_TMP) == 6 and PIN_TMP.isdigit(), PIN_TMP)
+chk("avisa que es temporal", res.get("temporal") is True)
+
+r = cli.get("/api/asistencia/pines?area=catastro")
+res = r.get_json()
+uno = next((x for x in res["empleados"] if x["id_empleado"] == 3), None)
+chk("la web ve el PIN como temporal", uno and uno["pin"] == "temporal", uno)
+chk("la web NUNCA devuelve el PIN", "pin_claro" not in (uno or {}) and
+    PIN_TMP not in str(res), "el PIN se filtro en /api/asistencia/pines")
+
+r = cli.post("/api/movil/asistencia/kiosco/marcar", headers=TOKK,
+             json={"id_empleado": 3, "pin": PIN_TMP, "device_id": "CEL-CASETA",
+                   "selfie": FOTO})
+chk("con el PIN temporal todavia no marca -> 409", r.status_code == 409, r.get_json())
+chk("pide cambiarlo primero", r.get_json().get("debe_cambiar") is True)
+
+r = cli.post("/api/movil/asistencia/kiosco/cambiar_pin", headers=TOKK,
+             json={"id_empleado": 3, "pin": PIN_TMP, "pin_nuevo": "111111"})
+chk("PIN nuevo facil se rechaza -> 400", r.status_code == 400, r.get_json())
+
+r = cli.post("/api/movil/asistencia/kiosco/cambiar_pin", headers=TOKK,
+             json={"id_empleado": 3, "pin": "000000", "pin_nuevo": "483726"})
+chk("PIN actual equivocado se rechaza -> 401", r.status_code == 401, r.get_json())
+
+r = cli.post("/api/movil/asistencia/kiosco/cambiar_pin", headers=TOKK,
+             json={"id_empleado": 3, "pin": PIN_TMP, "pin_nuevo": "483726"})
+chk("el empleado cambia su PIN", r.status_code == 200, r.get_json())
+
+r = cli.post("/api/movil/asistencia/kiosco/marcar", headers=TOKK,
+             json={"id_empleado": 3, "pin": "483726", "device_id": "CEL-CASETA"})
+chk("sin foto no se marca en el puesto -> 400", r.status_code == 400, r.get_json())
+chk("lo dice con falta_foto", r.get_json().get("falta_foto") is True)
+
+r = cli.post("/api/movil/asistencia/kiosco/marcar", headers=TOKK,
+             json={"id_empleado": 3, "pin": "483726", "device_id": "CEL-CASETA",
+                   "selfie": FOTO, "lat": -8.1117, "lon": -79.0289, "acc": 15})
+res = r.get_json()
+chk("marca en el puesto -> 200", r.status_code == 200, res)
+chk("queda con metodo KIOSCO", res["marcacion"]["metodo"] == "KIOSCO", res["marcacion"]["metodo"])
+chk("queda con la bandera kiosco", "kiosco" in res["marcacion"]["banderas"],
+    res["marcacion"]["banderas"])
+chk("NO se le reclama la firma de huella",
+    "sin_firma" not in res["marcacion"]["banderas"], res["marcacion"]["banderas"])
+with app.app_context():
+    fila_foto = piezas["Marcacion"].query.filter_by(id_empleado=3, tipo="ENTRADA").first()
+    chk("la foto quedo guardada en disco", bool(fila_foto and fila_foto.selfie),
+        fila_foto.selfie if fila_foto else None)
+    chk("la foto vive en uploads/asistencia",
+        bool(fila_foto and "uploads/asistencia" in (fila_foto.selfie or "")),
+        fila_foto.selfie if fila_foto else None)
+chk("el saludo lleva su nombre", "Maria" in (res.get("mensaje") or "") or
+    "MARIA" in (res.get("mensaje") or ""), res.get("mensaje"))
+chk("avanza a la siguiente marcacion", res.get("siguiente") in ("SAL_REFRIG", "SALIDA"),
+    res.get("siguiente"))
+
+r = cli.post("/api/movil/asistencia/kiosco/marcar", headers=TOKK,
+             json={"id_empleado": 3, "pin": "483726", "device_id": "CEL-CASETA",
+                   "selfie": FOTO, "tipo": "ENTRADA"})
+chk("la misma entrada de nuevo se trata como repetida",
+    r.get_json().get("repetida") is True, r.get_json())
+
+print("\n=== 34. PIN incorrecto, bloqueo y limites del puesto ===")
+r = cli.post("/api/movil/asistencia/kiosco/marcar", headers=TOKK,
+             json={"id_empleado": 3, "pin": "000000", "device_id": "CEL-CASETA",
+                   "selfie": FOTO, "tipo": "SALIDA"})
+chk("PIN incorrecto -> 401", r.status_code == 401, r.get_json())
+chk("avisa cuantos intentos quedan", "intento" in (r.get_json().get("error") or ""),
+    r.get_json())
+
+ultimo = None
+for _ in range(5):
+    ultimo = cli.post("/api/movil/asistencia/kiosco/marcar", headers=TOKK,
+                      json={"id_empleado": 3, "pin": "000000", "device_id": "CEL-CASETA",
+                            "selfie": FOTO, "tipo": "SALIDA"})
+chk("a los 5 intentos queda bloqueado -> 429", ultimo.status_code == 429, ultimo.get_json())
+chk("lo dice con bloqueado", ultimo.get_json().get("bloqueado") is True)
+
+r = cli.post("/api/movil/asistencia/kiosco/marcar", headers=TOKK,
+             json={"id_empleado": 3, "pin": "483726", "device_id": "CEL-CASETA",
+                   "selfie": FOTO, "tipo": "SALIDA"})
+chk("bloqueado, el PIN bueno tampoco entra -> 429", r.status_code == 429, r.get_json())
+
+r = cli.post("/api/asistencia/pin", json={"id_empleado": 3, "accion": "desbloquear"})
+chk("el supervisor desbloquea", r.status_code == 200, r.get_json())
+
+r = cli.post("/api/movil/asistencia/kiosco/marcar", headers=TOKK,
+             json={"id_empleado": 3, "pin": "483726", "device_id": "CEL-CASETA",
+                   "selfie": FOTO, "tipo": "SALIDA"})
+chk("desbloqueado vuelve a marcar", r.status_code == 200, r.get_json())
+
+r = cli.post("/api/movil/asistencia/kiosco/marcar", headers=TOKK,
+             json={"id_empleado": 3, "pin": "483726", "device_id": "OTRO-CEL",
+                   "selfie": FOTO, "tipo": "SALIDA"})
+chk("otro celular en el puesto -> 403", r.status_code == 403, r.get_json())
+
+with app.app_context():
+    db.session.add(Empleado(id_empleado=9, nombres="LUIS", apellidos="FLORES",
+                            area="TOMA DE ESTADO", estado="ACTIVO",
+                            hora_ingreso="08:00", hora_salida="17:00"))
+    db.session.commit()
+r = cli.post("/api/movil/asistencia/kiosco/marcar", headers=TOKK,
+             json={"id_empleado": 9, "pin": "483726", "device_id": "CEL-CASETA",
+                   "selfie": FOTO, "tipo": "ENTRADA"})
+chk("un empleado de otra area no marca en ese puesto -> 403", r.status_code == 403, r.get_json())
+
+r = cli.post("/api/asistencia/pin", json={"id_empleado": 3, "accion": "quitar"})
+chk("el supervisor quita el PIN", r.status_code == 200, r.get_json())
+r = cli.post("/api/movil/asistencia/kiosco/marcar", headers=TOKK,
+             json={"id_empleado": 3, "pin": "483726", "device_id": "CEL-CASETA",
+                   "selfie": FOTO, "tipo": "SALIDA"})
+chk("sin PIN ya no marca -> 409", r.status_code == 409, r.get_json())
+
+with cli.session_transaction() as sdata:
+    sdata["user_id"] = 1
+r = cli.post("/api/asistencia/pin", json={"id_empleado": 3, "accion": "generar"})
+chk("el operario no puede generar PIN -> 403", r.status_code == 403, r.status_code)
+r = cli.get("/api/asistencia/pines")
+chk("el operario no ve los PIN -> 403", r.status_code == 403, r.status_code)
 with cli.session_transaction() as sdata:
     sdata["user_id"] = 2
 
