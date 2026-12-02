@@ -120,6 +120,7 @@ BANDERAS = {
     "sin_rastro":              "No hay rastro de ubicación alrededor de la marcación",
     "sin_selfie":              "No se envió la foto de evidencia",
     "por_tercero":             "La registró otra persona, no el trabajador",
+    "kiosco":                  "Marcó en el puesto compartido, con su PIN y su foto",
 }
 
 
@@ -2423,6 +2424,37 @@ def registrar_asistencia(app, db, Usuario, Empleado, es_feriado=None, cfg=None,
         except Exception:
             return {"puede_asistencia": False}
 
+    # -------------------------------------------------------------- quiosco
+    # Un solo celular en la caseta para todos los administrativos. Ahi la
+    # huella del telefono no identifica a nadie (Android no dice CUAL huella
+    # coincidio), asi que ese caso se resuelve con PIN propio + foto. Va en
+    # su propio archivo para no mezclar las dos formas de marcar:
+    # ver asistencia_kiosco.py.
+    piezas_kiosco = None
+    try:
+        try:
+            from .asistencia_kiosco import registrar_kiosco
+        except ImportError:
+            # Cargado suelto (verificar_asistencia.py), sin paquete.
+            from asistencia_kiosco import registrar_kiosco
+        piezas_kiosco = registrar_kiosco(app, db, {
+            "Usuario": Usuario, "Empleado": Empleado, "Marcacion": Marcacion,
+            "reglas": reglas, "asegurar_tablas": asegurar_tablas,
+            "check_password_hash": check_password_hash, "huella_clave": huella_clave,
+            "usuario_web": usuario_web, "puede_supervisar": puede_supervisar,
+            "sin_permiso": sin_permiso, "revisar_vinculo": revisar_vinculo,
+            "esta_cesado": esta_cesado, "marcaciones_de": marcaciones_de,
+            "validar_orden": validar_orden, "recalcular_dia": recalcular_dia,
+            "guardar_selfie": guardar_selfie, "marcacion_a_dict": marcacion_a_dict,
+            "jornada_a_dict": jornada_a_dict, "programacion": programacion,
+            "hhmm": hhmm, "cercas_activas": cercas_activas,
+            "nomina": nomina, "cfg_area": cfg_area,
+        })
+    except Exception:
+        # Si el quiosco falla al registrarse, la asistencia normal sigue andando.
+        log.error("Asistencia: no se pudo registrar el quiosco:\n%s",
+                  traceback.format_exc())
+
     log.info("Asistencia: módulo de marcación registrado")
     return {
         "Marcacion": Marcacion, "JornadaDia": JornadaDia, "Permiso": Permiso,
@@ -2431,4 +2463,5 @@ def registrar_asistencia(app, db, Usuario, Empleado, es_feriado=None, cfg=None,
         "LlaveBiometrica": LlaveBiometrica,
         "recalcular_dia": recalcular_dia, "saldo_minutos": saldo_minutos,
         "asegurar_tablas": asegurar_tablas, "reglas": reglas,
+        "kiosco": piezas_kiosco,
     }
