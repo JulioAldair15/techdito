@@ -54,6 +54,21 @@ LIMA = ZoneInfo("America/Lima")
 
 # Tipos de marcación, en el orden normal de un día de trabajo.
 TIPOS = ("ENTRADA", "SAL_REFRIG", "RET_REFRIG", "SALIDA", "SAL_PERMISO", "RET_PERMISO")
+
+# Los UNICOS tipos de permiso que el motor de planilla sabe honrar. Si se
+# guarda uno distinto, el permiso queda en la tabla y no descuenta nada:
+# el trabajador cree que esta cubierto y la hora le cuenta igual. Por eso
+# se rechaza en la puerta en vez de aceptarlo y perderlo.
+#   INGRESO_TARDE   : llego tarde, se le autoriza hasta "hasta"
+#   SALIDA_TEMPRANA : se va antes, autorizado desde "desde"
+#   SALIDA_RETORNO  : sale a un tramite y vuelve el mismo dia
+#   DIA_COMPLETO    : no viene, con la letra de planilla que corresponda
+TIPOS_PERMISO = ("INGRESO_TARDE", "SALIDA_TEMPRANA", "SALIDA_RETORNO", "DIA_COMPLETO")
+
+# Nombres que alguna version de la app mando mal. Se aceptan y se
+# traducen, para no romper un celular que todavia no se actualizo.
+SINONIMOS_PERMISO = {"INGRESO_TARDIO": "INGRESO_TARDE",
+                     "SALIDA_TEMPRANO": "SALIDA_TEMPRANA"}
 TIPOS_JORNADA = ("ENTRADA", "SAL_REFRIG", "RET_REFRIG", "SALIDA")
 METODOS = ("APP_BIOMETRIA", "KIOSCO", "TERCERO", "MANUAL_RRHH")
 
@@ -233,10 +248,19 @@ def siguiente_tipo(hechas, con_refrigerio=True):
         return "ENTRADA"
     if "SALIDA" in hechas:
         return None
-    if con_refrigerio and "SAL_REFRIG" in hechas and "RET_REFRIG" not in hechas:
-        return "RET_REFRIG"
+    # Volver de un permiso es lo primero: si salio, tiene que volver antes
+    # de cualquier otra cosa.
     if "SAL_PERMISO" in hechas and "RET_PERMISO" not in hechas:
         return "RET_PERMISO"
+    if con_refrigerio:
+        # Esto faltaba: la salida a refrigerio nunca se ofrecia, asi que
+        # despues de la entrada el sistema saltaba directo a la SALIDA y el
+        # refrigerio quedaba sin marcar. Quien no sale a refrigerio puede
+        # marcar su SALIDA igual: validar_orden lo permite.
+        if "SAL_REFRIG" not in hechas:
+            return "SAL_REFRIG"
+        if "RET_REFRIG" not in hechas:
+            return "RET_REFRIG"
     return "SALIDA"
 
 
@@ -271,6 +295,21 @@ def validar_orden(tipo, hechas):
         if "SAL_PERMISO" in hechas and "RET_PERMISO" not in hechas:
             return False, "Marca primero tu retorno del permiso."
     return True, None
+
+
+def tipo_permiso_ok(texto):
+    """
+    Normaliza el tipo de permiso. Devuelve (tipo, None) o (None, motivo).
+
+    Existe para que nadie pueda guardar un permiso que el motor va a
+    ignorar en silencio.
+    """
+    t = str(texto or "SALIDA_TEMPRANA").strip().upper()
+    t = SINONIMOS_PERMISO.get(t, t)
+    if t not in TIPOS_PERMISO:
+        return None, ("Ese tipo de permiso no existe. Los que el sistema sabe "
+                      "aplicar son: %s." % ", ".join(TIPOS_PERMISO))
+    return t, None
 
 
 def permiso_cubre(permisos, tipo, momento):
@@ -838,6 +877,15 @@ def registrar_asistencia(app, db, Usuario, Empleado, es_feriado=None, cfg=None,
         cache_cfg["en"] = time.time()
         return datos
 
+    def olvidar_reglas():
+        """Obliga a releer la configuracion en la proxima consulta.
+
+        Se llama despues de cambiar una regla: sin esto, quien la cambio
+        sigue viendo la anterior hasta un minuto y cree que no guardo.
+        """
+        cache_cfg["en"] = 0.0
+        cache_cfg["datos"] = {}
+
     # ------------------------------------------------------------- utilidades
     def usuario_movil():
         cab = request.headers.get("Authorization") or ""
@@ -899,18 +947,27 @@ def registrar_asistencia(app, db, Usuario, Empleado, es_feriado=None, cfg=None,
         """
         dia = fecha.weekday()                      # 0 = lunes ... 6 = domingo
         try:
+            vigente = (Horario.activo.is_(True),
+                       Horario.desde <= fecha,
+                       or_(Horario.hasta.is_(None), Horario.hasta >= fecha))
+            # 1) el horario propio del empleado, si lo tiene
             cab = (Horario.query
-                   .filter(Horario.id_empleado == emp.id_empleado,
-                           Horario.activo.is_(True),
-                           Horario.desde <= fecha,
-                           or_(Horario.hasta.is_(None), Horario.hasta >= fecha))
+                   .filter(Horario.id_empleado == emp.id_empleado, *vigente)
                    .order_by(Horario.desde.desc()).first())
+            # 2) si no, el horario GENERAL (id_empleado NULL): el de la
+            #    oficina, que vale para todos los que no tengan uno propio.
+            #    Asi el horario se carga UNA vez y no empleado por empleado.
+            if cab is None:
+                cab = (Horario.query
+                       .filter(Horario.id_empleado.is_(None), *vigente)
+                       .order_by(Horario.desde.desc()).first())
             if cab is not None:
                 det = HorarioDetalle.query.filter_by(id_horario=cab.id, dia_semana=dia).first()
                 if det is not None:
                     return {"laborable": bool(det.laborable), "ingreso": det.hora_ingreso,
                             "salida": det.hora_salida, "refrigerio_inicio": det.refrigerio_inicio,
-                            "refrigerio_fin": det.refrigerio_fin, "origen": "horario"}
+                            "refrigerio_fin": det.refrigerio_fin,
+                            "origen": ("horario" if cab.id_empleado else "horario_general")}
         except Exception:
             db.session.rollback()
         return {
@@ -1775,7 +1832,9 @@ def registrar_asistencia(app, db, Usuario, Empleado, es_feriado=None, cfg=None,
             if emp is None:
                 return jsonify({"success": False, "error": "Tu cuenta no tiene ficha de empleado."}), 409
 
-            tipo = str(datos.get("tipo") or "SALIDA_TEMPRANA").strip().upper()
+            tipo, motivo_tipo = tipo_permiso_ok(datos.get("tipo"))
+            if tipo is None:
+                return jsonify({"success": False, "error": motivo_tipo}), 400
             desde = parse_fecha_hora(datos.get("desde"))
             hasta = parse_fecha_hora(datos.get("hasta"))
             if desde is None or hasta is None or hasta <= desde:
@@ -2440,6 +2499,7 @@ def registrar_asistencia(app, db, Usuario, Empleado, es_feriado=None, cfg=None,
         piezas_kiosco = registrar_kiosco(app, db, {
             "Usuario": Usuario, "Empleado": Empleado, "Marcacion": Marcacion,
             "reglas": reglas, "asegurar_tablas": asegurar_tablas,
+            "olvidar_reglas": olvidar_reglas,
             "check_password_hash": check_password_hash, "huella_clave": huella_clave,
             "usuario_web": usuario_web, "puede_supervisar": puede_supervisar,
             "sin_permiso": sin_permiso, "revisar_vinculo": revisar_vinculo,
@@ -2449,6 +2509,8 @@ def registrar_asistencia(app, db, Usuario, Empleado, es_feriado=None, cfg=None,
             "jornada_a_dict": jornada_a_dict, "programacion": programacion,
             "hhmm": hhmm, "cercas_activas": cercas_activas,
             "nomina": nomina, "cfg_area": cfg_area,
+            "Permiso": Permiso, "BancoHoras": BancoHoras,
+            "saldo_minutos": saldo_minutos,
         })
     except Exception:
         # Si el quiosco falla al registrarse, la asistencia normal sigue andando.
@@ -2462,6 +2524,9 @@ def registrar_asistencia(app, db, Usuario, Empleado, es_feriado=None, cfg=None,
         "Geocerca": Geocerca, "AsistenciaConfig": AsistenciaConfig,
         "LlaveBiometrica": LlaveBiometrica,
         "recalcular_dia": recalcular_dia, "saldo_minutos": saldo_minutos,
+        "Empleado": Empleado, "programacion": programacion, "hhmm": hhmm,
         "asegurar_tablas": asegurar_tablas, "reglas": reglas,
+        "tipo_permiso_ok": tipo_permiso_ok, "TIPOS_PERMISO": TIPOS_PERMISO,
+        "olvidar_reglas": olvidar_reglas,
         "kiosco": piezas_kiosco,
     }

@@ -131,11 +131,15 @@ def registrar_kiosco(app, db, p):
 
     try:
         from .asistencia_movil import (TIPOS, ahora_lima, geocerca_mas_cercana,
-                                       minutos_entre, ms_a_lima, num, siguiente_tipo)
+                                       minutos_entre, ms_a_lima, num,
+                                       opciones_salida_temprana, siguiente_tipo,
+                                       texto_minutos, tipo_permiso_ok)
     except ImportError:
         # Cargado suelto (verificar_asistencia.py), sin paquete.
         from asistencia_movil import (TIPOS, ahora_lima, geocerca_mas_cercana,
-                                      minutos_entre, ms_a_lima, num, siguiente_tipo)
+                                      minutos_entre, ms_a_lima, num,
+                                      opciones_salida_temprana, siguiente_tipo,
+                                      texto_minutos, tipo_permiso_ok)
 
     Usuario = p["Usuario"]
     Empleado = p["Empleado"]
@@ -160,6 +164,9 @@ def registrar_kiosco(app, db, p):
     cercas_activas = p["cercas_activas"]
     nomina = p["nomina"]
     cfg_area = p["cfg_area"]
+    Permiso = p["Permiso"]
+    BancoHoras = p["BancoHoras"]
+    saldo_minutos = p["saldo_minutos"]
 
     firmador = URLSafeTimedSerializer(app.secret_key, salt="techdito-asistencia-kiosco")
 
@@ -317,6 +324,11 @@ def registrar_kiosco(app, db, p):
                         "metodo": m.metodo} for m in marcas],
             "ingreso": hhmm(prog.get("ingreso")),
             "salida": hhmm(prog.get("salida")),
+            "refrigerio_inicio": hhmm(prog.get("refrigerio_inicio")),
+            "refrigerio_fin": hhmm(prog.get("refrigerio_fin")),
+            # Su banco de horas: es lo que le deja salir temprano sin
+            # pasar por Recursos Humanos.
+            "saldo_minutos": saldo_minutos(e.id_empleado, fecha),
         }
 
     def sin_pase():
@@ -351,10 +363,17 @@ def registrar_kiosco(app, db, p):
                 return jsonify({"success": False, "error": "El servidor no tiene listas las tablas."}), 503
 
             k = Kiosco.query.get(u.id_usuario)
-            if k is None or not k.activo:
+            if k is None:
                 return jsonify({"success": False, "es_kiosco": False,
                                 "error": "Esta cuenta no es un puesto de marcación. "
                                          "Entra con tu usuario normal."}), 409
+            # Registrado pero apagado: antes contestaba lo mismo que si no
+            # existiera, y desde el celular los dos casos se veían iguales.
+            if not k.activo:
+                return jsonify({"success": False, "es_kiosco": False,
+                                "puesto_apagado": True,
+                                "error": "El puesto «%s» está apagado. Enciéndelo desde "
+                                         "la pantalla web, en Quiosco y PIN." % k.nombre}), 409
 
             # El puesto también queda atado a UN celular: si no, cualquiera con
             # la contraseña del puesto marcaría por toda la oficina desde su casa.
@@ -676,6 +695,193 @@ def registrar_kiosco(app, db, p):
             db.session.rollback()
             log.error("Quiosco: error cambiando el PIN:\n%s", traceback.format_exc())
             return jsonify({"success": False, "error": "No se pudo cambiar el PIN."}), 500
+
+
+    @app.route("/api/movil/asistencia/kiosco/permiso", methods=["POST"])
+    def kiosco_permiso():
+        """
+        El caso que pediste desde el primer día: el trabajador quiere salir
+        antes. Si tiene horas acumuladas, el sistema le ofrece compensarlas y
+        se resuelve ahí mismo; si no le alcanzan, lo que falte pasa a Recursos
+        Humanos. Y si alcanzan solo para una parte, se parte en dos: lo que
+        cubre el saldo y lo que va a RRHH.
+
+        Sirve también al revés: llegó tarde y quiere justificar esos minutos.
+
+        Va con PIN, igual que marcar: pedir un permiso es un acto del
+        trabajador, no del vigilante que está parado al lado.
+
+        Con "consultar": true no crea nada, solo responde qué le ofrece el
+        sistema. Así el trabajador ve el trato ANTES de aceptarlo.
+        """
+        k, u = usuario_kiosco()
+        if k is None:
+            return sin_pase()
+        if not listo():
+            return jsonify({"success": False, "error": "El servidor no tiene listas las tablas."}), 503
+        try:
+            datos = request.get_json(silent=True) or {}
+            c = c_kiosco()
+            ahora = ahora_lima()
+            fecha = ahora.date()
+
+            # --- quién es, y si marca en este puesto -------------------------
+            try:
+                id_emp = int(datos.get("id_empleado") or 0)
+            except (TypeError, ValueError):
+                id_emp = 0
+            permitidos = {int(e.id_empleado): e for e in empleados_del_puesto(k, fecha)}
+            emp = permitidos.get(id_emp)
+            if emp is None:
+                return jsonify({"success": False,
+                                "error": "Ese trabajador no marca en este puesto."}), 403
+            if esta_cesado(emp, fecha):
+                return jsonify({"success": False,
+                                "error": "Esa ficha está dada de baja. Habla con Recursos Humanos."}), 409
+
+            # --- el PIN -------------------------------------------------------
+            fila = pin_de(emp.id_empleado)
+            if fila is None:
+                return jsonify({"success": False, "sin_pin": True,
+                                "error": "Todavía no tienes PIN. Pídelo a Recursos Humanos."}), 409
+            faltan = minutos_bloqueo(fila, ahora)
+            if faltan > 0:
+                return jsonify({"success": False, "bloqueado": True, "minutos": faltan,
+                                "error": "Tu PIN está bloqueado. Espera %d minuto(s)." % faltan}), 429
+            pin = str(datos.get("pin") or "").strip()
+            if not pin_coincide(pin, fila.hash_pin, fila.sal, fila.vueltas):
+                quedan = anotar_fallo(fila, c, ahora)
+                if quedan <= 0:
+                    return jsonify({"success": False, "bloqueado": True,
+                                    "minutos": int(c["PIN_BLOQUEO_MIN"]),
+                                    "error": "PIN incorrecto. Quedó bloqueado %d minutos."
+                                             % int(c["PIN_BLOQUEO_MIN"])}), 429
+                return jsonify({"success": False,
+                                "error": "PIN incorrecto. Te quedan %d intento(s)." % quedan}), 401
+            if fila.debe_cambiar:
+                return jsonify({"success": False, "debe_cambiar": True,
+                                "error": "Primero crea tu PIN propio. Márcalo y te lo pide."}), 409
+
+            # --- de cuántos minutos estamos hablando --------------------------
+            prog = programacion(emp, fecha)
+            if not prog.get("laborable", True):
+                return jsonify({"success": False,
+                                "error": "Hoy no es día laborable para ti."}), 409
+
+            def momento(texto):
+                """'HH:MM' de hoy, con la misma zona horaria que el reloj del servidor."""
+                if not texto:
+                    return None
+                try:
+                    partes = str(texto).split(":")
+                    return ahora.replace(hour=int(partes[0]), minute=int(partes[1]),
+                                         second=0, microsecond=0)
+                except (TypeError, ValueError, IndexError):
+                    return None
+
+            # La misma puerta que usa el celular personal: solo pasan los
+            # tipos que el motor de planilla sabe honrar, y los nombres
+            # viejos se traducen. Un permiso con el nombre equivocado se
+            # guardaria igual y no descontaria nada, y el trabajador se
+            # quedaria creyendo que esta cubierto.
+            tipo, motivo_tipo = tipo_permiso_ok(datos.get("tipo"))
+            if tipo is None:
+                return jsonify({"success": False, "error": motivo_tipo}), 400
+            if tipo == "SALIDA_TEMPRANA":
+                fin = momento(hhmm(prog.get("salida")))
+                if fin is None:
+                    return jsonify({"success": False,
+                                    "error": "Tu ficha no tiene hora de salida cargada. "
+                                             "Habla con Recursos Humanos."}), 409
+                if fin <= ahora:
+                    return jsonify({"success": False,
+                                    "error": "Tu hora de salida ya pasó: no hace falta permiso."}), 409
+                desde, hasta = ahora, fin
+            elif tipo == "INGRESO_TARDE":
+                ini = momento(hhmm(prog.get("ingreso")))
+                if ini is None:
+                    return jsonify({"success": False,
+                                    "error": "Tu ficha no tiene hora de ingreso cargada. "
+                                             "Habla con Recursos Humanos."}), 409
+                if ini >= ahora:
+                    return jsonify({"success": False,
+                                    "error": "Todavía no es tu hora de ingreso: "
+                                             "no hay nada que justificar."}), 409
+                desde, hasta = ini, ahora
+            else:
+                return jsonify({"success": False,
+                                "error": "Desde el puesto solo se piden los permisos de hoy "
+                                         "mismo: salir antes o justificar la llegada tarde. "
+                                         "Los demás los registra Recursos Humanos."}), 400
+
+            pedidos = minutos_entre(desde, hasta)
+            saldo = saldo_minutos(emp.id_empleado, fecha)
+            opcion = opciones_salida_temprana(saldo, pedidos, c)
+
+            # --- solo mirar: el trabajador ve el trato antes de aceptarlo -----
+            if bool(datos.get("consultar")):
+                fila.ultimo_uso = ahora
+                fila.intentos = 0
+                db.session.commit()
+                return jsonify({
+                    "success": True, "consulta": True, "tipo": tipo,
+                    "minutos_pedidos": pedidos,
+                    "texto_pedidos": texto_minutos(pedidos),
+                    "desde": desde.strftime("%H:%M"), "hasta": hasta.strftime("%H:%M"),
+                    "opcion": opcion,
+                }), 200
+
+            # --- crearlo de verdad ---------------------------------------------
+            quiere_compensar = bool(datos.get("compensar"))
+            compensar = opcion["minutos_compensables"] if quiere_compensar else 0
+            estado = "SOLICITADO"
+            if compensar >= pedidos and opcion["automatico"]:
+                estado = "APROBADO"     # le alcanzó el saldo y la política lo permite
+
+            pz = Permiso(
+                id_empleado=emp.id_empleado, tipo=tipo, desde=desde, hasta=hasta,
+                con_goce=bool(datos.get("con_goce", True)),
+                minutos_compensados=compensar,
+                estado_planilla=("DC" if compensar >= pedidos else None),
+                motivo=(str(datos.get("motivo"))[:255] if datos.get("motivo") else None),
+                estado=estado, origen="KIOSCO",
+                solicitado_por=u.id_usuario, solicitado_el=ahora,
+                resuelto_por=(u.id_usuario if estado == "APROBADO" else None),
+                resuelto_el=(ahora if estado == "APROBADO" else None),
+                respuesta=("Compensado con tu saldo de horas" if estado == "APROBADO" else None))
+            db.session.add(pz)
+            db.session.flush()
+
+            if compensar and estado == "APROBADO":
+                db.session.add(BancoHoras(
+                    id_empleado=emp.id_empleado, fecha=desde.date(), minutos=-compensar,
+                    tipo="COMPENSACION", estado="RATIFICADO", id_permiso=pz.id,
+                    registrado_por=u.id_usuario, registrado_el=ahora,
+                    nota="Compensado desde el puesto de marcación"))
+
+            fila.ultimo_uso = ahora
+            fila.intentos = 0
+            k.ultimo_uso = ahora
+            db.session.commit()
+
+            log.info("[QUIOSCO] %s pidió %s (%s min, %s compensados) en el puesto %s",
+                     emp.id_empleado, tipo, pedidos, compensar, k.nombre)
+            return jsonify({
+                "success": True, "id_permiso": pz.id, "estado": pz.estado,
+                "minutos_pedidos": pedidos,
+                "minutos_compensados": compensar,
+                "minutos_a_rrhh": max(0, pedidos - compensar),
+                "saldo_minutos": saldo_minutos(emp.id_empleado, fecha),
+                "mensaje": (pz.respuesta or
+                            "Tu solicitud quedó registrada. Recursos Humanos la revisará."),
+            }), 200
+        except (TypeError, ValueError):
+            db.session.rollback()
+            return jsonify({"success": False, "error": "Datos no válidos."}), 400
+        except Exception:
+            db.session.rollback()
+            log.error("Quiosco: error con el permiso:\n%s", traceback.format_exc())
+            return jsonify({"success": False, "error": "No se pudo registrar tu solicitud."}), 500
 
     # ======================================================================
     # LO QUE USA LA PANTALLA WEB (supervisor / RRHH)
