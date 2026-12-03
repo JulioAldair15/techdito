@@ -1222,6 +1222,468 @@ with app.app_context():
     chk("y no quedo guardado nada", cuantos == 0, cuantos)
 
 
+# =====================================================================
+# 39. EL PERMISO MANDA SOBRE EL REFRIGERIO
+# =====================================================================
+# Lo que pasaba: el trabajador con salida temprana aprobada se iba a las
+# 15:00 y el quiosco le ofrecia "SALIDA A REFRIGERIO". Quedaba marcado
+# como que se fue a almorzar y nunca volvio.
+print("\n--- 39. el permiso manda sobre el refrigerio ---")
+
+_hoy = date(2026, 12, 7)                      # un lunes
+def _p(tipo, h1, h2, estado="APROBADO"):
+    return {"tipo": tipo, "estado": estado,
+            "desde": datetime.combine(_hoy, hora_t(h1, 0)),
+            "hasta": datetime.combine(_hoy, hora_t(h2, 0))}
+
+# Sin permiso, despues de entrar toca el refrigerio: eso no cambia.
+chk("sin permiso sigue tocando el refrigerio",
+    am.siguiente_tipo(["ENTRADA"], True, None) == "SAL_REFRIG")
+
+# Con salida temprana aprobada y vigente, toca la SALIDA de verdad.
+_ahora = datetime.combine(_hoy, hora_t(15, 0))
+_por = am.tipo_por_permiso([_p("SALIDA_TEMPRANA", 15, 17)], _ahora)
+chk("con salida temprana vigente le toca SALIDA", _por == "SALIDA", _por)
+chk("y ya no se le ofrece el refrigerio",
+    am.siguiente_tipo(["ENTRADA"], True, _por) == "SALIDA",
+    am.siguiente_tipo(["ENTRADA"], True, _por))
+
+# El caso que faltaba entero: sale 10:00 y vuelve 11:00.
+_ahora = datetime.combine(_hoy, hora_t(10, 0))
+_por = am.tipo_por_permiso([_p("SALIDA_RETORNO", 10, 11)], _ahora)
+chk("con permiso de ida y vuelta le toca SAL_PERMISO", _por == "SAL_PERMISO", _por)
+chk("al salir marca SAL_PERMISO",
+    am.siguiente_tipo(["ENTRADA"], True, _por) == "SAL_PERMISO")
+chk("al volver marca RET_PERMISO",
+    am.siguiente_tipo(["ENTRADA", "SAL_PERMISO"], True, _por) == "RET_PERMISO")
+# Y DESPUES de volver sigue teniendo su refrigerio: el permiso no se lo come.
+chk("vuelto del permiso, todavia le toca su refrigerio",
+    am.siguiente_tipo(["ENTRADA", "SAL_PERMISO", "RET_PERMISO"], True, None) == "SAL_REFRIG",
+    am.siguiente_tipo(["ENTRADA", "SAL_PERMISO", "RET_PERMISO"], True, None))
+chk("y al final su salida",
+    am.siguiente_tipo(["ENTRADA", "SAL_PERMISO", "RET_PERMISO",
+                       "SAL_REFRIG", "RET_REFRIG"], True, None) == "SALIDA")
+
+# Fuera de la ventana el permiso no manda.
+chk("antes de la hora, con margen, ya cuenta",
+    am.tipo_por_permiso([_p("SALIDA_RETORNO", 10, 11)],
+                        datetime.combine(_hoy, hora_t(9, 45))) == "SAL_PERMISO")
+chk("muy antes todavia no",
+    am.tipo_por_permiso([_p("SALIDA_RETORNO", 10, 11)],
+                        datetime.combine(_hoy, hora_t(8, 30))) is None)
+chk("pasada la ventana tampoco",
+    am.tipo_por_permiso([_p("SALIDA_RETORNO", 10, 11)],
+                        datetime.combine(_hoy, hora_t(12, 0))) is None)
+chk("un permiso que RRHH no aprobo no manda nada",
+    am.tipo_por_permiso([_p("SALIDA_RETORNO", 10, 11, "SOLICITADO")],
+                        datetime.combine(_hoy, hora_t(10, 0))) is None)
+
+# =====================================================================
+# 40. EL TRABAJADOR VE LA RESPUESTA DE RECURSOS HUMANOS
+# =====================================================================
+# Esto faltaba por completo: pedia el permiso en el puesto y el sistema
+# no le volvia a decir nada. Un permiso que nadie te confirma es un rumor.
+print("\n--- 40. la respuesta de RRHH se ve en el puesto ---")
+
+chk("aprobado de ida y vuelta: le dice que marcar",
+    "RETORNO DE PERMISO" in am.aviso_permiso(_p("SALIDA_RETORNO", 10, 11)),
+    am.aviso_permiso(_p("SALIDA_RETORNO", 10, 11)))
+chk("esperando a RRHH: se lo dice sin rodeos",
+    "esperando a Recursos Humanos" in
+    am.aviso_permiso(_p("SALIDA_TEMPRANA", 15, 17, "SOLICITADO")),
+    am.aviso_permiso(_p("SALIDA_TEMPRANA", 15, 17, "SOLICITADO")))
+chk("y le avisa que no se vaya sin respuesta",
+    "no te vayas sin respuesta" in
+    am.aviso_permiso(_p("SALIDA_TEMPRANA", 15, 17, "SOLICITADO")))
+_rech = _p("SALIDA_TEMPRANA", 15, 17, "RECHAZADO")
+_rech["respuesta"] = "hay cierre de planilla"
+chk("rechazado: lo dice y da el motivo",
+    "NO aprobó" in am.aviso_permiso(_rech) and
+    "cierre de planilla" in am.aviso_permiso(_rech),
+    am.aviso_permiso(_rech))
+
+# Y de punta a punta: lo pide en el puesto y lo ve en la lista.
+r = cli.post("/api/movil/asistencia/kiosco/permiso", headers=TOKK,
+             json={"id_empleado": 3, "pin": "483726", "tipo": "SALIDA_RETORNO",
+                   "minutos": 60, "motivo": "tramite en el banco"})
+pp = r.get_json()
+chk("se puede pedir salir y volver -> 200", r.status_code == 200, pp)
+
+r = cli.get("/api/movil/asistencia/kiosco/empleados", headers=TOKK)
+_lista = r.get_json()
+_yo = next((e for e in _lista["empleados"] if e["id_empleado"] == 3), None)
+chk("el trabajador aparece en la lista", _yo is not None)
+chk("y ve su permiso ahi mismo", bool(_yo.get("permisos")), _yo.get("permisos"))
+chk("con el aviso en palabras", bool(_yo.get("permiso_aviso")), _yo.get("permiso_aviso"))
+chk("que nombra el estado en que quedo",
+    (pp["estado"] == "APROBADO") == ("aprobó" in (_yo["permiso_aviso"] or "")),
+    (pp["estado"], _yo["permiso_aviso"]))
+
+# Pedir una ida y vuelta sin decir cuanto no pasa.
+r = cli.post("/api/movil/asistencia/kiosco/permiso", headers=TOKK,
+             json={"id_empleado": 3, "pin": "483726", "tipo": "SALIDA_RETORNO"})
+chk("sin decir cuanto tarda -> 400", r.status_code == 400, r.get_json())
+r = cli.post("/api/movil/asistencia/kiosco/permiso", headers=TOKK,
+             json={"id_empleado": 3, "pin": "483726", "tipo": "SALIDA_RETORNO",
+                   "minutos": 5})
+chk("cinco minutos no es un permiso -> 400", r.status_code == 400, r.get_json())
+
+
+# =====================================================================
+# 41. RECURSOS HUMANOS SE ENTERA DE LO QUE ESTA ESPERANDO
+# =====================================================================
+# El circuito quedaba abierto: el trabajador pedia su permiso de pie
+# frente al celular de la caseta, Recursos Humanos esta en otra oficina
+# y nadie le avisaba. El permiso dormia en el panel hasta que alguien se
+# acordaba de mirar.
+print("\n--- 41. el aviso de lo pendiente ---")
+
+cli.cookie_jar.clear() if hasattr(cli, "cookie_jar") else None
+with cli.session_transaction() as s:
+    s.clear()
+r = cli.get("/api/asistencia/pendientes")
+chk("sin sesion -> 401", r.status_code == 401, r.status_code)
+
+with cli.session_transaction() as s:
+    s["user_id"] = 1
+r = cli.get("/api/asistencia/pendientes")
+chk("un operario no cuenta lo de los demas -> 403", r.status_code == 403, r.status_code)
+
+with cli.session_transaction() as s:
+    s["user_id"] = 2
+r = cli.get("/api/asistencia/pendientes")
+pend = r.get_json()
+chk("el supervisor si -> 200", r.status_code == 200, pend)
+
+# El numero tiene que ser el de la base, no una estimacion.
+with app.app_context():
+    _desde = datetime.combine(HOY - timedelta(days=30), hora_t(0, 0))
+    _real = (piezas["Permiso"].query
+             .filter(piezas["Permiso"].estado == "SOLICITADO",
+                     piezas["Permiso"].desde >= _desde).count())
+chk("cuenta exactamente los que esperan respuesta",
+    pend["permisos"] == _real, (pend["permisos"], _real))
+chk("y hay al menos uno esperando", _real >= 1, _real)
+
+v = pend.get("permiso_mas_viejo") or {}
+chk("dice quien lleva mas tiempo esperando", bool(v.get("nombre")), v)
+chk("y de que permiso se trata, en palabras",
+    bool(v.get("nombre_tipo")) and v["nombre_tipo"] != v.get("tipo"),
+    (v.get("tipo"), v.get("nombre_tipo")))
+chk("trae el aviso ya armado", bool(pend.get("aviso")), pend.get("aviso"))
+
+# Y cuenta lo otro que tambien duerme en el panel.
+chk("cuenta el sobretiempo sin ratificar", pend.get("sobretiempo", 0) >= 0, pend)
+chk("y lo dice en horas, no en minutos sueltos",
+    bool(pend.get("sobretiempo_texto")) or pend.get("sobretiempo_minutos") == 0,
+    (pend.get("sobretiempo_minutos"), pend.get("sobretiempo_texto")))
+chk("el total suma las tres cosas",
+    pend["total"] == pend["permisos"] + pend["sobretiempo"] + pend["dias_por_revisar"],
+    pend)
+
+# El filtro por area: MARIA es de CATASTRO. Pedido por otra area, su
+# permiso no debe aparecer en la cuenta.
+r = cli.get("/api/asistencia/pendientes?area=catastro")
+_cat = r.get_json()
+chk("por area no cuenta mas que el total",
+    _cat["permisos"] <= pend["permisos"], (_cat["permisos"], pend["permisos"]))
+with app.app_context():
+    _de_catastro = set()
+    for _e in Empleado.query.all():
+        if str(getattr(_e, "area", "") or "").strip().upper() == "CATASTRO":
+            _de_catastro.add(int(_e.id_empleado))
+    _esperados = (piezas["Permiso"].query
+                  .filter(piezas["Permiso"].estado == "SOLICITADO",
+                          piezas["Permiso"].desde >= _desde,
+                          piezas["Permiso"].id_empleado.in_(sorted(_de_catastro) or [0]))
+                  .count())
+chk("filtrada por area, cuenta solo los de esa area",
+    _cat["permisos"] == _esperados, (_cat["permisos"], _esperados))
+
+# Lo que de verdad importa: que el contador BAJE. Un numero que se queda
+# pegado deja de mirarse a la semana.
+with app.app_context():
+    for _p0 in (piezas["Permiso"].query
+                .filter(piezas["Permiso"].estado == "SOLICITADO").all()):
+        _p0.estado = "APROBADO"
+    db.session.commit()
+r = cli.get("/api/asistencia/pendientes")
+_vacio = r.get_json()
+chk("resueltos todos, el contador baja a cero", _vacio["permisos"] == 0, _vacio)
+chk("y el aviso desaparece", _vacio.get("aviso") is None, _vacio.get("aviso"))
+
+
+# =====================================================================
+# 42. LA DEUDA DE HORAS
+# =====================================================================
+# Las dos politicas a la vez: queda DEBIENDO y lo repone con horas extras,
+# y lo que no repuso se le descuenta. No hay contabilidad nueva: el saldo
+# del banco ya era una suma con signo, asi que una fila negativa lo deja
+# en rojo sola y una fila positiva lo saca.
+print("\n--- 42. la deuda de horas ---")
+
+# --- la cuenta, sin tocar la base ------------------------------------
+o = am.opciones_salida_temprana(0, 60, None, debe_minutos=0)
+chk("sin saldo, se le puede aprobar a cuenta", o["puede_deber"] is True, o)
+chk("y queda debiendo lo que pidio", o["minutos_a_deber"] == 60, o)
+o = am.opciones_salida_temprana(0, 60, {"DEUDA_PERMITIDA": 0})
+chk("si la empresa no lo permite, no se puede", o["puede_deber"] is False, o)
+chk("y lo dice en palabras", "no aprueba permisos a cuenta" in (o["mensaje_deuda"] or ""),
+    o["mensaje_deuda"])
+o = am.opciones_salida_temprana(0, 60, {"DEUDA_MAXIMA_MIN": 120}, debe_minutos=90)
+chk("el tope corta: 90 + 60 pasa de 120", o["puede_deber"] is False, o)
+chk("y dice cual es el tope", "tope" in (o["mensaje_deuda"] or ""), o["mensaje_deuda"])
+o = am.opciones_salida_temprana(0, 30, {"DEUDA_MAXIMA_MIN": 120}, debe_minutos=90)
+chk("justo en el tope si entra", o["puede_deber"] is True, o)
+o = am.opciones_salida_temprana(0, 30, None, debe_minutos=60, deuda_vencida=True)
+chk("con la deuda vencida no se le presta mas", o["puede_deber"] is False, o)
+o = am.opciones_salida_temprana(240, 60, None, debe_minutos=0)
+chk("con saldo de sobra no hay deuda que ofrecer", o["puede_deber"] is False, o)
+chk("se compensa y ya", o["minutos_compensables"] == 60, o)
+
+# --- un trabajador nuevo, para no arrastrar lo de las otras pruebas --
+with app.app_context():
+    db.session.add(Empleado(id_empleado=7, nombres="JOSE", apellidos="TORRES",
+                            dni="66666666", cargo="ASISTENTE", area="CATASTRO",
+                            estado="ACTIVO", hora_ingreso="08:00", hora_salida="17:00"))
+    db.session.commit()
+    chk("empieza sin deber nada", piezas["saldo_detalle"](7)["debe_minutos"] == 0,
+        piezas["saldo_detalle"](7))
+
+with cli.session_transaction() as s:
+    s["user_id"] = 2                      # el supervisor
+
+# --- se va una hora sin tener saldo, y RRHH se lo aprueba A CUENTA ---
+with app.app_context():
+    _p7 = piezas["Permiso"](
+        id_empleado=7, tipo="SALIDA_RETORNO",
+        desde=datetime.combine(hoy, hora_t(10, 0)),
+        hasta=datetime.combine(hoy, hora_t(11, 0)),
+        estado="SOLICITADO", origen="KIOSCO", con_goce=True,
+        minutos_compensados=0, solicitado_el=am.ahora_lima())
+    db.session.add(_p7)
+    db.session.commit()
+    ID7 = int(_p7.id)
+
+r = cli.post("/api/asistencia/resolver_permiso",
+             json={"id": ID7, "aprueba": True, "como": "deber"})
+res = r.get_json()
+chk("se aprueba a cuenta -> 200", r.status_code == 200, res)
+chk("y el permiso queda APROBADO", res["permiso"]["estado"] == "APROBADO", res["permiso"])
+chk("el permiso dice cuanto quedo debiendo",
+    res["permiso"]["minutos_deuda"] == 60, res["permiso"])
+chk("queda debiendo 1 h", res["saldo"]["debe_minutos"] == 60, res["saldo"])
+chk("el saldo quedo en rojo", res["saldo"]["saldo_minutos"] == -60, res["saldo"])
+chk("y se lo dice con sus palabras",
+    "debiendo" in (res["permiso"]["respuesta"] or ""), res["permiso"]["respuesta"])
+with app.app_context():
+    _fila = piezas["BancoHoras"].query.filter_by(id_permiso=ID7, tipo="DEUDA").first()
+    chk("la deuda entro al banco como fila negativa",
+        _fila is not None and _fila.minutos == -60, getattr(_fila, "minutos", None))
+    chk("y entro RATIFICADA: el tiempo ya se lo llevo",
+        _fila.estado == "RATIFICADO", _fila.estado)
+    chk("una deuda no vence nunca", _fila.vence is None, _fila.vence)
+
+# --- volver a guardarlo no le cobra dos veces ------------------------
+r = cli.post("/api/asistencia/resolver_permiso",
+             json={"id": ID7, "aprueba": True, "como": "deber"})
+chk("re-aprobarlo no le cobra el doble",
+    r.get_json()["saldo"]["debe_minutos"] == 60, r.get_json()["saldo"])
+
+# --- el tope -------------------------------------------------------
+with app.app_context():
+    piezas["AsistenciaConfig"].query.filter_by(clave="DEUDA_MAXIMA_MIN").delete()
+    db.session.add(piezas["AsistenciaConfig"](clave="DEUDA_MAXIMA_MIN", valor="90"))
+    db.session.commit()
+    piezas["olvidar_reglas"]()
+    _p8 = piezas["Permiso"](
+        id_empleado=7, tipo="SALIDA_TEMPRANA",
+        desde=datetime.combine(hoy, hora_t(15, 0)),
+        hasta=datetime.combine(hoy, hora_t(17, 0)),
+        estado="SOLICITADO", origen="KIOSCO", con_goce=True,
+        minutos_compensados=0, solicitado_el=am.ahora_lima())
+    db.session.add(_p8)
+    db.session.commit()
+    ID8 = int(_p8.id)
+r = cli.post("/api/asistencia/resolver_permiso",
+             json={"id": ID8, "aprueba": True, "como": "deber"})
+chk("pasado el tope no se le aprueba a cuenta -> 400", r.status_code == 400, r.get_json())
+chk("y se explica por que", "tope" in (r.get_json().get("error") or ""), r.get_json())
+with app.app_context():
+    chk("y no se le anoto nada", piezas["saldo_detalle"](7)["debe_minutos"] == 60,
+        piezas["saldo_detalle"](7))
+    piezas["AsistenciaConfig"].query.filter_by(clave="DEUDA_MAXIMA_MIN").delete()
+    db.session.commit()
+    piezas["olvidar_reglas"]()
+
+# --- SIN GOCE: la otra politica, en el mismo permiso -----------------
+r = cli.post("/api/asistencia/resolver_permiso",
+             json={"id": ID8, "aprueba": True, "como": "sin_goce"})
+res = r.get_json()
+chk("aprobar sin goce -> 200", r.status_code == 200, res)
+chk("el permiso queda marcado sin goce", res["permiso"]["con_goce"] is False, res["permiso"])
+chk("sin goce no le suma deuda", res["saldo"]["debe_minutos"] == 60, res["saldo"])
+chk("y se lo dice", "descuentan" in (res["permiso"]["respuesta"] or ""),
+    res["permiso"]["respuesta"])
+
+# --- ESTO ES LO QUE PIDIO: lo repone trabajando ----------------------
+# Hace 1 h extra otro dia. El sobretiempo entra al MISMO banco, asi que
+# la deuda se salda sola. No hace falta que nadie cruce nada a mano.
+with app.app_context():
+    db.session.add(piezas["BancoHoras"](
+        id_empleado=7, fecha=hoy, minutos=60, tipo="SOBRETIEMPO",
+        estado="PENDIENTE", registrado_el=am.ahora_lima(),
+        nota="Se quedo despues de su hora"))
+    db.session.commit()
+    chk("el sobretiempo sin ratificar todavia no le salda nada",
+        piezas["saldo_detalle"](7)["debe_minutos"] == 60,
+        piezas["saldo_detalle"](7))
+    _st = (piezas["BancoHoras"].query
+           .filter_by(id_empleado=7, tipo="SOBRETIEMPO").first())
+    _st.estado = "RATIFICADO"
+    db.session.commit()
+    det = piezas["saldo_detalle"](7)
+    chk("ratificado, la hora extra paga la deuda", det["debe_minutos"] == 0, det)
+    chk("y queda a cero, ni debiendo ni a favor", det["saldo_minutos"] == 0, det)
+
+# --- y si hace mas de lo que debia, le queda a favor -----------------
+with app.app_context():
+    db.session.add(piezas["BancoHoras"](
+        id_empleado=7, fecha=hoy - timedelta(days=1), minutos=45, tipo="SOBRETIEMPO",
+        estado="RATIFICADO", registrado_el=am.ahora_lima()))
+    db.session.commit()
+    det = piezas["saldo_detalle"](7)
+    chk("lo que sobra le queda a favor", det["tiene_minutos"] == 45, det)
+    chk("y ya no debe nada", det["debe_minutos"] == 0, det)
+
+# --- lo ganado caduca a los 90 dias; lo DEBIDO no caduca nunca -------
+# Si la deuda venciera, bastaria con esperar.
+with app.app_context():
+    piezas["BancoHoras"].query.filter_by(id_empleado=7).delete()
+    db.session.add(piezas["BancoHoras"](
+        id_empleado=7, fecha=hoy - timedelta(days=400), minutos=-120,
+        tipo="DEUDA", estado="RATIFICADO", vence=None,
+        registrado_el=am.ahora_lima()))
+    db.session.commit()
+    det = piezas["saldo_detalle"](7)
+    chk("una deuda de hace mas de un ano sigue debiendose",
+        det["debe_minutos"] == 120, det)
+    chk("y sale marcada como vencida de plazo", det["vencida"] is True, det)
+
+# --- la pantalla del cierre -----------------------------------------
+r = cli.get("/api/asistencia/deudas")
+d = r.get_json()
+chk("la lista de deudores responde", r.status_code == 200, d)
+_j = next((x for x in d["deudores"] if x["id_empleado"] == 7), None)
+chk("JOSE sale como deudor", _j is not None, d["deudores"])
+chk("con lo que debe", _j and _j["debe_minutos"] == 120, _j)
+chk("y marcado fuera de plazo", _j and _j["vencida"] is True, _j)
+chk("el total suma", d["minutos"] >= 120, d)
+r = cli.get("/api/asistencia/deudas?area=lecturas")
+chk("filtrado por otra area no sale",
+    all(x["id_empleado"] != 7 for x in r.get_json()["deudores"]), r.get_json())
+
+with cli.session_transaction() as s:
+    s["user_id"] = 1
+r = cli.get("/api/asistencia/deudas")
+chk("un operario no ve quien debe -> 403", r.status_code == 403, r.status_code)
+with cli.session_transaction() as s:
+    s["user_id"] = 2
+
+# --- lo pendiente tambien avisa de las deudas vencidas ---------------
+r = cli.get("/api/asistencia/pendientes")
+pp2 = r.get_json()
+chk("el aviso a RRHH cuenta las deudas vencidas",
+    pp2.get("deudas_vencidas", 0) >= 1, pp2)
+chk("y dice cuanto tiempo es", pp2.get("deuda_vencida_minutos", 0) >= 120, pp2)
+
+# --- cerrarla: descontar --------------------------------------------
+with app.app_context():
+    _pd = piezas["Permiso"](
+        id_empleado=7, tipo="SALIDA_TEMPRANA",
+        desde=datetime.combine(hoy, hora_t(16, 0)),
+        hasta=datetime.combine(hoy, hora_t(17, 0)),
+        estado="APROBADO", origen="KIOSCO", con_goce=True,
+        minutos_compensados=0, solicitado_el=am.ahora_lima())
+    db.session.add(_pd)
+    db.session.commit()
+    IDD = int(_pd.id)
+    db.session.add(piezas["BancoHoras"](
+        id_empleado=7, fecha=hoy, minutos=-30, tipo="DEUDA", estado="RATIFICADO",
+        id_permiso=IDD, vence=None, registrado_el=am.ahora_lima()))
+    db.session.commit()
+
+r = cli.post("/api/asistencia/saldar_deuda",
+             json={"id_empleado": 7, "como": "descontar", "nota": "cierre de diciembre"})
+res = r.get_json()
+chk("se puede cerrar la deuda descontandola -> 200", r.status_code == 200, res)
+chk("se descuenta todo lo que debia", res["minutos"] == 150, res)
+chk("y queda a cero", res["saldo"]["debe_minutos"] == 0, res["saldo"])
+with app.app_context():
+    chk("el permiso que la origino queda SIN GOCE",
+        db.session.get(piezas["Permiso"], IDD).con_goce is False)
+    _aj = (piezas["BancoHoras"].query
+           .filter_by(id_empleado=7, tipo="AJUSTE")
+           .order_by(piezas["BancoHoras"].id.desc()).first())
+    chk("queda escrito quien lo decidio y por que",
+        _aj is not None and "supervisor1" in (_aj.nota or "") and
+        "diciembre" in (_aj.nota or ""), getattr(_aj, "nota", None))
+
+r = cli.post("/api/asistencia/saldar_deuda", json={"id_empleado": 7, "como": "descontar"})
+chk("sin deuda no hay nada que cerrar -> 400", r.status_code == 400, r.get_json())
+r = cli.post("/api/asistencia/saldar_deuda", json={"id_empleado": 7, "como": "lo que sea"})
+chk("hay que decir que hacer con ella -> 400", r.status_code == 400, r.get_json())
+
+# --- cerrarla: condonar ---------------------------------------------
+with app.app_context():
+    _pc = piezas["Permiso"](
+        id_empleado=7, tipo="SALIDA_TEMPRANA",
+        desde=datetime.combine(hoy, hora_t(16, 0)),
+        hasta=datetime.combine(hoy, hora_t(17, 0)),
+        estado="APROBADO", origen="KIOSCO", con_goce=True,
+        minutos_compensados=0, solicitado_el=am.ahora_lima())
+    db.session.add(_pc)
+    db.session.commit()
+    IDC = int(_pc.id)
+    db.session.add(piezas["BancoHoras"](
+        id_empleado=7, fecha=hoy, minutos=-40, tipo="DEUDA", estado="RATIFICADO",
+        id_permiso=IDC, vence=None, registrado_el=am.ahora_lima()))
+    db.session.commit()
+r = cli.post("/api/asistencia/saldar_deuda",
+             json={"id_empleado": 7, "como": "perdonar", "nota": "primera vez"})
+res = r.get_json()
+chk("condonarla tambien se puede", r.status_code == 200, res)
+chk("y queda a cero", res["saldo"]["debe_minutos"] == 0, res["saldo"])
+with app.app_context():
+    chk("pero el permiso NO queda sin goce: se le condono",
+        db.session.get(piezas["Permiso"], IDC).con_goce is True)
+
+# --- rechazar un permiso borra su deuda ------------------------------
+with app.app_context():
+    _pr = piezas["Permiso"](
+        id_empleado=7, tipo="SALIDA_TEMPRANA",
+        desde=datetime.combine(hoy, hora_t(15, 30)),
+        hasta=datetime.combine(hoy, hora_t(17, 0)),
+        estado="SOLICITADO", origen="KIOSCO", con_goce=True,
+        minutos_compensados=0, solicitado_el=am.ahora_lima())
+    db.session.add(_pr)
+    db.session.commit()
+    IDR = int(_pr.id)
+r = cli.post("/api/asistencia/resolver_permiso",
+             json={"id": IDR, "aprueba": True, "como": "deber"})
+chk("primero se le aprueba a cuenta", r.get_json()["saldo"]["debe_minutos"] == 90,
+    r.get_json()["saldo"])
+r = cli.post("/api/asistencia/resolver_permiso",
+             json={"id": IDR, "aprueba": False, "respuesta": "no se puede ese dia"})
+chk("al rechazarlo, la deuda desaparece: no se fue",
+    r.get_json()["saldo"]["debe_minutos"] == 0, r.get_json()["saldo"])
+
+# --- lo de siempre sigue igual ---------------------------------------
+r = cli.post("/api/asistencia/resolver_permiso",
+             json={"id": IDR, "aprueba": True, "como": "no existe"})
+chk("una forma inventada de aprobar -> 400", r.status_code == 400, r.get_json())
+
+
 try:
     db.engine.dispose()
 except Exception:
