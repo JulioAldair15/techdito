@@ -51,6 +51,17 @@
 .as-cab h2{margin:0;font-size:1.35rem;font-weight:700;color:#1e293b}
 .as-cab p{margin:2px 0 0;font-size:.82rem;color:#64748b}
 .as-tabs{display:flex;background:#f1f5f9;border-radius:10px;padding:4px;gap:4px}
+/* La franja de aviso. Ambar, no roja: es trabajo pendiente, no una falla. */
+.as-pend{display:flex;align-items:center;gap:10px;background:#fffbeb;border:1px solid #fcd34d;border-left:4px solid #f59e0b;border-radius:10px;padding:11px 14px;color:#78350f;font-size:.82rem}
+.as-pend b{color:#92400e}
+.as-pend-ir{margin-left:auto;background:#f59e0b;color:#fff;border:0;border-radius:8px;padding:7px 13px;font-size:.78rem;font-weight:600;cursor:pointer}
+.as-pend-ir:hover{background:#d97706}
+/* La deuda de horas: roja, porque es plata del trabajador. */
+.as-debe{display:inline-flex;align-items:center;gap:6px;background:#fef2f2;border:1px solid #fecaca;color:#991b1b;border-radius:8px;padding:3px 9px;font-size:.74rem;font-weight:600}
+.as-debe.as-tarde{background:#991b1b;border-color:#991b1b;color:#fff}
+.as-deudor{display:flex;align-items:center;gap:12px;padding:11px 14px;border:1px solid #e2e8f0;border-radius:10px;background:#fff;margin-bottom:8px}
+.as-deudor b{font-size:.86rem}
+.as-deudor .as-acc{margin-left:auto;gap:6px}
 .as-tab{border:none;background:transparent;color:#475569;font:inherit;font-size:.82rem;font-weight:600;padding:8px 14px;border-radius:8px;
   cursor:pointer;display:flex;align-items:center;gap:7px;transition:all .15s;white-space:nowrap}
 .as-tab:hover{color:#1e293b}
@@ -358,8 +369,10 @@
 
             this.stats = el('div', { class: 'as-stats' });
             this.cuerpo = el('div', { class: 'as-caja' });
+            // La franja de pendientes vive arriba de todo y arranca oculta.
+            this.pend = el('div', { class: 'as-pend', style: 'display:none' });
 
-            raiz.appendChild(el('div', { class: 'as-wrap' }, [cab, this.barra, this.stats, this.cuerpo]));
+            raiz.appendChild(el('div', { class: 'as-wrap' }, [cab, this.pend, this.barra, this.stats, this.cuerpo]));
         },
 
         arrancar: async function () {
@@ -383,6 +396,64 @@
                 this.selArea.value = this.area;
             }
             this.recargar();
+            // Y a partir de aqui, solo: cada minuto, sin que nadie pulse nada.
+            this.pendientes();
+            const self = this;
+            if (this.latido) clearInterval(this.latido);
+            this.latido = setInterval(function () { self.pendientes(); }, 60000);
+        },
+
+        // ------------------------------------------------- lo pendiente
+        // Esto cierra el circuito que quedaba abierto: el trabajador pedia su
+        // permiso desde el celular de la caseta y nadie le avisaba a Recursos
+        // Humanos, que esta en otra oficina. El permiso dormia en el panel.
+        pendientes: async function () {
+            // Se pide desde varios lados a la vez; con esto solo viaja una.
+            if (this.pidiendoPend) return;
+            this.pidiendoPend = true;
+            const self = this;
+            let d;
+            try {
+                d = await pedir('/api/asistencia/pendientes?area=' +
+                    encodeURIComponent(this.area || ''));
+            } catch (e) {
+                return;        // si falla, no se estorba: es un aviso, no el dato
+            } finally {
+                this.pidiendoPend = false;
+            }
+            this.marcarPendientes(d.permisos || 0);
+            this.marcarExtras(d.sobretiempo || 0);
+
+            if (!d.permisos) {
+                this.pend.style.display = 'none';
+                return;
+            }
+            const v = d.permiso_mas_viejo || {};
+            const hijos = [
+                icono('fa-bell'),
+                el('div', {}, [
+                    el('div', {}, [
+                        el('b', { text: String(d.permisos) }),
+                        document.createTextNode(d.permisos === 1
+                            ? ' trabajador esta esperando tu respuesta a un permiso.'
+                            : ' trabajadores estan esperando tu respuesta a un permiso.')
+                    ]),
+                    el('div', { style: 'font-size:.75rem;opacity:.85;margin-top:2px' }, [
+                        document.createTextNode(v.nombre
+                            ? ('El mas antiguo: ' + v.nombre + ', ' + (v.nombre_tipo || '') +
+                               (v.desde ? ' del ' + v.desde : '') +
+                               (v.texto_espera ? ' — lleva ' + v.texto_espera + ' esperando' : ''))
+                            : '')
+                    ])
+                ]),
+                el('button', {
+                    type: 'button', class: 'as-pend-ir',
+                    onclick: () => self.cambiarVista('permisos')
+                }, ['Resolverlos ahora'])
+            ];
+            this.pend.innerHTML = '';
+            hijos.forEach(function (h) { self.pend.appendChild(h); });
+            this.pend.style.display = '';
         },
 
         cambiarVista: function (v) {
@@ -398,6 +469,8 @@
         },
 
         recargar: function () {
+            this.pendientes();
+            if (this.vista === 'extras') this.cargarDeudas();
             if (this.vista === 'permisos') return this.cargarPermisos();
             if (this.vista === 'quiosco') return this.cargarQuiosco();
             return this.cargarDia();
@@ -424,8 +497,7 @@
                 self.btnRefrescar.classList.remove('as-girando');
             }
             this.txtFecha.textContent = fechaBonita(this.dia.fecha) + (this.dia.feriado ? ' · feriado' : '');
-            const pend = (this.dia.resumen || {}).permisos_pendientes || 0;
-            this.marcarPendientes(pend);
+            this.pendientes();   // un solo origen para el contador
             this.pintar();
         },
 
@@ -447,15 +519,32 @@
                 this.cargando = false;
                 this.btnRefrescar.classList.remove('as-girando');
             }
-            this.marcarPendientes(this.permisos.filter(function (p) { return p.estado === 'SOLICITADO'; }).length);
+            this.pendientes();   // y aqui tampoco: el filtro de pantalla no es el total
             this.pintar();
         },
 
         marcarPendientes: function (n) {
-            this.tabPermisos.innerHTML = '';
-            this.tabPermisos.appendChild(icono('fa-file-signature'));
-            this.tabPermisos.appendChild(document.createTextNode('Permisos'));
-            if (n > 0) this.tabPermisos.appendChild(el('b', { text: String(n) }));
+            this.rotular(this.tabPermisos, 'fa-file-signature', 'Permisos', n);
+        },
+
+        marcarExtras: function (n) {
+            this.rotular(this.tabExtras, 'fa-hourglass-half', 'Sobretiempo', n);
+        },
+
+        // El contador va dentro de la pestaña, con el <b> que ya usaba el
+        // resto de la pantalla. Reconstruirla entera es lo mas simple: asi
+        // no quedan dos numeros pegados, uno de ellos viejo.
+        rotular: function (tab, ico, texto, n) {
+            if (!tab) return;
+            tab.innerHTML = '';
+            tab.appendChild(icono(ico));
+            tab.appendChild(document.createTextNode(texto));
+            if (n > 0) {
+                tab.appendChild(el('b', {
+                    text: (n > 99 ? '99+' : String(n)),
+                    title: n + ' por resolver'
+                }));
+            }
         },
 
         // ---------------------------------------------------------- pintado
@@ -776,6 +865,16 @@
                     : [el('em', { text: 'Su saldo' }), el('span', { text: p.saldo_texto || minutosTexto(p.saldo_minutos) })])
             ]));
 
+            if (p.debe_minutos) {
+                hijos.push(el('div', { style: 'padding:0 2px 2px' }, [
+                    el('span', {
+                        class: 'as-debe' + (p.deuda_vencida ? ' as-tarde' : ''),
+                        title: p.deuda_vence_el ? ('Vence el ' + p.deuda_vence_el) : ''
+                    }, [icono('fa-hand-holding-dollar'),
+                        'Ya debe ' + (p.debe_texto || minutosTexto(p.debe_minutos)) +
+                        (p.deuda_vencida ? ' · fuera de plazo' : '')])
+                ]));
+            }
             if (p.motivo) hijos.push(el('div', { class: 'as-nota', text: '“' + p.motivo + '”' }));
             if (p.minutos_compensados) {
                 hijos.push(el('div', { class: 'as-nota', style: 'border-left-color:#16a34a' },
@@ -786,21 +885,41 @@
 
             if (pendiente && !compacta) {
                 if (op.mensaje) hijos.push(el('div', { class: 'as-nota', style: 'border-left-color:#0891b2', text: op.mensaje }));
+                if (op.mensaje_deuda) hijos.push(el('div', { class: 'as-nota', style: 'border-left-color:#dc2626', text: op.mensaje_deuda }));
                 const acc = el('div', { class: 'as-acc' });
+                // Cuatro maneras de aprobar, que no son lo mismo: con su
+                // saldo, a cuenta (queda debiendo), con descuento, o
+                // regalado. Antes solo existian la primera y la ultima.
                 if (op.puede_compensar) {
                     acc.appendChild(el('button', {
                         type: 'button', class: 'as-b as-ok',
-                        onclick: function () { self.resolver(p, true, true); }
+                        onclick: function () { self.resolver(p, true, 'compensar'); }
                     }, [icono('fa-right-left'), 'Compensar ' + minutosTexto(op.minutos_compensables) + ' y aprobar']));
+                }
+                if (op.puede_deber) {
+                    acc.appendChild(el('button', {
+                        type: 'button', class: 'as-b as-prim',
+                        title: 'Se va igual, pero queda debiendo ese tiempo y lo repone con horas extras',
+                        onclick: function () { self.resolver(p, true, 'deber'); }
+                    }, [icono('fa-hand-holding-dollar'),
+                        'A cuenta: queda debiendo ' + minutosTexto(op.minutos_a_deber)]));
+                }
+                if (op.minutos_a_rrhh > 0) {
+                    acc.appendChild(el('button', {
+                        type: 'button', class: 'as-b',
+                        title: 'Se aprueba, pero ese tiempo se le descuenta de la planilla',
+                        onclick: function () { self.resolver(p, true, 'sin_goce'); }
+                    }, [icono('fa-scissors'),
+                        'Sin goce: descontar ' + minutosTexto(op.minutos_a_rrhh)]));
                 }
                 acc.appendChild(el('button', {
                     type: 'button', class: 'as-b as-prim',
-                    title: 'Se aprueba sin tocarle el saldo de horas',
-                    onclick: function () { self.resolver(p, true, false); }
-                }, [icono('fa-check'), 'Aprobar sin compensar']));
+                    title: 'Se aprueba y el tiempo corre por cuenta de la empresa',
+                    onclick: function () { self.resolver(p, true, 'con_goce'); }
+                }, [icono('fa-check'), 'Con goce']));
                 acc.appendChild(el('button', {
                     type: 'button', class: 'as-b as-peligro',
-                    onclick: function () { self.resolver(p, false, false); }
+                    onclick: function () { self.resolver(p, false, 'con_goce'); }
                 }, [icono('fa-xmark'), 'Rechazar']));
                 hijos.push(acc);
             }
@@ -818,8 +937,23 @@
             return 'background:#fef3c7;color:#92400e';
         },
 
-        resolver: function (p, aprueba, compensar) {
+        resolver: function (p, aprueba, como) {
             const self = this;
+            const op = p.opciones || {};
+            // Que va a pasar de verdad, dicho antes de pulsar. Lo que no se
+            // explica aqui se descubre en la boleta, que es tarde.
+            const QUE = {
+                compensar: 'Se le descontarán ' + minutosTexto(op.minutos_compensables || 0) +
+                           ' de su saldo de horas.',
+                deber: 'Se va igual, pero queda DEBIENDO ' + minutosTexto(op.minutos_a_deber || 0) +
+                       '. Las repone quedándose horas de más; si no las repone, en el cierre ' +
+                       'se le descuentan.',
+                sin_goce: 'Se le descuentan ' + minutosTexto(op.minutos_a_rrhh || 0) +
+                          ' de la planilla. La planilla lleva una letra por día, no minutos: ' +
+                          'los minutos quedan informados y los aplica quien la corre.',
+                con_goce: 'El tiempo corre por cuenta de la empresa: no se le descuenta nada ' +
+                          'ni queda debiendo.'
+            };
             const campo = el('textarea', {
                 class: 'as-txt', rows: 3, style: 'height:auto;padding:8px 10px',
                 placeholder: aprueba ? 'Lo que verá el trabajador (opcional)' : 'Por qué se rechaza (lo verá el trabajador)'
@@ -827,18 +961,27 @@
             const cuerpo = [
                 el('div', { class: 'as-nota' }, [
                     (p.nombre || 'El trabajador') + ' pide ' + minutosTexto(p.minutos) +
-                    ' (' + horaCorta(p.desde) + ' a ' + horaCorta(p.hasta) + ').' +
-                    (compensar ? ' Se le descontarán de su saldo de horas.' : '')
+                    ' (' + horaCorta(p.desde) + ' a ' + horaCorta(p.hasta) + ').'
                 ]),
+                aprueba ? el('div', {
+                    class: 'as-nota',
+                    style: 'border-left-color:' + (como === 'con_goce' ? '#16a34a' : '#dc2626'),
+                    text: QUE[como] || ''
+                }) : null,
+                (aprueba && p.debe_minutos) ? el('div', {
+                    class: 'as-nota', style: 'border-left-color:#dc2626',
+                    text: 'Ojo: ya debe ' + (p.debe_texto || minutosTexto(p.debe_minutos)) +
+                          ' de permisos anteriores.'
+                }) : null,
                 el('div', {}, [el('label', { text: 'Respuesta' }), campo])
-            ];
+            ].filter(Boolean);
             this.modal(aprueba ? 'Aprobar el permiso' : 'Rechazar el permiso', cuerpo,
                 aprueba ? 'Aprobar' : 'Rechazar', aprueba ? 'as-ok' : 'as-peligro',
                 async function () {
                     await pedir('/api/asistencia/resolver_permiso', {
                         method: 'POST',
                         body: JSON.stringify({
-                            id: p.id, aprueba: aprueba, compensar: !!compensar,
+                            id: p.id, aprueba: aprueba, como: como,
                             respuesta: campo.value.trim()
                         })
                     });
@@ -848,10 +991,113 @@
         },
 
         // ---------------------------------------------------------- sobretiempo
+        // El banco de horas tiene dos lados y hasta ahora solo se veia uno.
+        cargarDeudas: async function () {
+            try {
+                this.deudas = await pedir('/api/asistencia/deudas?area=' +
+                    encodeURIComponent(this.area || ''));
+            } catch (e) {
+                this.deudas = null;
+                return;
+            }
+            if (this.vista === 'extras') this.pintar();
+        },
+
+        // Quien se llevo tiempo y todavia no lo repone. Sale aqui y no en
+        // una pantalla aparte porque es la misma cuenta que el sobretiempo:
+        // las horas extras que este ratificando ahora mismo pueden ser las
+        // que saldan esta deuda.
+        pintarDeudas: function () {
+            const self = this;
+            const d = this.deudas;
+            if (!d || !(d.deudores || []).length) return null;
+            const caja = el('div', { style: 'padding:14px 16px 0' });
+            caja.appendChild(el('div', { class: 'as-nota', style: 'border-left-color:#dc2626' }, [
+                el('b', { text: d.total + (d.total === 1 ? ' trabajador debe ' : ' trabajadores deben ') + d.texto }),
+                document.createTextNode(d.vencidas
+                    ? ('. ' + d.vencidas + ' ya pasó del plazo: o se le cobra o se le condona, ' +
+                       'pero decidirlo es parte del cierre.')
+                    : '. Lo reponen quedándose horas de más; lo que no repongan, se descuenta en el cierre.')
+            ]));
+            (d.deudores || []).forEach(function (x) {
+                caja.appendChild(el('div', { class: 'as-deudor' }, [
+                    el('div', { class: 'as-av', style: 'background:' + colorDe(x.id_empleado), text: iniciales(x.nombre) }),
+                    el('div', { class: 'as-nom-t' }, [
+                        el('b', { text: x.nombre }),
+                        el('span', {
+                            text: (x.area || '') +
+                                  (x.desde ? ' · desde el ' + x.desde : '') +
+                                  (x.vence_el ? (x.vencida ? ' · venció el ' + x.vence_el
+                                                           : ' · hasta el ' + x.vence_el) : '')
+                        })
+                    ]),
+                    el('span', {
+                        class: 'as-debe' + (x.vencida ? ' as-tarde' : ''),
+                        text: x.debe_texto
+                    }),
+                    el('div', { class: 'as-acc' }, [
+                        el('button', {
+                            type: 'button', class: 'as-b as-peligro',
+                            title: 'Se le descuenta de la planilla y sale del banco de horas',
+                            onclick: function () { self.saldar(x, 'descontar'); }
+                        }, [icono('fa-scissors'), 'Descontar']),
+                        el('button', {
+                            type: 'button', class: 'as-b',
+                            title: 'Se le condona: sale del banco y no se le descuenta nada',
+                            onclick: function () { self.saldar(x, 'perdonar'); }
+                        }, [icono('fa-hand-holding-heart'), 'Condonar'])
+                    ])
+                ]));
+            });
+            return caja;
+        },
+
+        saldar: function (x, como) {
+            const self = this;
+            const campo = el('input', {
+                type: 'text', class: 'as-txt',
+                placeholder: como === 'descontar' ? 'Referencia para la planilla (opcional)'
+                                                  : 'Por qué se le condona'
+            });
+            this.modal(como === 'descontar' ? 'Descontar la deuda' : 'Condonar la deuda',
+                [
+                    el('div', { class: 'as-nota' }, [
+                        x.nombre + ' debe ' + x.debe_texto +
+                        (x.desde ? ', desde el ' + x.desde : '') + '.'
+                    ]),
+                    el('div', { class: 'as-nota', style: 'border-left-color:#dc2626' }, [
+                        como === 'descontar'
+                            ? ('Los permisos que la originaron quedan SIN GOCE y la deuda sale ' +
+                               'del banco de horas. Ojo: el sistema no calcula plata. La planilla ' +
+                               'lleva una letra por día, no minutos: estos ' + x.debe_texto +
+                               ' quedan informados aquí y los aplica quien corre la planilla.')
+                            : ('La deuda sale del banco de horas y no se le descuenta nada. ' +
+                               'Queda la nota de quién lo decidió.')
+                    ]),
+                    el('div', {}, [el('label', { text: 'Nota' }), campo])
+                ],
+                como === 'descontar' ? 'Descontar' : 'Condonar',
+                como === 'descontar' ? 'as-peligro' : 'as-ok',
+                async function () {
+                    const r = await pedir('/api/asistencia/saldar_deuda', {
+                        method: 'POST',
+                        body: JSON.stringify({
+                            id_empleado: x.id_empleado, como: como,
+                            nota: campo.value.trim()
+                        })
+                    });
+                    self.aviso(r.mensaje || 'Listo', 'bien');
+                    self.cargarDeudas();
+                    self.pendientes();
+                });
+        },
+
         pintarExtras: function () {
             const self = this;
             const lista = (this.dia && this.dia.sobretiempo_pendiente) || [];
             this.cuerpo.innerHTML = '';
+            const deudas = this.pintarDeudas();
+            if (deudas) this.cuerpo.appendChild(deudas);
             const nota = el('div', { style: 'padding:14px 16px 0' }, [
                 el('div', { class: 'as-nota' }, [
                     'El sobretiempo queda PENDIENTE hasta que lo ratifiques. Lo que no ratifiques no desaparece: ' +
