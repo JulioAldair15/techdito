@@ -935,6 +935,293 @@ chk("el operario no ve los PIN -> 403", r.status_code == 403, r.status_code)
 with cli.session_transaction() as sdata:
     sdata["user_id"] = 2
 
+# =====================================================================
+# 35. EL HORARIO GENERAL DE LA OFICINA
+# =====================================================================
+# Lo que se carga una sola vez y vale para todos: lunes a viernes de
+# 08:00 a 17:30 con refrigerio de 13:00 a 14:00, sabado hasta las 13:30
+# y domingo libre.
+print("\n--- 35. horario general de la oficina ---")
+from datetime import time as _time, date as _date
+
+with app.app_context():
+    Horario = piezas["Horario"]
+    HorarioDetalle = piezas["HorarioDetalle"]
+    cab = Horario(id_empleado=None, nombre="Horario de oficina",
+                  desde=_date(2020, 1, 1), hasta=None, activo=True)
+    db.session.add(cab)
+    db.session.flush()
+    for d in range(5):
+        db.session.add(HorarioDetalle(
+            id_horario=cab.id, dia_semana=d, laborable=True,
+            hora_ingreso=_time(8, 0), hora_salida=_time(17, 30),
+            refrigerio_inicio=_time(13, 0), refrigerio_fin=_time(14, 0)))
+    db.session.add(HorarioDetalle(
+        id_horario=cab.id, dia_semana=5, laborable=True,
+        hora_ingreso=_time(8, 0), hora_salida=_time(13, 30),
+        refrigerio_inicio=None, refrigerio_fin=None))
+    db.session.add(HorarioDetalle(
+        id_horario=cab.id, dia_semana=6, laborable=False))
+    db.session.commit()
+
+    emp3 = piezas["Empleado"].query.get(3)
+    prog_lun = piezas["programacion"](emp3, _date(2026, 12, 7))    # lunes
+    prog_sab = piezas["programacion"](emp3, _date(2026, 12, 12))   # sabado
+    prog_dom = piezas["programacion"](emp3, _date(2026, 12, 13))   # domingo
+
+    chk("el horario general se aplica sin cargarlo por empleado",
+        prog_lun["origen"] == "horario_general", prog_lun["origen"])
+    chk("lunes entra 08:00", piezas["hhmm"](prog_lun["ingreso"]) == "08:00",
+        piezas["hhmm"](prog_lun["ingreso"]))
+    chk("lunes sale 17:30", piezas["hhmm"](prog_lun["salida"]) == "17:30",
+        piezas["hhmm"](prog_lun["salida"]))
+    chk("lunes refrigerio 13:00 a 14:00",
+        piezas["hhmm"](prog_lun["refrigerio_inicio"]) == "13:00" and
+        piezas["hhmm"](prog_lun["refrigerio_fin"]) == "14:00")
+    chk("sabado sale 13:30", piezas["hhmm"](prog_sab["salida"]) == "13:30",
+        piezas["hhmm"](prog_sab["salida"]))
+    chk("sabado sin refrigerio", prog_sab["refrigerio_inicio"] is None)
+    chk("domingo no es laborable", prog_dom["laborable"] is False)
+
+    # De lunes a viernes son CUATRO marcaciones; el sabado solo dos.
+    chk("el lunes toca marcar salida a refrigerio",
+        am.siguiente_tipo(["ENTRADA"], True) == "SAL_REFRIG")
+    chk("el sabado despues de entrar toca la salida",
+        am.siguiente_tipo(["ENTRADA"], False) == "SALIDA")
+
+    # Un horario propio le gana al general.
+    propio = Horario(id_empleado=3, nombre="Prueba", desde=_date(2020, 1, 1),
+                     hasta=None, activo=True)
+    db.session.add(propio)
+    db.session.flush()
+    for d in range(7):
+        db.session.add(HorarioDetalle(
+            id_horario=propio.id, dia_semana=d, laborable=True,
+            hora_ingreso=_time(0, 0), hora_salida=_time(23, 59)))
+    db.session.commit()
+    prog_p = piezas["programacion"](emp3, _date(2026, 12, 7))
+    chk("el horario propio le gana al general", prog_p["origen"] == "horario",
+        prog_p["origen"])
+
+# =====================================================================
+# 36. PERMISO Y COMPENSACION DESDE EL QUIOSCO
+# =====================================================================
+# El caso pedido desde el primer dia: quiere salir temprano, tiene horas
+# acumuladas, el sistema se lo ofrece. Si no le alcanzan, va a RRHH.
+# (El empleado 3 quedo con horario 00:00-23:59 para que la prueba de el
+#  mismo resultado a cualquier hora del dia en que se corra.)
+print("\n--- 36. permiso con compensacion desde el quiosco ---")
+# La seccion anterior le quito el PIN: se le repone como lo haria RRHH.
+with cli.session_transaction() as sdata:
+    sdata['user_id'] = 2
+r = cli.post('/api/asistencia/pin', json={'id_empleado': 3, 'accion': 'generar'})
+chk('RRHH repone el PIN', r.status_code == 200, r.get_json())
+PIN_REP = r.get_json()['pin']
+r = cli.post('/api/movil/asistencia/kiosco/cambiar_pin', headers=TOKK,
+             json={'id_empleado': 3, 'pin': PIN_REP, 'pin_nuevo': '483726'})
+chk('el trabajador vuelve a poner el suyo', r.status_code == 200, r.get_json())
+
+r = cli.post("/api/movil/asistencia/kiosco/permiso", headers=TOKK,
+             json={"id_empleado": 3, "pin": "000000", "consultar": True})
+chk("permiso con PIN equivocado -> 401", r.status_code == 401, r.get_json())
+
+r = cli.post("/api/movil/asistencia/kiosco/permiso", headers=TOKK,
+             json={"id_empleado": 3, "pin": "483726", "consultar": True})
+o = r.get_json()
+chk("consultar salida temprana -> 200", r.status_code == 200, o)
+chk("no crea nada al consultar", o.get("consulta") is True)
+chk("sin saldo, todo va a RRHH",
+    o["opcion"]["puede_compensar"] is False and
+    o["opcion"]["minutos_a_rrhh"] == o["minutos_pedidos"], o["opcion"])
+
+# Se le acreditan 3 horas ratificadas en el banco.
+with app.app_context():
+    db.session.add(piezas["BancoHoras"](
+        id_empleado=3, fecha=hoy, minutos=180, tipo="SOBRETIEMPO",
+        estado="RATIFICADO", registrado_el=am.ahora_lima()))
+    db.session.commit()
+    chk("el saldo del empleado 3 es 180", piezas["saldo_minutos"](3) == 180,
+        piezas["saldo_minutos"](3))
+
+r = cli.post("/api/movil/asistencia/kiosco/permiso", headers=TOKK,
+             json={"id_empleado": 3, "pin": "483726", "consultar": True})
+o = r.get_json()
+chk("con saldo, el sistema le ofrece compensar",
+    o["opcion"]["puede_compensar"] is True, o["opcion"])
+chk("el saldo que ve es el suyo", o["opcion"]["saldo_minutos"] == 180,
+    o["opcion"]["saldo_minutos"])
+chk("el mensaje le dice cuanto tiene acumulado",
+    "3 h" in (o["opcion"]["mensaje"] or ""), o["opcion"]["mensaje"])
+# Caso mixto (el que mas se les va a dar): el saldo alcanza para una
+# parte y el resto pasa a Recursos Humanos.
+chk("caso mixto: compensa lo que alcanza y el resto va a RRHH",
+    o["opcion"]["minutos_compensables"] == 180 and o["opcion"]["minutos_a_rrhh"] > 0,
+    o["opcion"])
+
+# Con la compensacion automatica APAGADA (como viene de fabrica) igual
+# pasa por Recursos Humanos, aunque le alcance el saldo.
+r = cli.post("/api/movil/asistencia/kiosco/permiso", headers=TOKK,
+             json={"id_empleado": 3, "pin": "483726", "compensar": True,
+                   "motivo": "tramite"})
+p = r.get_json()
+chk("se registra el permiso -> 200", r.status_code == 200, p)
+chk("con compensacion automatica apagada, va a RRHH",
+    p["estado"] == "SOLICITADO", p["estado"])
+with app.app_context():
+    ult = (piezas['Permiso'].query.filter_by(id_empleado=3)
+           .order_by(piezas['Permiso'].id.desc()).first())
+    chk('queda con origen KIOSCO', ult is not None and ult.origen == 'KIOSCO',
+        ult.origen if ult else None)
+    chk('queda con tipo SALIDA_TEMPRANA',
+        ult is not None and ult.tipo == 'SALIDA_TEMPRANA', ult.tipo if ult else None)
+
+# Ahora se enciende la compensacion automatica y se le da saldo de sobra:
+# ese es el caso estrella, el que pediste desde el primer dia.
+with app.app_context():
+    db.session.add(piezas["BancoHoras"](
+        id_empleado=3, fecha=hoy, minutos=900, tipo="SOBRETIEMPO",
+        estado="RATIFICADO", registrado_el=am.ahora_lima()))
+    db.session.commit()
+    piezas["AsistenciaConfig"].query.filter_by(clave="COMPENSACION_AUTOMATICA").delete()
+    db.session.add(piezas["AsistenciaConfig"](clave="COMPENSACION_AUTOMATICA", valor="1"))
+    db.session.commit()
+    # Sin esto la regla nueva tardaria hasta un minuto en tomar efecto.
+    piezas["olvidar_reglas"]()
+    chk("la regla nueva se lee al instante",
+        int(piezas["reglas"]()["COMPENSACION_AUTOMATICA"]) == 1,
+        piezas["reglas"]().get("COMPENSACION_AUTOMATICA"))
+
+r = cli.post("/api/movil/asistencia/kiosco/permiso", headers=TOKK,
+             json={"id_empleado": 3, "pin": "483726", "consultar": True})
+o = r.get_json()
+chk("con la compensacion automatica, el trato es directo",
+    o["opcion"]["automatico"] is True, o["opcion"])
+
+r = cli.post("/api/movil/asistencia/kiosco/permiso", headers=TOKK,
+             json={"id_empleado": 3, "pin": "483726", "compensar": True})
+p = r.get_json()
+chk("se aprueba solo, sin pasar por RRHH", p["estado"] == "APROBADO", p)
+chk("se descuenta del banco", p["minutos_compensados"] > 0, p)
+chk("el saldo baja", p["saldo_minutos"] < 1080, p["saldo_minutos"])
+chk("nada queda pendiente para RRHH", p["minutos_a_rrhh"] == 0, p)
+
+# Ingreso tardio: el otro lado del mismo caso.
+r = cli.post("/api/movil/asistencia/kiosco/permiso", headers=TOKK,
+             json={"id_empleado": 3, "pin": "483726", "tipo": "INGRESO_TARDIO",
+                   "consultar": True})
+o = r.get_json()
+chk("tambien se puede justificar el ingreso tardio", r.status_code == 200, o)
+chk("el ingreso tardio cuenta desde su hora de entrada",
+    o["minutos_pedidos"] > 0, o)
+
+# Y el permiso tiene que quedar con el nombre que el motor de planilla
+# reconoce. Con cualquier otro se guarda igual y no sirve de nada: la
+# tardanza le queda puesta y el trabajador cree que esta cubierto.
+r = cli.post("/api/movil/asistencia/kiosco/permiso", headers=TOKK,
+             json={"id_empleado": 3, "pin": "483726", "tipo": "INGRESO_TARDIO"})
+chk("se registra la llegada tarde -> 200", r.status_code == 200, r.get_json())
+with app.app_context():
+    ult = (piezas["Permiso"].query.filter_by(id_empleado=3)
+           .order_by(piezas["Permiso"].id.desc()).first())
+    chk("se guarda como INGRESO_TARDE, que es el que descuenta la tardanza",
+        ult is not None and ult.tipo == "INGRESO_TARDE", ult.tipo if ult else None)
+
+# Un trabajador de otro puesto no puede pedir permiso aqui.
+r = cli.post("/api/movil/asistencia/kiosco/permiso", headers=TOKK,
+             json={"id_empleado": 1, "pin": "483726", "consultar": True})
+chk("otro trabajador no pide permiso en este puesto -> 403",
+    r.status_code == 403, r.status_code)
+
+# Sin pase del puesto, nada.
+r = cli.post("/api/movil/asistencia/kiosco/permiso",
+             json={"id_empleado": 3, "pin": "483726", "consultar": True})
+chk("sin pase del puesto no hay permiso -> 401", r.status_code == 401, r.status_code)
+
+
+# =====================================================================
+# 37. EL PIN NO CADUCA SOLO
+# =====================================================================
+# "La clave debe ser eterna hasta que Recursos Humanos decida cuando
+# cambiarla." Eso es lo que se comprueba aqui: que el mismo PIN siga
+# sirviendo dias despues, sin tocar nada.
+print("\n--- 37. el PIN no caduca solo ---")
+
+with app.app_context():
+    fila = piezas["kiosco"]["PinEmpleado"].query.get(3)
+    chk("el empleado 3 tiene su PIN puesto", fila is not None)
+    chk("ya no es el temporal de RRHH", fila.debe_cambiar is False, fila.debe_cambiar)
+    chk("no hay ninguna fecha de caducidad en la ficha del PIN",
+        not any("vence" in c or "caduca" in c or "expira" in c
+                for c in fila.__table__.columns.keys()),
+        list(fila.__table__.columns.keys()))
+    # Se lo envejece a mano: creado y usado hace medio año.
+    viejo = am.ahora_lima() - timedelta(days=180)
+    fila.creado_el = viejo
+    fila.cambiado_el = viejo
+    fila.ultimo_uso = viejo
+    db.session.commit()
+
+r = cli.post("/api/movil/asistencia/kiosco/permiso", headers=TOKK,
+             json={"id_empleado": 3, "pin": "483726", "consultar": True})
+chk("un PIN de hace 180 dias sigue sirviendo", r.status_code == 200, r.get_json())
+
+with app.app_context():
+    fila = piezas["kiosco"]["PinEmpleado"].query.get(3)
+    chk("y sigue sin pedirle que lo cambie", fila.debe_cambiar is False, fila.debe_cambiar)
+
+# Lo unico que lo cambia es Recursos Humanos, a proposito.
+with cli.session_transaction() as sdata:
+    sdata["user_id"] = 2
+r = cli.post("/api/asistencia/pin", json={"id_empleado": 3, "accion": "generar"})
+chk("solo RRHH lo repone", r.status_code == 200, r.get_json())
+with app.app_context():
+    fila = piezas["kiosco"]["PinEmpleado"].query.get(3)
+    chk("y recien ahi vuelve a ser temporal", fila.debe_cambiar is True, fila.debe_cambiar)
+
+# El trabajador vuelve a poner el suyo, para dejar la base como estaba.
+PIN_T = r.get_json()["pin"]
+r = cli.post("/api/movil/asistencia/kiosco/cambiar_pin", headers=TOKK,
+             json={"id_empleado": 3, "pin": PIN_T, "pin_nuevo": "483726"})
+chk("el trabajador vuelve a poner el suyo", r.status_code == 200, r.get_json())
+
+# =====================================================================
+# 38. NO SE GUARDA UN PERMISO QUE EL MOTOR VA A IGNORAR
+# =====================================================================
+# El campo "tipo" era texto libre y el motor solo honra cuatro valores.
+# Un permiso de lactancia se guardaba igual y no descontaba nada: el
+# trabajador creia estar cubierto y la hora le contaba como tardanza.
+print("\n--- 38. tipos de permiso que el motor sabe honrar ---")
+
+chk("los cuatro que el motor honra",
+    am.TIPOS_PERMISO == ("INGRESO_TARDE", "SALIDA_TEMPRANA",
+                         "SALIDA_RETORNO", "DIA_COMPLETO"),
+    am.TIPOS_PERMISO)
+
+# Son exactamente los que calcular_jornada() consulta: si alguien agrega
+# uno a la lista sin ensenarle al motor a aplicarlo, esto se cae.
+import inspect as _inspect
+_fuente = _inspect.getsource(am.calcular_jornada)
+for _t in am.TIPOS_PERMISO:
+    chk("el motor sabe que hacer con %s" % _t, ('"%s"' % _t) in _fuente)
+
+chk("un nombre viejo se traduce",
+    am.tipo_permiso_ok("ingreso_tardio")[0] == "INGRESO_TARDE",
+    am.tipo_permiso_ok("ingreso_tardio"))
+chk("un tipo inventado no pasa", am.tipo_permiso_ok("LACTANCIA")[0] is None)
+chk("y dice cuales si valen",
+    "SALIDA_TEMPRANA" in (am.tipo_permiso_ok("LACTANCIA")[1] or ""),
+    am.tipo_permiso_ok("LACTANCIA")[1])
+
+r = cli.post("/api/movil/asistencia/kiosco/permiso", headers=TOKK,
+             json={"id_empleado": 3, "pin": "483726", "tipo": "LACTANCIA",
+                   "consultar": True})
+chk("el quiosco rechaza el tipo inventado -> 400", r.status_code == 400, r.get_json())
+
+with app.app_context():
+    cuantos = piezas["Permiso"].query.filter_by(tipo="LACTANCIA").count()
+    chk("y no quedo guardado nada", cuantos == 0, cuantos)
+
+
 try:
     db.engine.dispose()
 except Exception:
