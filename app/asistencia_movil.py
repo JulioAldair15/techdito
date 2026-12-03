@@ -87,6 +87,15 @@ LETRAS = (
 )
 LETRAS_VALIDAS = tuple(x[0] for x in LETRAS)
 
+# Los movimientos del banco de horas. Lista cerrada a proposito: el saldo
+# es una suma con signo y un tipo inventado entraria igual, sumando o
+# restando sin que nadie entienda por que.
+#   SOBRETIEMPO  (+) lo que trabajo de mas
+#   COMPENSACION (-) saldo que SI tenia y uso para salir antes
+#   DEUDA        (-) tiempo que se llevo SIN tenerlo: queda debiendo
+#   AJUSTE       (+/-) lo que Recursos Humanos corrige a mano
+TIPOS_BANCO = ("SOBRETIEMPO", "COMPENSACION", "DEUDA", "AJUSTE")
+
 MESES = ("Enero", "Febrero", "Marzo", "Abril", "Mayo", "Junio", "Julio", "Agosto",
          "Septiembre", "Octubre", "Noviembre", "Diciembre")
 
@@ -112,6 +121,10 @@ CFG_ASISTENCIA = {
     "SALDO_VENCE_DIAS": 90,
     "MEDIA_JORNADA_PORCENTAJE": 60,
     "COMPENSACION_AUTOMATICA": 0,      # 1 = si le alcanza el saldo, se aprueba solo
+    # La deuda de horas: se va sin tener saldo y queda debiendo.
+    "DEUDA_PERMITIDA": 1,              # 0 = nadie se va a cuenta de horas que no tiene
+    "DEUDA_MAXIMA_MIN": 480,           # tope de lo que puede deber (8 h = una jornada)
+    "DEUDA_PLAZO_DIAS": 30,            # cuanto tiene para reponerla antes de que se descuente
     "JORNADA_MIN_DEFECTO": 480,        # 8 h, cuando no hay horario cargado
     # Quién ve y corrige asistencia en la web (el rol CONTIENE alguna de estas):
     "ROLES": ("ADMIN", "SUPERV", "JEFE", "GEREN", "COORD", "RRHH"),
@@ -238,9 +251,39 @@ def texto_minutos(minutos):
     return "%d min" % m
 
 
-def siguiente_tipo(hechas, con_refrigerio=True):
+def tipo_por_permiso(permisos, ahora, margen_min=20):
+    """
+    Qué marcación le toca AHORA por tener un permiso aprobado vigente.
+
+    Devuelve "SAL_PERMISO" (sale y vuelve hoy), "SALIDA" (se va antes y no
+    vuelve) o None.
+
+    El margen existe porque el trabajador llega al puesto unos minutos
+    antes de su hora y no tiene por qué saber que el sistema le exige el
+    minuto exacto.
+    """
+    if not permisos or ahora is None:
+        return None
+    margen = timedelta(minutes=int(margen_min or 0))
+    for p in permisos:
+        if p.get("estado") not in ("APROBADO", "USADO"):
+            continue
+        desde, hasta = p.get("desde"), p.get("hasta")
+        if not desde or not hasta:
+            continue
+        if not (desde - margen <= ahora <= hasta):
+            continue
+        if p.get("tipo") == "SALIDA_RETORNO":
+            return "SAL_PERMISO"
+        if p.get("tipo") == "SALIDA_TEMPRANA":
+            return "SALIDA"
+    return None
+
+
+def siguiente_tipo(hechas, con_refrigerio=True, por_permiso=None):
     """
     hechas: lista de tipos ya marcados hoy (sin anuladas).
+    por_permiso: lo que devuelve tipo_por_permiso(), o None.
     Devuelve el tipo que le toca marcar ahora, o None si ya cerró el día.
     """
     hechas = set(hechas or ())
@@ -252,6 +295,13 @@ def siguiente_tipo(hechas, con_refrigerio=True):
     # de cualquier otra cosa.
     if "SAL_PERMISO" in hechas and "RET_PERMISO" not in hechas:
         return "RET_PERMISO"
+    # Tiene permiso aprobado para salir AHORA: eso manda sobre el
+    # refrigerio. Sin esto, el que se va temprano con permiso quedaba
+    # marcado como que salio a almorzar y nunca volvio.
+    if por_permiso == "SAL_PERMISO" and "SAL_PERMISO" not in hechas:
+        return "SAL_PERMISO"
+    if por_permiso == "SALIDA":
+        return "SALIDA"
     if con_refrigerio:
         # Esto faltaba: la salida a refrigerio nunca se ofrecia, asi que
         # despues de la entrada el sistema saltaba directo a la SALIDA y el
@@ -310,6 +360,50 @@ def tipo_permiso_ok(texto):
         return None, ("Ese tipo de permiso no existe. Los que el sistema sabe "
                       "aplicar son: %s." % ", ".join(TIPOS_PERMISO))
     return t, None
+
+
+NOMBRE_PERMISO = {
+    "INGRESO_TARDE": "llegada tarde",
+    "SALIDA_TEMPRANA": "salida temprana",
+    "SALIDA_RETORNO": "salida con retorno",
+    "DIA_COMPLETO": "día completo",
+}
+
+
+def aviso_permiso(p):
+    """
+    Lo que el trabajador tiene que leer sobre su permiso, en una frase.
+
+    Esto faltaba por completo: pedia el permiso en el puesto y el sistema
+    no le volvia a decir nada. Se iba sin saber si Recursos Humanos se lo
+    aprobo, y eso convierte un permiso en un rumor.
+    """
+    if not p:
+        return None
+    nombre = NOMBRE_PERMISO.get(p.get("tipo"), "permiso")
+    desde, hasta = p.get("desde"), p.get("hasta")
+    h1 = desde.strftime("%H:%M") if desde else "?"
+    h2 = hasta.strftime("%H:%M") if hasta else "?"
+    estado = p.get("estado")
+    if estado in ("APROBADO", "USADO"):
+        if p.get("tipo") == "SALIDA_RETORNO":
+            return ("Recursos Humanos aprobó tu salida de %s a %s. Marca "
+                    "SALIDA CON PERMISO al irte y RETORNO DE PERMISO al volver."
+                    % (h1, h2))
+        if p.get("tipo") == "SALIDA_TEMPRANA":
+            return "Recursos Humanos aprobó tu salida temprana desde las %s." % h1
+        if p.get("tipo") == "INGRESO_TARDE":
+            return "Recursos Humanos justificó tu llegada tarde hasta las %s." % h2
+        return "Tienes un permiso aprobado de %s (%s a %s)." % (nombre, h1, h2)
+    if estado == "SOLICITADO":
+        return ("Tu solicitud de %s (%s a %s) está esperando a Recursos Humanos. "
+                "Todavía no está aprobada: no te vayas sin respuesta."
+                % (nombre, h1, h2))
+    if estado == "RECHAZADO":
+        return ("Recursos Humanos NO aprobó tu %s de %s a %s.%s"
+                % (nombre, h1, h2,
+                   (" Motivo: %s" % p["respuesta"]) if p.get("respuesta") else ""))
+    return "Tienes un permiso de %s (%s a %s) en estado %s." % (nombre, h1, h2, estado)
 
 
 def permiso_cubre(permisos, tipo, momento):
@@ -499,22 +593,39 @@ def calcular_jornada(fecha, prog, marcaciones, permisos=None, es_feriado=False, 
     }
 
 
-def opciones_salida_temprana(saldo_minutos, minutos_pedidos, cfg=None):
+def opciones_salida_temprana(saldo_minutos, minutos_pedidos, cfg=None,
+                             debe_minutos=0, deuda_vencida=False):
     """
     El caso que pediste: el trabajador quiere salir antes.
       - le alcanza el saldo        -> se le ofrece compensar
       - le alcanza solo una parte  -> compensa esa parte y el resto va a RRHH
       - no tiene saldo            -> todo va a RRHH
 
-    Devuelve {puede_compensar, minutos_compensables, minutos_a_rrhh, mensaje}
+    Y lo que faltaba: si no tiene saldo, Recursos Humanos puede aprobarlo
+    A CUENTA. Entonces se va igual pero queda DEBIENDO ese tiempo, y lo
+    repone despues con horas extras. Aqui solo se calcula cuanto quedaria
+    debiendo y si el tope se lo permite; quien decide es RRHH.
+
+    debe_minutos  : lo que ya debe hoy (positivo), de saldo_detalle()
+    deuda_vencida : si ya se le paso el plazo de reponer
+
+    Devuelve {puede_compensar, minutos_compensables, minutos_a_rrhh,
+              puede_deber, minutos_a_deber, debe_minutos, mensaje}
     """
     c = dict(CFG_ASISTENCIA)
     if cfg:
         c.update(cfg)
     saldo = max(0, int(saldo_minutos or 0))
     pedidos = max(0, int(minutos_pedidos or 0))
+    debe = max(0, int(debe_minutos or 0))
     compensables = min(saldo, pedidos)
     a_rrhh = pedidos - compensables
+
+    # Lo que quedaria debiendo si RRHH se lo aprueba a cuenta.
+    tope = int(c["DEUDA_MAXIMA_MIN"])
+    permitida = bool(int(c["DEUDA_PERMITIDA"])) and not deuda_vencida
+    cabe = (not tope) or (debe + a_rrhh <= tope)
+    puede_deber = bool(a_rrhh and permitida and cabe)
 
     if pedidos == 0:
         mensaje = "No hace falta permiso: tu hora de salida ya pasó."
@@ -529,13 +640,39 @@ def opciones_salida_temprana(saldo_minutos, minutos_pedidos, cfg=None):
                    "Recursos Humanos para que los autoricen."
                    % (texto_minutos(saldo), texto_minutos(compensables), texto_minutos(a_rrhh)))
 
+    # Lo de la deuda se dice aparte y sin rodeos: es tiempo que va a deber.
+    if debe:
+        aviso = "Ojo: ya debes %s de permisos anteriores." % texto_minutos(debe)
+        if deuda_vencida:
+            aviso += " Se te pasó el plazo de reponerlas."
+        mensaje = aviso + " " + mensaje
+    if puede_deber:
+        deuda = ("Si Recursos Humanos te lo aprueba a cuenta, quedas debiendo %s "
+                 "y los repones con horas extras." % texto_minutos(a_rrhh))
+    elif a_rrhh and not permitida:
+        deuda = ("Esto no se puede aprobar a cuenta: %s"
+                 % ("ya se te pasó el plazo de reponer lo que debes."
+                    if deuda_vencida else
+                    "la empresa no aprueba permisos a cuenta de horas que no tienes."))
+    elif a_rrhh and not cabe:
+        deuda = ("Esto no se puede aprobar a cuenta: pasarías del tope de %s debiendo."
+                 % texto_minutos(tope))
+    else:
+        deuda = None
+
     return {
         "puede_compensar": compensables > 0,
         "minutos_compensables": compensables,
         "minutos_a_rrhh": a_rrhh,
         "saldo_minutos": saldo,
+        "debe_minutos": debe,
+        "debe_texto": texto_minutos(debe),
+        "puede_deber": puede_deber,
+        "minutos_a_deber": a_rrhh if puede_deber else 0,
+        "deuda_vencida": bool(deuda_vencida),
         "automatico": bool(compensables and not a_rrhh and int(c["COMPENSACION_AUTOMATICA"])),
         "mensaje": mensaje,
+        "mensaje_deuda": deuda,
     }
 
 
@@ -1025,6 +1162,35 @@ def registrar_asistencia(app, db, Usuario, Empleado, es_feriado=None, cfg=None,
                  "minutos_compensados": p.minutos_compensados,
                  "estado_planilla": p.estado_planilla} for p in filas]
 
+    def permisos_para_ver(id_empleado, fecha):
+        """
+        Los permisos de hoy en CUALQUIER estado, para que el trabajador vea
+        la respuesta. permisos_de() solo trae los aprobados, porque sirve
+        para calcular; esto sirve para informar, que no es lo mismo: lo
+        que más necesita leer es justamente el que todavía no le aprueban.
+        """
+        inicio = datetime.combine(fecha, hora_t(0, 0))
+        fin = datetime.combine(fecha, hora_t(23, 59, 59))
+        try:
+            filas = (Permiso.query
+                     .filter(Permiso.id_empleado == id_empleado,
+                             Permiso.hasta >= inicio, Permiso.desde <= fin)
+                     .order_by(Permiso.id.desc()).all())
+        except Exception:
+            db.session.rollback()
+            return []
+        salida = []
+        for p in filas:
+            d = {"id": int(p.id), "tipo": p.tipo, "estado": p.estado,
+                 "desde": p.desde, "hasta": p.hasta,
+                 "minutos_compensados": int(p.minutos_compensados or 0),
+                 "respuesta": p.respuesta, "origen": p.origen}
+            d["aviso"] = aviso_permiso(d)
+            d["desde_hhmm"] = p.desde.strftime("%H:%M") if p.desde else None
+            d["hasta_hhmm"] = p.hasta.strftime("%H:%M") if p.hasta else None
+            salida.append(d)
+        return salida
+
     def saldo_minutos(id_empleado, hoy=None):
         """Suma del banco de horas: solo lo ratificado y no vencido."""
         hoy = hoy or ahora_lima().date()
@@ -1041,6 +1207,127 @@ def registrar_asistencia(app, db, Usuario, Empleado, es_feriado=None, cfg=None,
                 continue                            # ganado y vencido: ya no suma
             total += int(f.minutos or 0)
         return total
+
+
+    def saldo_detalle(id_empleado, hoy=None):
+        """
+        El saldo partido en dos, porque "saldo: -40 min" no le dice nada a
+        nadie parado frente al celular.
+
+          tiene_minutos : lo que tiene a favor
+          debe_minutos  : lo que se llevo por adelantado y todavia no repone
+          vence_el      : hasta cuando tiene para reponerlo
+
+        Solo uno de los dos es distinto de cero: el saldo es una suma con
+        signo, asi que o esta en verde o esta en rojo. Las horas extras que
+        haga despues suben ese mismo numero: por eso reponer la deuda
+        trabajando no necesita ningun mecanismo aparte, es la misma cuenta.
+        """
+        hoy = hoy or ahora_lima().date()
+        neto = saldo_minutos(id_empleado, hoy)
+        debe = max(0, -neto)
+        d = {
+            "saldo_minutos": neto,
+            "tiene_minutos": max(0, neto),
+            "tiene_texto": texto_minutos(max(0, neto)),
+            "debe_minutos": debe,
+            "debe_texto": texto_minutos(debe),
+            "vence_el": None,
+            "dias_para_reponer": None,
+            "vencida": False,
+        }
+        if not debe:
+            return d
+        # El plazo se cuenta desde la PRIMERA deuda sin reponer, no desde la
+        # ultima: si no, pedir un permiso nuevo le reiniciaria el reloj.
+        try:
+            primera = (BancoHoras.query
+                       .filter(BancoHoras.id_empleado == id_empleado,
+                               BancoHoras.tipo == "DEUDA")
+                       .order_by(BancoHoras.fecha.asc()).first())
+        except Exception:
+            db.session.rollback()
+            primera = None
+        plazo = int(reglas().get("DEUDA_PLAZO_DIAS") or 0)
+        if primera is not None and plazo:
+            tope = primera.fecha + timedelta(days=plazo)
+            d["vence_el"] = tope.strftime("%Y-%m-%d")
+            d["dias_para_reponer"] = (tope - hoy).days
+            d["vencida"] = tope < hoy
+        return d
+
+    def deuda_de_permiso(id_permiso):
+        """Cuanto de ESE permiso quedo a deber. 0 si no se aprobo a cuenta."""
+        try:
+            filas = BancoHoras.query.filter_by(id_permiso=id_permiso, tipo="DEUDA").all()
+        except Exception:
+            db.session.rollback()
+            return 0
+        return sum(-int(f.minutos or 0) for f in filas)
+
+    def borrar_deuda_de_permiso(id_permiso):
+        """
+        Quita la deuda de un permiso para volver a anotarla. Hace falta
+        porque RRHH puede cambiar de opinion sobre un permiso ya resuelto, y
+        si no, cada vez que lo vuelve a guardar le cobraria otra vez.
+        """
+        try:
+            n = BancoHoras.query.filter_by(id_permiso=id_permiso, tipo="DEUDA").delete()
+        except Exception:
+            db.session.rollback()
+            return 0
+        return int(n or 0)
+
+    def anotar_deuda(id_empleado, minutos, permiso, quien, fecha=None, nota=None):
+        """
+        Lo que se llevo sin tenerlo queda anotado: una fila NEGATIVA de tipo
+        DEUDA. No hay contabilidad nueva, es el mismo banco de horas.
+
+        Entra RATIFICADA de una vez, a diferencia del sobretiempo: el
+        sobretiempo espera el visto bueno del supervisor porque es un
+        beneficio; la deuda no espera nada, porque el tiempo ya se lo llevo.
+
+        Y no vence NUNCA (vence=None). Lo ganado caduca a los 90 dias; lo
+        debido no, porque si venciera bastaria con esperar.
+        """
+        minutos = max(0, int(minutos or 0))
+        if not minutos:
+            return None
+        ahora = ahora_lima()
+        fila = BancoHoras(
+            id_empleado=id_empleado,
+            fecha=(fecha or (permiso.desde.date() if permiso is not None else ahora.date())),
+            minutos=-minutos, tipo="DEUDA", estado="RATIFICADO", vence=None,
+            id_permiso=(permiso.id if permiso is not None else None),
+            registrado_por=quien, registrado_el=ahora,
+            ratificado_por=quien, ratificado_el=ahora,
+            nota=(nota or "Se fue a cuenta de horas que todavia no tenia"))
+        db.session.add(fila)
+        return fila
+
+    def puede_deber(id_empleado, minutos, c=None, hoy=None):
+        """
+        Si se le puede aprobar este permiso a cuenta. Devuelve (True, None)
+        o (False, motivo en palabras).
+
+        El tope existe para que esto no se vuelva un sueldo adelantado en
+        horas: sin tope, alguien puede deber una semana entera y nadie se
+        entera hasta el cierre.
+        """
+        c = c or reglas()
+        minutos = max(0, int(minutos or 0))
+        if not int(c.get("DEUDA_PERMITIDA", 1)):
+            return False, ("Esta empresa no aprueba permisos a cuenta de horas que "
+                           "todavia no tienes.")
+        det = saldo_detalle(id_empleado, hoy)
+        if det["vencida"]:
+            return False, ("Debes %s desde hace mas de %s dias. Repon eso antes de pedir mas."
+                           % (det["debe_texto"], int(c.get("DEUDA_PLAZO_DIAS") or 0)))
+        tope = int(c.get("DEUDA_MAXIMA_MIN") or 0)
+        if tope and det["debe_minutos"] + minutos > tope:
+            return False, ("Con esto pasarias de %s debiendo, que es el tope. Ahora debes %s."
+                           % (texto_minutos(tope), det["debe_texto"]))
+        return True, None
 
     def cercas_activas():
         try:
@@ -1334,6 +1621,7 @@ def registrar_asistencia(app, db, Usuario, Empleado, es_feriado=None, cfg=None,
             "con_goce": bool(pp.con_goce),
             "minutos_compensados": int(pp.minutos_compensados or 0),
             "estado_planilla": pp.estado_planilla, "motivo": pp.motivo,
+            "minutos_deuda": deuda_de_permiso(pp.id),
             "estado": pp.estado, "origen": pp.origen,
             "solicitado_el": pp.solicitado_el.strftime("%Y-%m-%d %H:%M") if pp.solicitado_el else None,
             "respuesta": pp.respuesta,
@@ -1547,6 +1835,7 @@ def registrar_asistencia(app, db, Usuario, Empleado, es_feriado=None, cfg=None,
             if h_sal:
                 falta = max(0, minutos_entre(ahora, unir(hoy, h_sal, dia_siguiente=nocturno)))
             saldo = saldo_minutos(emp.id_empleado, hoy)
+            det_saldo = saldo_detalle(emp.id_empleado, hoy)
 
             return jsonify({
                 "success": True,
@@ -1563,10 +1852,16 @@ def registrar_asistencia(app, db, Usuario, Empleado, es_feriado=None, cfg=None,
                                   if (h_ref_ini and h_ref_fin) else None,
                     "origen_horario": prog.get("origen"),
                 },
-                "siguiente": siguiente_tipo(hechas, con_refrigerio),
+                "siguiente": siguiente_tipo(
+                    hechas, con_refrigerio,
+                    tipo_por_permiso(permisos_de(emp.id_empleado, hoy), ahora_lima())),
                 "marcaciones": [marcacion_a_dict(m) for m in marcas],
                 "jornada": jornada_a_dict(jornada),
                 "saldo_minutos": saldo,
+                "debe_minutos": det_saldo["debe_minutos"],
+                "debe_texto": det_saldo["debe_texto"],
+                "deuda_vence_el": det_saldo["vence_el"],
+                "deuda_vencida": det_saldo["vencida"],
                 "saldo_texto": texto_minutos(saldo),
                 "permisos_hoy": permisos_a_dict(permisos_de(emp.id_empleado, hoy)),
                 "salida_temprana": opciones_salida_temprana(saldo, falta, c),
@@ -1805,7 +2100,9 @@ def registrar_asistencia(app, db, Usuario, Empleado, es_feriado=None, cfg=None,
                 "success": algo_ok,
                 "resultados": resultados,
                 "jornadas": jornadas,
-                "siguiente": siguiente_tipo(hechas_hoy, bool(prog.get("refrigerio_inicio"))),
+                "siguiente": siguiente_tipo(
+                    hechas_hoy, bool(prog.get("refrigerio_inicio")),
+                    tipo_por_permiso(permisos_de(emp.id_empleado, hoy), ahora_lima())),
                 "saldo_minutos": saldo_minutos(emp.id_empleado, hoy),
             }), (200 if algo_ok else 409)
         except Exception:
@@ -1843,8 +2140,11 @@ def registrar_asistencia(app, db, Usuario, Empleado, es_feriado=None, cfg=None,
             c = reglas()
             pedidos = minutos_entre(desde, hasta)
             saldo = saldo_minutos(emp.id_empleado)
+            det_saldo = saldo_detalle(emp.id_empleado)
             quiere_compensar = bool(datos.get("compensar"))
-            opcion = opciones_salida_temprana(saldo, pedidos, c)
+            opcion = opciones_salida_temprana(
+                saldo, pedidos, c,
+                debe_minutos=det_saldo["debe_minutos"], deuda_vencida=det_saldo["vencida"])
             compensar = opcion["minutos_compensables"] if quiere_compensar else 0
 
             estado = "SOLICITADO"
@@ -2098,6 +2398,341 @@ def registrar_asistencia(app, db, Usuario, Empleado, es_feriado=None, cfg=None,
             log.error("Asistencia: error armando el día:\n%s", traceback.format_exc())
             return jsonify({"success": False, "error": "No se pudo consultar el día."}), 500
 
+    @app.route("/api/asistencia/pendientes", methods=["GET"])
+    def asistencia_pendientes():
+        """
+        Lo que está esperando a que alguien lo resuelva. Es un conteo barato,
+        pensado para consultarse cada minuto desde la pantalla web.
+
+        Hace falta porque el circuito quedaba abierto: el trabajador pide su
+        permiso de pie frente al celular de la caseta, Recursos Humanos está
+        en otra oficina, y nadie le avisa. El permiso se queda ahí y el
+        trabajador se va sin respuesta (o se va igual, que es peor).
+
+        Devuelve, además del número, el caso más antiguo de cada cosa: un "3
+        pendientes" no mueve a nadie, pero "la más antigua lleva 2 días
+        esperando" sí.
+        """
+        yo = usuario_web()
+        if yo is None:
+            return jsonify({"success": False, "error": "Sesión expirada. Inicia sesión nuevamente."}), 401
+        if not puede_supervisar(yo, reglas()):
+            return sin_permiso()
+        if not asegurar_tablas():
+            return jsonify({"success": False, "error": "El servidor no tiene listas las tablas."}), 503
+        try:
+            ahora = ahora_lima()
+            hoy = ahora.date()
+            ca = cfg_area((request.args.get("area") or "").strip().lower())
+            permitidas = areas_de(ca) if ca is not None else None
+
+            def del_area(ids):
+                """Filtra por área. Sin área pedida, pasan todos."""
+                if permitidas is None or not ids:
+                    return set(ids or ())
+                buenos = set()
+                try:
+                    for e in Empleado.query.filter(Empleado.id_empleado.in_(sorted(ids))).all():
+                        if str(getattr(e, "area", "") or "").strip().upper() in permitidas:
+                            buenos.add(int(e.id_empleado))
+                except Exception:
+                    db.session.rollback()
+                    return set(ids)
+                return buenos
+
+            # --- permisos esperando respuesta --------------------------------
+            # Se mira un mes atrás: más viejo que eso ya no es "pendiente",
+            # es basura que alguien tiene que limpiar.
+            desde = datetime.combine(hoy - timedelta(days=30), hora_t(0, 0))
+            try:
+                pers = (Permiso.query
+                        .filter(Permiso.estado == "SOLICITADO", Permiso.desde >= desde)
+                        .order_by(Permiso.solicitado_el.asc()).all())
+            except Exception:
+                db.session.rollback()
+                pers = []
+            buenos = del_area({int(p.id_empleado) for p in pers})
+            pers = [p for p in pers if int(p.id_empleado) in buenos]
+
+            mas_viejo = None
+            horas_esperando = 0
+            if pers:
+                p0 = pers[0]
+                cuando = p0.solicitado_el or p0.desde
+                horas_esperando = max(0, int(minutos_entre(cuando, ahora) / 60))
+                e0 = Empleado.query.get(p0.id_empleado)
+                mas_viejo = {
+                    "id_permiso": int(p0.id),
+                    "nombre": ("%s %s" % (getattr(e0, "nombres", "") or "",
+                                          getattr(e0, "apellidos", "") or "")).strip() or "—",
+                    "tipo": p0.tipo,
+                    "nombre_tipo": NOMBRE_PERMISO.get(p0.tipo, p0.tipo),
+                    "desde": p0.desde.strftime("%d/%m %H:%M") if p0.desde else None,
+                    "origen": p0.origen,
+                    "horas_esperando": horas_esperando,
+                    "texto_espera": texto_minutos(
+                        minutos_entre(cuando, ahora)) if cuando else None,
+                }
+
+            # --- sobretiempo que nadie ratifica ------------------------------
+            try:
+                extras = (BancoHoras.query
+                          .filter(BancoHoras.estado == "PENDIENTE",
+                                  BancoHoras.tipo == "SOBRETIEMPO",
+                                  BancoHoras.minutos > 0,
+                                  BancoHoras.fecha >= hoy - timedelta(days=60)).all())
+            except Exception:
+                db.session.rollback()
+                extras = []
+            buenos = del_area({int(x.id_empleado) for x in extras})
+            extras = [x for x in extras if int(x.id_empleado) in buenos]
+            minutos_extras = sum(int(x.minutos or 0) for x in extras)
+
+            # --- dias que el sistema pide revisar ----------------------------
+            try:
+                dias = (JornadaDia.query
+                        .filter(JornadaDia.requiere_revision.is_(True),
+                                JornadaDia.confirmado_el.is_(None),
+                                JornadaDia.fecha >= hoy - timedelta(days=30)).all())
+            except Exception:
+                db.session.rollback()
+                dias = []
+            buenos = del_area({int(x.id_empleado) for x in dias})
+            dias = [x for x in dias if int(x.id_empleado) in buenos]
+
+            # --- deudas que ya se pasaron del plazo --------------------------
+            vencidas = 0
+            minutos_vencidos = 0
+            try:
+                con_deuda = {int(x.id_empleado) for x in
+                             BancoHoras.query.filter(BancoHoras.tipo == "DEUDA").all()}
+            except Exception:
+                db.session.rollback()
+                con_deuda = set()
+            for i in sorted(del_area(con_deuda)):
+                dd = saldo_detalle(i, hoy)
+                if dd["debe_minutos"] and dd["vencida"]:
+                    vencidas += 1
+                    minutos_vencidos += dd["debe_minutos"]
+
+            total = len(pers) + len(extras) + len(dias) + vencidas
+            return jsonify({
+                "success": True,
+                "total": total,
+                "permisos": len(pers),
+                "sobretiempo": len(extras),
+                "sobretiempo_minutos": minutos_extras,
+                "sobretiempo_texto": texto_minutos(minutos_extras),
+                "dias_por_revisar": len(dias),
+                "deudas_vencidas": vencidas,
+                "deuda_vencida_minutos": minutos_vencidos,
+                "deuda_vencida_texto": texto_minutos(minutos_vencidos),
+                "permiso_mas_viejo": mas_viejo,
+                # Lo que se le dice a quien abre la pantalla, ya armado.
+                "aviso": (
+                    None if not pers else
+                    ("%d trabajador(es) esperan tu respuesta a un permiso. "
+                     "El más antiguo lleva %s esperando."
+                     % (len(pers), texto_minutos(horas_esperando * 60)))
+                    if horas_esperando >= 1 else
+                    ("%d trabajador(es) esperan tu respuesta a un permiso."
+                     % len(pers))
+                ),
+            }), 200
+        except Exception:
+            db.session.rollback()
+            log.error("Asistencia: error contando pendientes:\n%s", traceback.format_exc())
+            return jsonify({"success": False, "error": "No se pudo contar lo pendiente."}), 500
+
+    @app.route("/api/asistencia/deudas", methods=["GET"])
+    def asistencia_deudas():
+        """
+        Quien debe tiempo. Es la pantalla del cierre de planilla: aqui se ve
+        quien se fue a cuenta de horas y no las repuso.
+
+        Un trabajador aparece aqui solo si su saldo esta en ROJO hoy. Si se
+        llevo una hora el martes y el jueves se quedo una hora de mas, su
+        saldo volvio a cero y no sale en esta lista: ya la repuso. Esa es la
+        gracia de que la deuda y el sobretiempo vivan en la misma cuenta.
+        """
+        yo = usuario_web()
+        if yo is None:
+            return jsonify({"success": False, "error": "Sesión expirada. Inicia sesión nuevamente."}), 401
+        if not puede_supervisar(yo, reglas()):
+            return sin_permiso()
+        if not asegurar_tablas():
+            return jsonify({"success": False, "error": "El servidor no tiene listas las tablas."}), 503
+        try:
+            hoy = ahora_lima().date()
+            ca = cfg_area((request.args.get("area") or "").strip().lower())
+            permitidas = areas_de(ca) if ca is not None else None
+
+            # Solo hay que mirar a quien alguna vez se fue a cuenta.
+            try:
+                filas = BancoHoras.query.filter(BancoHoras.tipo == "DEUDA").all()
+            except Exception:
+                db.session.rollback()
+                filas = []
+            ids = sorted({int(f.id_empleado) for f in filas})
+            if not ids:
+                return jsonify({"success": True, "deudores": [], "total": 0,
+                                "minutos": 0, "texto": texto_minutos(0)}), 200
+
+            netos = saldos_de(ids, hoy)
+            try:
+                gente = {int(e.id_empleado): e for e in
+                         Empleado.query.filter(Empleado.id_empleado.in_(ids)).all()}
+            except Exception:
+                db.session.rollback()
+                gente = {}
+
+            plazo = int(reglas().get("DEUDA_PLAZO_DIAS") or 0)
+            primera = {}
+            for f in filas:
+                i = int(f.id_empleado)
+                if i not in primera or f.fecha < primera[i]:
+                    primera[i] = f.fecha
+
+            deudores = []
+            for i in ids:
+                debe = max(0, -int(netos.get(i, 0)))
+                if not debe:
+                    continue                     # ya la repuso: no es deudor
+                e = gente.get(i)
+                if permitidas is not None:
+                    if e is None or str(getattr(e, "area", "") or "").strip().upper() not in permitidas:
+                        continue
+                vence = (primera[i] + timedelta(days=plazo)) if (plazo and i in primera) else None
+                deudores.append({
+                    "id_empleado": i,
+                    "nombre": ("%s %s" % (getattr(e, "nombres", "") or "",
+                                          getattr(e, "apellidos", "") or "")).strip() or "—",
+                    "area": getattr(e, "area", None),
+                    "debe_minutos": debe,
+                    "debe_texto": texto_minutos(debe),
+                    "desde": primera[i].strftime("%Y-%m-%d") if i in primera else None,
+                    "vence_el": vence.strftime("%Y-%m-%d") if vence else None,
+                    "dias_para_reponer": (vence - hoy).days if vence else None,
+                    "vencida": bool(vence and vence < hoy),
+                })
+            # Primero los que ya se pasaron del plazo, y de esos el que mas debe.
+            deudores.sort(key=lambda d: (not d["vencida"], -d["debe_minutos"]))
+            total = sum(d["debe_minutos"] for d in deudores)
+            return jsonify({
+                "success": True,
+                "deudores": deudores,
+                "total": len(deudores),
+                "vencidas": sum(1 for d in deudores if d["vencida"]),
+                "minutos": total,
+                "texto": texto_minutos(total),
+            }), 200
+        except Exception:
+            db.session.rollback()
+            log.error("Asistencia: error listando deudas:\n%s", traceback.format_exc())
+            return jsonify({"success": False, "error": "No se pudo listar las deudas."}), 500
+
+    @app.route("/api/asistencia/saldar_deuda", methods=["POST"])
+    def asistencia_saldar_deuda():
+        """
+        Cerrar la deuda de un trabajador, de una de dos maneras:
+
+          descontar -> se le descuenta de la planilla. Los permisos que la
+                       originaron quedan marcados SIN GOCE, y la deuda sale
+                       del banco porque ya se cobro (en plata, no en tiempo).
+          perdonar  -> se le condona. Sale del banco y los permisos quedan
+                       con goce.
+
+        En los dos casos entra un AJUSTE positivo con la nota de quien y por
+        que. El saldo no se edita a mano nunca: se le agrega el movimiento,
+        y asi siempre se puede reconstruir de donde salio cada minuto.
+
+        LO QUE ESTO NO HACE: no calcula plata. Este sistema escribe una
+        LETRA por dia en la planilla, no minutos. Para un dia entero sin
+        goce existe la letra LSG; para unas horas sueltas no hay letra, asi
+        que los minutos quedan informados aqui y los aplica quien corre la
+        planilla.
+        """
+        yo = usuario_web()
+        if yo is None:
+            return jsonify({"success": False, "error": "Sesión expirada. Inicia sesión nuevamente."}), 401
+        if not puede_supervisar(yo, reglas()):
+            return sin_permiso()
+        if not asegurar_tablas():
+            return jsonify({"success": False, "error": "El servidor no tiene listas las tablas."}), 503
+        try:
+            datos = request.get_json(silent=True) or {}
+            emp = Empleado.query.get(int(datos.get("id_empleado") or 0))
+            if emp is None:
+                return jsonify({"success": False, "error": "No se encontró al empleado."}), 404
+            como = str(datos.get("como") or "").strip().lower()
+            if como not in ("descontar", "perdonar"):
+                return jsonify({"success": False,
+                                "error": "Di qué hacer con la deuda: descontar o perdonar."}), 400
+
+            ahora = ahora_lima()
+            det = saldo_detalle(emp.id_empleado)
+            debe = det["debe_minutos"]
+            if not debe:
+                return jsonify({"success": False,
+                                "error": "Este trabajador no debe horas."}), 400
+            pedido = int(datos.get("minutos") or 0)
+            minutos = min(pedido, debe) if pedido > 0 else debe
+
+            nota = str(datos.get("nota") or "").strip()[:200]
+            if como == "descontar":
+                # Los permisos que la originaron quedan sin goce, para que
+                # quede escrito POR QUE se descuenta y no solo cuanto.
+                tocados = []
+                try:
+                    deudas = (BancoHoras.query
+                              .filter(BancoHoras.id_empleado == emp.id_empleado,
+                                      BancoHoras.tipo == "DEUDA")
+                              .order_by(BancoHoras.fecha.asc()).all())
+                except Exception:
+                    db.session.rollback()
+                    deudas = []
+                for d in deudas:
+                    if d.id_permiso:
+                        pp = Permiso.query.get(d.id_permiso)
+                        if pp is not None and pp.con_goce:
+                            pp.con_goce = False
+                            if pp.tipo == "DIA_COMPLETO":
+                                pp.estado_planilla = "LSG"
+                            tocados.append(int(pp.id))
+                texto = ("Descontado de planilla por %s%s"
+                         % (yo.user, (": " + nota) if nota else ""))
+            else:
+                tocados = []
+                texto = ("Condonado por %s%s" % (yo.user, (": " + nota) if nota else ""))
+
+            db.session.add(BancoHoras(
+                id_empleado=emp.id_empleado, fecha=ahora.date(), minutos=minutos,
+                tipo="AJUSTE", estado="RATIFICADO", vence=None,
+                registrado_por=yo.id_usuario, registrado_el=ahora,
+                ratificado_por=yo.id_usuario, ratificado_el=ahora,
+                nota=texto[:255]))
+            db.session.commit()
+
+            log.info("[ASISTENCIA] %s %s %s min de deuda del empleado %s",
+                     yo.user, como, minutos, emp.id_empleado)
+            nuevo = saldo_detalle(emp.id_empleado)
+            return jsonify({
+                "success": True,
+                "minutos": minutos,
+                "texto": texto_minutos(minutos),
+                "permisos_sin_goce": tocados,
+                "saldo": nuevo,
+                "mensaje": (("Se le descuentan %s de planilla." if como == "descontar"
+                             else "Se le condonan %s.") % texto_minutos(minutos)),
+            }), 200
+        except (TypeError, ValueError):
+            db.session.rollback()
+            return jsonify({"success": False, "error": "Datos no válidos."}), 400
+        except Exception:
+            db.session.rollback()
+            log.error("Asistencia: error saldando deuda:\n%s", traceback.format_exc())
+            return jsonify({"success": False, "error": "No se pudo guardar."}), 500
+
     @app.route("/api/asistencia/ratificar_sobretiempo", methods=["POST"])
     def asistencia_ratificar_sobretiempo():
         """
@@ -2270,9 +2905,16 @@ def registrar_asistencia(app, db, Usuario, Empleado, es_feriado=None, cfg=None,
                                           getattr(e, "nombres", "") or "")).strip()
                 d["area"] = getattr(e, "area", None)
                 d["cargo"] = getattr(e, "cargo", None)
+                det = saldo_detalle(f.id_empleado, hoy)
                 d["saldo_minutos"] = saldo
                 d["saldo_texto"] = texto_minutos(saldo)
-                d["opciones"] = opciones_salida_temprana(saldo, d["minutos"], c)
+                d["debe_minutos"] = det["debe_minutos"]
+                d["debe_texto"] = det["debe_texto"]
+                d["deuda_vencida"] = det["vencida"]
+                d["deuda_vence_el"] = det["vence_el"]
+                d["opciones"] = opciones_salida_temprana(
+                    saldo, d["minutos"], c,
+                    debe_minutos=det["debe_minutos"], deuda_vencida=det["vencida"])
                 salida.append(d)
 
             return jsonify({"success": True, "estado": estado,
@@ -2308,16 +2950,34 @@ def registrar_asistencia(app, db, Usuario, Empleado, es_feriado=None, cfg=None,
             c = reglas()
             ahora = ahora_lima()
             aprueba = bool(datos.get("aprueba", True))
-            quiere_compensar = bool(datos.get("compensar"))
             respuesta = str(datos.get("respuesta") or "").strip()[:255]
             pedidos = minutos_entre(pp.desde, pp.hasta)
             antes = int(pp.minutos_compensados or 0)
             emp = Empleado.query.get(pp.id_empleado)
 
+            # Las cuatro salidas cuando el saldo no alcanza. Antes habia una
+            # sola, y era la mas cara: se aprobaba y el tiempo salia gratis.
+            #   compensar : usa el saldo que tiene; lo que sobre, con goce
+            #   deber     : usa el saldo y el resto queda DEBIENDO (lo repone
+            #               con horas extras)
+            #   sin_goce  : usa el saldo y el resto se le descuenta
+            #   con_goce  : no toca el saldo y se le regala (lo de antes)
+            como = str(datos.get("como") or "").strip().lower()
+            if not como:
+                como = "compensar" if datos.get("compensar") else "con_goce"
+            if como not in ("compensar", "deber", "sin_goce", "con_goce"):
+                return jsonify({"success": False,
+                                "error": ("No se entiende que hacer con este permiso. "
+                                          "Usa: compensar, deber, sin_goce o con_goce.")}), 400
+            quiere_compensar = como != "con_goce"
+
             if aprueba:
                 saldo = saldo_minutos(pp.id_empleado)
-                # Lo ya compensado por este permiso no se le vuelve a cobrar
-                compensables = min(saldo + antes, pedidos) if quiere_compensar else 0
+                # Lo ya compensado por este permiso no se le vuelve a cobrar,
+                # y la deuda anterior de ESTE permiso tampoco cuenta contra el
+                # tope: se borra abajo y se vuelve a anotar.
+                saldo = saldo + deuda_de_permiso(pp.id)
+                compensables = max(0, min(saldo + antes, pedidos)) if quiere_compensar else 0
                 diferencia = compensables - antes
                 if diferencia > 0:
                     db.session.add(BancoHoras(
@@ -2333,11 +2993,47 @@ def registrar_asistencia(app, db, Usuario, Empleado, es_feriado=None, cfg=None,
                         registrado_por=yo.id_usuario, registrado_el=ahora,
                         ratificado_por=yo.id_usuario, ratificado_el=ahora,
                         nota="Devolución: se redujo la compensación de este permiso"))
+                # Lo que el saldo no cubrio. Aqui se decide si se regala,
+                # si queda debiendo o si se descuenta.
+                borrar_deuda_de_permiso(pp.id)
+                resto = max(0, pedidos - compensables)
+                pp.con_goce = True
+                deuda = 0
+                if resto and como == "deber":
+                    sepuede, porque = puede_deber(pp.id_empleado, resto, c)
+                    if not sepuede:
+                        db.session.rollback()
+                        return jsonify({"success": False, "error": porque}), 400
+                    anotar_deuda(pp.id_empleado, resto, pp, yo.id_usuario,
+                                 nota="Permiso aprobado a cuenta: queda debiendo este tiempo")
+                    deuda = resto
+                elif resto and como == "sin_goce":
+                    pp.con_goce = False
+
                 pp.estado = "APROBADO"
                 pp.minutos_compensados = compensables
-                pp.estado_planilla = "DC" if (compensables and compensables >= pedidos) else None
-                pp.respuesta = respuesta or ("Compensado con tu saldo de horas" if compensables
-                                             else "Permiso aprobado")
+                if compensables and compensables >= pedidos:
+                    pp.estado_planilla = "DC"
+                elif not pp.con_goce and pp.tipo == "DIA_COMPLETO":
+                    # Un dia entero sin goce SI cabe en una letra de planilla.
+                    # Unas horas sueltas no: la planilla lleva una letra por
+                    # dia, no minutos. Esas se informan en la pantalla de
+                    # deudas y las aplica quien corre la planilla.
+                    pp.estado_planilla = "LSG"
+                else:
+                    pp.estado_planilla = None
+                if respuesta:
+                    pp.respuesta = respuesta
+                elif deuda:
+                    pp.respuesta = ("Aprobado a cuenta: quedas debiendo %s. Reponlas con "
+                                    "horas extras." % texto_minutos(deuda))
+                elif not pp.con_goce:
+                    pp.respuesta = ("Aprobado, pero sin goce: se te descuentan %s."
+                                    % texto_minutos(resto))
+                elif compensables:
+                    pp.respuesta = "Compensado con tu saldo de horas"
+                else:
+                    pp.respuesta = "Permiso aprobado"
             else:
                 if antes > 0:
                     # Se rechaza algo que ya estaba compensado: se le devuelven los minutos
@@ -2347,9 +3043,12 @@ def registrar_asistencia(app, db, Usuario, Empleado, es_feriado=None, cfg=None,
                         registrado_por=yo.id_usuario, registrado_el=ahora,
                         ratificado_por=yo.id_usuario, ratificado_el=ahora,
                         nota="Devolución: el permiso quedó rechazado"))
+                # Rechazado es rechazado: no se fue, no debe nada.
+                borrar_deuda_de_permiso(pp.id)
                 pp.estado = "RECHAZADO"
                 pp.minutos_compensados = 0
                 pp.estado_planilla = None
+                pp.con_goce = True
                 pp.respuesta = respuesta or "Permiso rechazado"
             pp.resuelto_por = yo.id_usuario
             pp.resuelto_el = ahora
@@ -2369,10 +3068,12 @@ def registrar_asistencia(app, db, Usuario, Empleado, es_feriado=None, cfg=None,
             log.info("[ASISTENCIA] %s %s el permiso %s del empleado %s (compensado %s min)",
                      yo.user, "aprobó" if aprueba else "rechazó", pp.id, pp.id_empleado,
                      pp.minutos_compensados)
+            det = saldo_detalle(pp.id_empleado)
             return jsonify({"success": True, "permiso": permiso_a_dict(pp),
                             "jornadas": jornadas,
-                            "saldo_minutos": saldo_minutos(pp.id_empleado),
-                            "saldo_texto": texto_minutos(saldo_minutos(pp.id_empleado))}), 200
+                            "saldo_minutos": det["saldo_minutos"],
+                            "saldo_texto": texto_minutos(det["saldo_minutos"]),
+                            "saldo": det}), 200
         except (TypeError, ValueError):
             db.session.rollback()
             return jsonify({"success": False, "error": "Datos no válidos."}), 400
@@ -2499,6 +3200,7 @@ def registrar_asistencia(app, db, Usuario, Empleado, es_feriado=None, cfg=None,
         piezas_kiosco = registrar_kiosco(app, db, {
             "Usuario": Usuario, "Empleado": Empleado, "Marcacion": Marcacion,
             "reglas": reglas, "asegurar_tablas": asegurar_tablas,
+            "permisos_para_ver": permisos_para_ver, "permisos_de": permisos_de,
             "olvidar_reglas": olvidar_reglas,
             "check_password_hash": check_password_hash, "huella_clave": huella_clave,
             "usuario_web": usuario_web, "puede_supervisar": puede_supervisar,
@@ -2511,6 +3213,10 @@ def registrar_asistencia(app, db, Usuario, Empleado, es_feriado=None, cfg=None,
             "nomina": nomina, "cfg_area": cfg_area,
             "Permiso": Permiso, "BancoHoras": BancoHoras,
             "saldo_minutos": saldo_minutos,
+            "saldo_detalle": saldo_detalle,
+            "anotar_deuda": anotar_deuda,
+            "puede_deber": puede_deber,
+            "deuda_de_permiso": deuda_de_permiso,
         })
     except Exception:
         # Si el quiosco falla al registrarse, la asistencia normal sigue andando.
@@ -2524,8 +3230,11 @@ def registrar_asistencia(app, db, Usuario, Empleado, es_feriado=None, cfg=None,
         "Geocerca": Geocerca, "AsistenciaConfig": AsistenciaConfig,
         "LlaveBiometrica": LlaveBiometrica,
         "recalcular_dia": recalcular_dia, "saldo_minutos": saldo_minutos,
+        "saldo_detalle": saldo_detalle, "anotar_deuda": anotar_deuda,
+        "puede_deber": puede_deber, "deuda_de_permiso": deuda_de_permiso,
         "Empleado": Empleado, "programacion": programacion, "hhmm": hhmm,
         "asegurar_tablas": asegurar_tablas, "reglas": reglas,
+        "permisos_para_ver": permisos_para_ver,
         "tipo_permiso_ok": tipo_permiso_ok, "TIPOS_PERMISO": TIPOS_PERMISO,
         "olvidar_reglas": olvidar_reglas,
         "kiosco": piezas_kiosco,

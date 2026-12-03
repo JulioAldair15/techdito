@@ -62,6 +62,17 @@ CFG_KIOSCO = {
     "KIOSCO_AREAS": "administrativo_1",
 }
 
+# Como se llama cada marcacion cuando se le habla al trabajador. Sin esto
+# el mensaje salia "Quedo registrada tu sal permiso", que no es castellano.
+NOMBRE_MARCA = {
+    "ENTRADA": "entrada",
+    "SAL_REFRIG": "salida a refrigerio",
+    "RET_REFRIG": "retorno de refrigerio",
+    "SAL_PERMISO": "salida con permiso",
+    "RET_PERMISO": "retorno de permiso",
+    "SALIDA": "salida",
+}
+
 # PIN que no se aceptan: son los primeros que prueba cualquiera.
 PINES_FACILES = (
     "000000", "111111", "222222", "333333", "444444", "555555", "666666",
@@ -133,13 +144,15 @@ def registrar_kiosco(app, db, p):
         from .asistencia_movil import (TIPOS, ahora_lima, geocerca_mas_cercana,
                                        minutos_entre, ms_a_lima, num,
                                        opciones_salida_temprana, siguiente_tipo,
-                                       texto_minutos, tipo_permiso_ok)
+                                       texto_minutos, tipo_permiso_ok,
+                              tipo_por_permiso)
     except ImportError:
         # Cargado suelto (verificar_asistencia.py), sin paquete.
         from asistencia_movil import (TIPOS, ahora_lima, geocerca_mas_cercana,
                                       minutos_entre, ms_a_lima, num,
                                       opciones_salida_temprana, siguiente_tipo,
-                                      texto_minutos, tipo_permiso_ok)
+                                      texto_minutos, tipo_permiso_ok,
+                              tipo_por_permiso)
 
     Usuario = p["Usuario"]
     Empleado = p["Empleado"]
@@ -165,8 +178,11 @@ def registrar_kiosco(app, db, p):
     nomina = p["nomina"]
     cfg_area = p["cfg_area"]
     Permiso = p["Permiso"]
+    permisos_de = p["permisos_de"]
+    permisos_para_ver = p["permisos_para_ver"]
     BancoHoras = p["BancoHoras"]
     saldo_minutos = p["saldo_minutos"]
+    saldo_detalle = p["saldo_detalle"]
 
     firmador = URLSafeTimedSerializer(app.secret_key, salt="techdito-asistencia-kiosco")
 
@@ -306,10 +322,35 @@ def registrar_kiosco(app, db, p):
         return ("%s %s" % (getattr(e, "nombres", "") or "",
                            getattr(e, "apellidos", "") or "")).strip()
 
+    def aviso_deuda(det):
+        """
+        La deuda en una frase, para el que la tiene que leer de pie frente
+        al celular. Sin esto el numero es solo un numero.
+        """
+        if not det or not det.get("debe_minutos"):
+            return None
+        if det.get("vencida"):
+            return ("Debes %s y se te pasó el plazo de reponerlas. "
+                    "Habla con Recursos Humanos antes de que te lo descuenten."
+                    % det["debe_texto"])
+        dias = det.get("dias_para_reponer")
+        if dias is None:
+            return ("Debes %s. Repónlas quedándote horas de más." % det["debe_texto"])
+        if dias <= 0:
+            return ("Debes %s y hoy es el último día para reponerlas."
+                    % det["debe_texto"])
+        return ("Debes %s. Te quedan %d día%s para reponerlas quedándote horas de más."
+                % (det["debe_texto"], dias, "" if dias == 1 else "s"))
+
     def empleado_a_dict(e, fecha, ahora):
         marcas = marcaciones_de(e.id_empleado, fecha)
         prog = programacion(e, fecha)
         fila = pin_de(e.id_empleado)
+        # Los permisos de hoy en cualquier estado: el que más necesita
+        # leer es justamente el que todavía no le aprueban.
+        permisos = permisos_para_ver(e.id_empleado, fecha)
+        por_permiso = tipo_por_permiso(permisos_de(e.id_empleado, fecha), ahora)
+        det = saldo_detalle(e.id_empleado, fecha)
         return {
             "id_empleado": int(e.id_empleado),
             "nombres": nombre_de(e),
@@ -319,16 +360,30 @@ def registrar_kiosco(app, db, p):
             "pin": estado_pin(fila, ahora),
             "minutos_bloqueo": minutos_bloqueo(fila, ahora),
             "siguiente": siguiente_tipo([m.tipo for m in marcas],
-                                        bool(prog.get("refrigerio_inicio"))),
+                                        bool(prog.get("refrigerio_inicio")),
+                                        por_permiso),
             "hechas": [{"tipo": m.tipo, "hora": m.fecha_hora.strftime("%H:%M"),
                         "metodo": m.metodo} for m in marcas],
+            # Lo que Recursos Humanos contestó, para que lo lea de pie
+            # frente al celular y no se vaya sin saber.
+            "permisos": [{"id": x["id"], "tipo": x["tipo"], "estado": x["estado"],
+                          "desde": x["desde_hhmm"], "hasta": x["hasta_hhmm"],
+                          "aviso": x["aviso"]} for x in permisos],
+            "permiso_aviso": (permisos[0]["aviso"] if permisos else None),
             "ingreso": hhmm(prog.get("ingreso")),
             "salida": hhmm(prog.get("salida")),
             "refrigerio_inicio": hhmm(prog.get("refrigerio_inicio")),
             "refrigerio_fin": hhmm(prog.get("refrigerio_fin")),
             # Su banco de horas: es lo que le deja salir temprano sin
-            # pasar por Recursos Humanos.
-            "saldo_minutos": saldo_minutos(e.id_empleado, fecha),
+            # pasar por Recursos Humanos. Y si esta en rojo, lo que debe:
+            # el que se llevo tiempo tiene que verlo cada vez que marca,
+            # no enterarse el 25 cuando le llega el descuento.
+            "saldo_minutos": det["saldo_minutos"],
+            "debe_minutos": det["debe_minutos"],
+            "debe_texto": det["debe_texto"],
+            "deuda_vence_el": det["vence_el"],
+            "deuda_vencida": det["vencida"],
+            "deuda_aviso": aviso_deuda(det),
         }
 
     def sin_pase():
@@ -531,7 +586,9 @@ def registrar_kiosco(app, db, p):
             prog = programacion(emp, fecha)
             tipo = str(datos.get("tipo") or "").strip().upper()
             if not tipo:
-                tipo = siguiente_tipo(hechas, bool(prog.get("refrigerio_inicio"))) or ""
+                tipo = siguiente_tipo(
+                    hechas, bool(prog.get("refrigerio_inicio")),
+                    tipo_por_permiso(permisos_de(emp.id_empleado, fecha), ahora)) or ""
             if tipo not in TIPOS:
                 return jsonify({"success": False,
                                 "error": "Ya marcaste todo lo de hoy."}), 409
@@ -609,11 +666,12 @@ def registrar_kiosco(app, db, p):
                 "success": True,
                 "mensaje": "Listo, %s. Quedó registrada tu %s." % (
                     (nombre_de(emp).split(" ")[0] or "").title(),
-                    (tipo.replace("_", " ").lower())),
+                    NOMBRE_MARCA.get(tipo, tipo.replace("_", " ").lower())),
                 "marcacion": marcacion_a_dict(marca),
                 "jornada": jornada_a_dict(j),
-                "siguiente": siguiente_tipo([m.tipo for m in marcas],
-                                            bool(prog.get("refrigerio_inicio"))),
+                "siguiente": siguiente_tipo(
+                    [m.tipo for m in marcas], bool(prog.get("refrigerio_inicio")),
+                    tipo_por_permiso(permisos_de(emp.id_empleado, fecha), ahora)),
                 "avisos": [b for b in banderas if b != "kiosco"],
             }), 200
         except (TypeError, ValueError):
@@ -797,6 +855,26 @@ def registrar_kiosco(app, db, p):
                     return jsonify({"success": False,
                                     "error": "Tu hora de salida ya pasó: no hace falta permiso."}), 409
                 desde, hasta = ahora, fin
+            elif tipo == "SALIDA_RETORNO":
+                # "Salgo a las 10 y vuelvo a las 11": el caso más común de
+                # todos, y no tenía por dónde entrar. El trabajador dice
+                # cuánto va a tardar; la hora de inicio es ahora.
+                try:
+                    cuanto = int(datos.get("minutos") or 0)
+                except (TypeError, ValueError):
+                    cuanto = 0
+                if cuanto < 15 or cuanto > 480:
+                    return jsonify({"success": False,
+                                    "error": "Dime cuánto vas a tardar, entre 15 minutos "
+                                             "y 8 horas."}), 400
+                fin = momento(hhmm(prog.get("salida")))
+                vuelta = ahora + timedelta(minutes=cuanto)
+                if fin is not None and vuelta > fin:
+                    return jsonify({"success": False,
+                                    "error": "Si vuelves después de tu hora de salida, eso "
+                                             "es una salida temprana, no un permiso con "
+                                             "retorno."}), 409
+                desde, hasta = ahora, vuelta
             elif tipo == "INGRESO_TARDE":
                 ini = momento(hhmm(prog.get("ingreso")))
                 if ini is None:
@@ -811,12 +889,17 @@ def registrar_kiosco(app, db, p):
             else:
                 return jsonify({"success": False,
                                 "error": "Desde el puesto solo se piden los permisos de hoy "
-                                         "mismo: salir antes o justificar la llegada tarde. "
-                                         "Los demás los registra Recursos Humanos."}), 400
+                                         "mismo: salir antes, salir y volver, o justificar la "
+                                         "llegada tarde. Los de día completo, vacaciones y "
+                                         "licencias los registra Recursos Humanos."}), 400
 
             pedidos = minutos_entre(desde, hasta)
             saldo = saldo_minutos(emp.id_empleado, fecha)
-            opcion = opciones_salida_temprana(saldo, pedidos, c)
+            det = saldo_detalle(emp.id_empleado, fecha)
+            opcion = opciones_salida_temprana(
+                saldo, pedidos, c,
+                debe_minutos=det["debe_minutos"], deuda_vencida=det["vencida"])
+            opcion["aviso_deuda"] = aviso_deuda(det)
 
             # --- solo mirar: el trabajador ve el trato antes de aceptarlo -----
             if bool(datos.get("consultar")):
@@ -872,8 +955,13 @@ def registrar_kiosco(app, db, p):
                 "minutos_compensados": compensar,
                 "minutos_a_rrhh": max(0, pedidos - compensar),
                 "saldo_minutos": saldo_minutos(emp.id_empleado, fecha),
+                "debe_minutos": det["debe_minutos"],
+                "debe_texto": det["debe_texto"],
                 "mensaje": (pz.respuesta or
-                            "Tu solicitud quedó registrada. Recursos Humanos la revisará."),
+                            ("Tu solicitud quedó registrada. Recursos Humanos la revisará."
+                             + (" Si te la aprueban a cuenta, quedas debiendo %s."
+                                % texto_minutos(max(0, pedidos - compensar))
+                                if opcion.get("puede_deber") else ""))),
             }), 200
         except (TypeError, ValueError):
             db.session.rollback()
