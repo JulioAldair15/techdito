@@ -800,7 +800,8 @@ def puede_supervisar(usuario, cfg=None):
 #  REGISTRO EN LA APP FLASK
 # =============================================================================
 def registrar_asistencia(app, db, Usuario, Empleado, es_feriado=None, cfg=None,
-                         areas=None, bloqueo_periodo=None):
+                         areas=None, bloqueo_periodo=None,
+                         validador_permiso=None, validador_area=None):
     """
     es_feriado: función fecha -> bool. En este sistema ya existe es_feriado_peru;
                 pásala al registrar para que FT y DT salgan bien.
@@ -1689,6 +1690,16 @@ def registrar_asistencia(app, db, Usuario, Empleado, es_feriado=None, cfg=None,
                 fila.justificacion = justificacion[:250] or None
         return fila
 
+    def _puede_sup(yo, c=None):
+        if validador_permiso is not None:
+            return bool(validador_permiso(yo))
+        return puede_supervisar(yo, c)
+
+    def _puede_area(yo, clave_area):
+        if validador_area is not None:
+            return bool(validador_area(yo, clave_area))
+        return True
+
     def sin_permiso():
         return jsonify({"success": False, "error": "No tienes permiso para ver o corregir asistencia."}), 403
 
@@ -2243,11 +2254,13 @@ def registrar_asistencia(app, db, Usuario, Empleado, es_feriado=None, cfg=None,
         yo = usuario_web()
         if yo is None:
             return jsonify({"success": False, "error": "Sesión expirada. Inicia sesión nuevamente."}), 401
-        if not puede_supervisar(yo, reglas()):
+        if not _puede_sup(yo, reglas()):
             return sin_permiso()
         c = reglas()
         lista = []
         for clave, ca in (areas or {}).items():
+            if not _puede_area(yo, clave):
+                continue
             lista.append({"clave": clave, "nombre": ca.get("nombre") or clave,
                           "areas": areas_de(ca)})
         lista.sort(key=lambda x: x["nombre"])
@@ -2283,13 +2296,15 @@ def registrar_asistencia(app, db, Usuario, Empleado, es_feriado=None, cfg=None,
         yo = usuario_web()
         if yo is None:
             return jsonify({"success": False, "error": "Sesión expirada. Inicia sesión nuevamente."}), 401
-        if not puede_supervisar(yo, reglas()):
+        if not _puede_sup(yo, reglas()):
             return sin_permiso()
         if not asegurar_tablas():
             return jsonify({"success": False, "error": "El servidor no tiene listas las tablas."}), 503
         try:
             fecha = parse_fecha(request.args.get("fecha")) or ahora_lima().date()
             clave = (request.args.get("area") or "").strip().lower()
+            if clave and not _puede_area(yo, clave):
+                return sin_permiso()
             ca = cfg_area(clave)
 
             # Toda la nómina del área (así se ve quién no marcó), más cualquiera
@@ -2416,7 +2431,7 @@ def registrar_asistencia(app, db, Usuario, Empleado, es_feriado=None, cfg=None,
         yo = usuario_web()
         if yo is None:
             return jsonify({"success": False, "error": "Sesión expirada. Inicia sesión nuevamente."}), 401
-        if not puede_supervisar(yo, reglas()):
+        if not _puede_sup(yo, reglas()):
             return sin_permiso()
         if not asegurar_tablas():
             return jsonify({"success": False, "error": "El servidor no tiene listas las tablas."}), 503
@@ -2558,7 +2573,7 @@ def registrar_asistencia(app, db, Usuario, Empleado, es_feriado=None, cfg=None,
         yo = usuario_web()
         if yo is None:
             return jsonify({"success": False, "error": "Sesión expirada. Inicia sesión nuevamente."}), 401
-        if not puede_supervisar(yo, reglas()):
+        if not _puede_sup(yo, reglas()):
             return sin_permiso()
         if not asegurar_tablas():
             return jsonify({"success": False, "error": "El servidor no tiene listas las tablas."}), 503
@@ -2655,7 +2670,7 @@ def registrar_asistencia(app, db, Usuario, Empleado, es_feriado=None, cfg=None,
         yo = usuario_web()
         if yo is None:
             return jsonify({"success": False, "error": "Sesión expirada. Inicia sesión nuevamente."}), 401
-        if not puede_supervisar(yo, reglas()):
+        if not _puede_sup(yo, reglas()):
             return sin_permiso()
         if not asegurar_tablas():
             return jsonify({"success": False, "error": "El servidor no tiene listas las tablas."}), 503
@@ -2743,7 +2758,7 @@ def registrar_asistencia(app, db, Usuario, Empleado, es_feriado=None, cfg=None,
         yo = usuario_web()
         if yo is None:
             return jsonify({"success": False, "error": "Sesión expirada. Inicia sesión nuevamente."}), 401
-        if not puede_supervisar(yo, reglas()):
+        if not _puede_sup(yo, reglas()):
             return sin_permiso()
         try:
             datos = request.get_json(silent=True) or {}
@@ -2778,7 +2793,7 @@ def registrar_asistencia(app, db, Usuario, Empleado, es_feriado=None, cfg=None,
         yo = usuario_web()
         if yo is None:
             return jsonify({"success": False, "error": "Sesión expirada. Inicia sesión nuevamente."}), 401
-        if not puede_supervisar(yo, reglas()):
+        if not _puede_sup(yo, reglas()):
             return sin_permiso()
         if not asegurar_tablas():
             return jsonify({"success": False, "error": "El servidor no tiene listas las tablas."}), 503
@@ -2828,7 +2843,7 @@ def registrar_asistencia(app, db, Usuario, Empleado, es_feriado=None, cfg=None,
         yo = usuario_web()
         if yo is None:
             return jsonify({"success": False, "error": "Sesión expirada. Inicia sesión nuevamente."}), 401
-        if not puede_supervisar(yo, reglas()):
+        if not _puede_sup(yo, reglas()):
             return sin_permiso()
         try:
             datos = request.get_json(silent=True) or {}
@@ -2863,7 +2878,7 @@ def registrar_asistencia(app, db, Usuario, Empleado, es_feriado=None, cfg=None,
         yo = usuario_web()
         if yo is None:
             return jsonify({"success": False, "error": "Sesión expirada. Inicia sesión nuevamente."}), 401
-        if not puede_supervisar(yo, reglas()):
+        if not _puede_sup(yo, reglas()):
             return sin_permiso()
         if not asegurar_tablas():
             return jsonify({"success": False, "error": "El servidor no tiene listas las tablas."}), 503
@@ -2937,7 +2952,7 @@ def registrar_asistencia(app, db, Usuario, Empleado, es_feriado=None, cfg=None,
         yo = usuario_web()
         if yo is None:
             return jsonify({"success": False, "error": "Sesión expirada. Inicia sesión nuevamente."}), 401
-        if not puede_supervisar(yo, reglas()):
+        if not _puede_sup(yo, reglas()):
             return sin_permiso()
         if not asegurar_tablas():
             return jsonify({"success": False, "error": "El servidor no tiene listas las tablas."}), 503
@@ -3095,7 +3110,7 @@ def registrar_asistencia(app, db, Usuario, Empleado, es_feriado=None, cfg=None,
         yo = usuario_web()
         if yo is None:
             return jsonify({"success": False, "error": "Sesión expirada. Inicia sesión nuevamente."}), 401
-        if not puede_supervisar(yo, reglas()):
+        if not _puede_sup(yo, reglas()):
             return sin_permiso()
         if not asegurar_tablas():
             return jsonify({"success": False, "error": "El servidor no tiene listas las tablas."}), 503
@@ -3180,7 +3195,7 @@ def registrar_asistencia(app, db, Usuario, Empleado, es_feriado=None, cfg=None,
     @app.context_processor
     def _contexto_asistencia():
         try:
-            return {"puede_asistencia": puede_supervisar(usuario_web(), conf)}
+            return {"puede_asistencia": _puede_sup(usuario_web(), conf)}
         except Exception:
             return {"puede_asistencia": False}
 
@@ -3203,7 +3218,7 @@ def registrar_asistencia(app, db, Usuario, Empleado, es_feriado=None, cfg=None,
             "permisos_para_ver": permisos_para_ver, "permisos_de": permisos_de,
             "olvidar_reglas": olvidar_reglas,
             "check_password_hash": check_password_hash, "huella_clave": huella_clave,
-            "usuario_web": usuario_web, "puede_supervisar": puede_supervisar,
+            "usuario_web": usuario_web, "puede_supervisar": _puede_sup,
             "sin_permiso": sin_permiso, "revisar_vinculo": revisar_vinculo,
             "esta_cesado": esta_cesado, "marcaciones_de": marcaciones_de,
             "validar_orden": validar_orden, "recalcular_dia": recalcular_dia,

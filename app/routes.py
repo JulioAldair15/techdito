@@ -102,6 +102,7 @@ from sqlalchemy import inspect as sa_inspect
 from sqlalchemy.exc import IntegrityError
 
 app.config['PERMANENT_SESSION_LIFETIME'] = timedelta(minutes=30)
+SEGURIDAD = None
 
 LIMA_TZ = ZoneInfo("America/Lima")
 def get_timestamp():
@@ -296,47 +297,51 @@ def login():
 
         # 3. Verificación de credenciales
         if usuario and check_password_hash(usuario.contraseña, password):
-            
-            # --- RESTRICCIÓN PARA OPERARIOS EN LA WEB ---
-            # Si el tipo es operario y NO viene de la app, bloqueamos.
-            if usuario.tipousu == 'operario' and not es_app_movil:
-                flash('Acceso denegado: Los operarios solo pueden ingresar mediante la App Móvil.', 'error')
-                return redirect(url_for('login'))
+            perfil = SEGURIDAD["perfil_de_usuario"](usuario) if SEGURIDAD else None
 
-            # 4. Configuración de sesión (Común para ambos)
-            session.permanent = True
-            session['user_id'] = usuario.id_usuario
-            session['user_name'] = usuario.user
-            session['login_time'] = datetime.now().isoformat()
-            session['rol'] = usuario.rol
-
-            # Obtener nombre del empleado mediante la relación backref 'empleado'
-            if usuario.empleado:
-                # Si es None, asignamos una cadena vacía "" para evitar que se imprima la palabra "None"
-                nombres = usuario.empleado.nombres or ""
-                apellidos = usuario.empleado.apellidos or ""
-                
-                # Juntamos ambos y eliminamos espacios extra al inicio/final o en medio
-                nombre_display = f"{nombres} {apellidos}".strip()
-                
-                # Por seguridad: si por alguna razón ambos estaban vacíos, guardamos el nombre de usuario
-                session['nombre_completo'] = nombre_display if nombre_display else usuario.user
-            else:
-                session['nombre_completo'] = usuario.user
-
-            # Auditoría (si tienes la función)
-            registrar_evento(usuario.id_usuario, usuario.user, 'login')
-
-            # 5. Respuesta diferenciada
+            # --- APP MÓVIL (JSON): NO crea cookie de sesión web ---
             if es_app_movil:
+                if perfil and not perfil["activo"]:
+                    return jsonify({"success": False, "message": "Tu cuenta está desactivada."}), 403
+                nombre_display = perfil["nombre"] if perfil else usuario.user
+                registrar_evento(usuario.id_usuario, usuario.user, 'login', modulo='app_movil')
                 return jsonify({
                     "success": True,
                     "message": "Login correcto",
                     "user_id": usuario.id_usuario,
                     "user_name": usuario.user,
-                    "nombres": session.get('nombre_completo')
+                    "nombres": nombre_display
                 }), 200
-            
+
+            # --- LOGIN WEB: valida estado activo y permiso web (bloquea operarios) ---
+            if SEGURIDAD:
+                ok_web, err_web = SEGURIDAD["acceso_web_valido"](usuario)
+                if not ok_web:
+                    flash(err_web, 'error')
+                    return redirect(url_for('login'))
+            elif usuario.tipousu == 'operario':
+                flash('Acceso denegado: Los operarios solo pueden ingresar mediante la App Móvil.', 'error')
+                return redirect(url_for('login'))
+
+            # 4. Configuración de sesión web
+            session.clear()
+            session.permanent = True
+            session['user_id'] = usuario.id_usuario
+            session['user_name'] = usuario.user
+            session['login_time'] = datetime.now().isoformat()
+            session['rol'] = perfil["rol_codigo"] if perfil else usuario.rol
+
+            if perfil:
+                session['nombre_completo'] = perfil["nombre"]
+            elif usuario.empleado:
+                nombres = usuario.empleado.nombres or ""
+                apellidos = usuario.empleado.apellidos or ""
+                nombre_display = f"{nombres} {apellidos}".strip()
+                session['nombre_completo'] = nombre_display if nombre_display else usuario.user
+            else:
+                session['nombre_completo'] = usuario.user
+
+            registrar_evento(usuario.id_usuario, usuario.user, 'login')
             return redirect(url_for('inicio'))
 
         # 6. Manejo de errores de credenciales
@@ -1039,6 +1044,8 @@ def rango_periodo(periodo):
  
  
 def _es_admin_periodo():
+    if SEGURIDAD:
+        return SEGURIDAD["tiene_permiso"]("asistencias.periodo_admin")
     return session.get('user_name') in ADMINS_PERIODO
  
  
@@ -1084,7 +1091,7 @@ def _mensaje_periodo_bloqueado(fechas):
     if not cerrados:
         return None
     return ("🔒 El periodo de registro está cerrado (" + "; ".join(cerrados) + "). "
-            "Solicita la reapertura a " + " o ".join(ADMINS_PERIODO) + ".")
+            "Solicita la reapertura a un administrador de periodos.")
  
  
 @app.route('/asistencia/periodo', methods=['GET'])
@@ -4581,207 +4588,38 @@ def descargar_coordenadas_zip():
 
     return send_file(zip_path, as_attachment=True)
 
-import pytesseract
-from pyzbar.pyzbar import decode, ZBarSymbol
-
-pytesseract.pytesseract.tesseract_cmd = r'C:\Program Files\Tesseract-OCR\tesseract.exe'
-
-# Inicializamos el detector nativo de OpenCV (3er motor)
 try:
-    cv2_detector = cv2.barcode.BarcodeDetector()
-except AttributeError:
-    cv2_detector = None
+    from .renombrador_fichas import renombrar_fichas_por_actividad
+except ImportError:
+    from renombrador_fichas import renombrar_fichas_por_actividad
 
-def obtener_variaciones_basicas(img):
-    """Filtros ligeros para no destruir el texto antes del OCR"""
-    variaciones = [img]
-    try:
-        gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
-        variaciones.append(gray)
-        
-        # Binarización simple que ayuda mucho a Tesseract a leer letras
-        _, thresh = cv2.threshold(gray, 150, 255, cv2.THRESH_BINARY)
-        variaciones.append(thresh)
-    except Exception as e:
-        print(f"Error en variaciones: {e}")
-    return variaciones
 
-def renombrar_con_ia_total(folder_path):
-    log_messages = []
-    log_messages.append({"status": "INFO", "message": f"--- Iniciando Escaneo + OCR IA en: {folder_path} ---"})
-    
-    renombrados, no_encontrados, errores, por_ocr = 0, 0, 0, 0
-    simbolos_permitidos = [ZBarSymbol.CODE128, ZBarSymbol.CODE39, ZBarSymbol.EAN13, ZBarSymbol.I25]
+def renombrar_con_ia_total(folder_path, actividad='COMUNICACIONES'):
+    return renombrar_fichas_por_actividad(folder_path, actividad=actividad)
 
-    try:
-        for filename in os.listdir(folder_path):
-            if filename.lower().endswith(('.jpg', '.jpeg', '.png', '.tiff')):
-                original_path = os.path.join(folder_path, filename)
-                
-                try:
-                    img = cv2.imread(original_path)
-                    if img is None:
-                        log_messages.append({"status": "WARNING", "message": f"⚠️ OpenCV no pudo leer '{filename}'."})
-                        errores += 1
-                        continue
-
-                    nuevo_nombre_data = None
-                    metodo_exito = ""
-                    variaciones = obtener_variaciones_basicas(img)
-
-                    # ==========================================
-                    # FASE 1: INTENTAR LEER CÓDIGO DE BARRAS
-                    # ==========================================
-                    for img_var in variaciones:
-                        # Motor 1: ZXing
-                        results = zxingcpp.read_barcodes(img_var)
-                        if results:
-                            nuevo_nombre_data = results[0].text
-                            metodo_exito = "Código de Barras (ZXing)"
-                            break 
-                        
-                        # Motor 2: PyZbar
-                        decoded_objects = decode(img_var, symbols=simbolos_permitidos)
-                        if decoded_objects:
-                            nuevo_nombre_data = decoded_objects[0].data.decode('utf-8')
-                            metodo_exito = "Código de Barras (PyZbar)"
-                            break 
-                        
-                        # Motor 3: OpenCV
-                        if cv2_detector is not None:
-                            try:
-                                retval, decoded_info, _, _ = cv2_detector.detectAndDecode(img_var)
-                                if retval and decoded_info and decoded_info[0]:
-                                    nuevo_nombre_data = decoded_info[0]
-                                    metodo_exito = "Código de Barras (OpenCV)"
-                                    break
-                            except: pass
-                            
-                    # ==========================================
-                    # FASE 2: SI FALLA EL CÓDIGO, USAR OCR (LECTURA DE TEXTO)
-                    # ==========================================
-                    if not nuevo_nombre_data:
-                        gray_img = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
-                        texto_extraido = pytesseract.image_to_string(gray_img)
-                        
-                        # LÓGICA 1 ORIGINAL: Soporta "CODIGO:" (Intacta y SIN la P al final)
-                        match = re.search(r'C[OÓ]DIGO:\s*([0-9A-Za-z]+)', texto_extraido, re.IGNORECASE)
-                        if match:
-                            nuevo_nombre_data = match.group(1)
-                            metodo_exito = "Extracción de Texto (OCR)"
-                            por_ocr += 1
-
-                        # ---> INICIO DE LÓGICA AÑADIDA (Suministros) - ESTAS SÍ LLEVAN LA 'P' <---
-                        if not nuevo_nombre_data:
-                            # Intento 1: Buscar la palabra "Suministro" normal
-                            match_sum = re.search(r'Suministro[^\d]*([\d\s]{8,})', texto_extraido, re.IGNORECASE)
-                            if match_sum:
-                                numero_bruto = match_sum.group(1)
-                                nuevo_nombre_data = numero_bruto.replace(" ", "").strip() + ""
-                                metodo_exito = "Extracción Suministro General (OCR)"
-                                por_ocr += 1
-                            else:
-                                # Intento 2: Buscar patrón numérico general en toda la hoja
-                                match_numeros = re.search(r'(?<!\d)(?:\d\s*){10,12}(?!\d)', texto_extraido)
-                                if match_numeros:
-                                    numero_bruto = match_numeros.group(0)
-                                    nuevo_nombre_data = numero_bruto.replace(" ", "").strip() + ""
-                                    metodo_exito = "Extracción Patrón Numérico (OCR)"
-                                    por_ocr += 1
-
-                        # SALVAVIDAS DEFINITIVO: EXTRACCIÓN PROPORCIONAL + FILTRO ANTI-PUNTOS
-                        if not nuevo_nombre_data:
-                            try:
-                                alto, ancho = gray_img.shape
-                                
-                                # Usamos PORCENTAJES. No importa si tu escáner es 4K o de baja calidad.
-                                # Siempre recortará el cuadrante donde escriben el número.
-                                y_inicio = int(alto * 0.16) # 16% de distancia desde arriba
-                                y_fin = int(alto * 0.32)    # Hasta el 32% hacia abajo
-                                x_inicio = int(ancho * 0.20)# 20% desde la izquierda
-                                x_fin = int(ancho * 0.70)   # Hasta el 70% de la derecha
-                                
-                                roi_suministro = gray_img[y_inicio:y_fin, x_inicio:x_fin]
-                                
-                                # TRUCO 1: Blur difumina y borra las líneas de puntos delgadas, 
-                                # pero deja vivo el trazo del lapicero.
-                                roi_blur = cv2.medianBlur(roi_suministro, 3)
-                                _, roi_thresh = cv2.threshold(roi_blur, 0, 255, cv2.THRESH_BINARY | cv2.THRESH_OTSU)
-                                
-                                config_tesseract = r'--psm 6'
-                                texto_recorte = pytesseract.image_to_string(roi_thresh, config=config_tesseract)
-                                
-                                # TRUCO 2: Limpieza humana. Convertimos la letra "O" a cero (0), 
-                                # la letra "S" a cinco (5), "I"/"L" a unos (1). 
-                                limpio = texto_recorte.upper().replace("O", "0").replace("Q", "0").replace("S", "5").replace("I", "1").replace("L", "1").replace("Z", "2").replace(" ", "").strip()
-                                
-                                # Borramos cualquier letra que haya sobrevivido, dejando solo números puros
-                                limpio = re.sub(r'\D', '', limpio) 
-                                
-                                # Buscamos si quedó un bloque sólido de 8 a 12 números (tu código)
-                                match_final = re.search(r'\d{8,12}', limpio)
-                                if match_final:
-                                    nuevo_nombre_data = match_final.group(0) + "P"
-                                    metodo_exito = "Recorte Relativo a Mano (OCR)"
-                                    por_ocr += 1
-                            except Exception as e:
-                                pass # Si la imagen está corrupta y no se puede recortar, ignora
-                        # ---> FIN DE LÓGICA AÑADIDA <---
-
-                    # ==========================================
-                    # FASE 3: RENOMBRAR ARCHIVO
-                    # ==========================================
-                    if nuevo_nombre_data:
-                        # Limpiamos caracteres extraños por seguridad
-                        safe_data = "".join(c for c in nuevo_nombre_data if c.isalnum() or c in ('-', '_')).rstrip()
-
-                        if not safe_data:
-                            log_messages.append({"status": "WARNING", "message": f"⚠️ Dato extraído de '{filename}' quedó vacío tras limpieza."})
-                            errores += 1
-                            continue
-                        
-                        file_extension = os.path.splitext(filename)[1]
-                        new_filename = f"{safe_data}{file_extension}"
-                        new_path = os.path.join(folder_path, new_filename)
-
-                        if os.path.exists(new_path):
-                            log_messages.append({"status": "WARNING", "message": f"⚠️ OMITIENDO: Ya existe '{new_filename}'."})
-                            errores += 1
-                        else:
-                            os.rename(original_path, new_path)
-                            log_messages.append({"status": "SUCCESS", "message": f"✅ ÉXITO: '{filename}' ➔ '{new_filename}' | Vía: {metodo_exito}"})
-                            renombrados += 1
-                    else:
-                        log_messages.append({"status": "INFO", "message": f"❌ INFO: Totalmente ilegible (Ni barras, ni texto) en '{filename}'."})
-                        no_encontrados += 1
-                
-                except Exception as e:
-                    log_messages.append({"status": "ERROR", "message": f"⛔ ERROR en '{filename}': {e}"})
-                    errores += 1
-    
-    except FileNotFoundError:
-        log_messages.append({"status": "ERROR", "message": "⛔ ERROR: Carpeta no existe."})
-
-    log_messages.append({"status": "INFO", "message": "--- Resumen Final ---"})
-    log_messages.append({"status": "INFO", "message": f"Renombrados Total: {renombrados} (De los cuales {por_ocr} fueron rescatados por OCR)"})
-    log_messages.append({"status": "INFO", "message": f"Ilegibles: {no_encontrados} | Errores: {errores}"})
-    
-    return log_messages
 
 @app.route('/renombrar', methods=['POST'])
 def handle_renombrar():
-    data = request.get_json()
-    folder_path = data.get('path')
-    
+    data = request.get_json(silent=True) or {}
+    folder_path = (data.get('path') or '').strip()
+    actividad = (data.get('actividad') or 'COMUNICACIONES').strip().upper()
+
+    if actividad not in ('COMUNICACIONES', 'CATASTRO'):
+        return jsonify([{
+            "status": "ERROR",
+            "message": f"⛔ ERROR: Actividad inválida ({actividad}). Use COMUNICACIONES o CATASTRO."
+        }]), 400
+
     # --- PRINTS DE DEPURACIÓN ---
     print("----------------------------------------")
+    print(f"[DEBUG] Actividad seleccionada: {actividad}")
     print(f"[DEBUG] Ruta recibida del cliente: {folder_path}")
     print(f"[DEBUG] ¿La ruta existe?: {os.path.exists(folder_path) if folder_path else False}")
     print(f"[DEBUG] ¿Es un directorio válido?: {os.path.isdir(folder_path) if folder_path else False}")
     print("----------------------------------------")
-    
+
     if folder_path and os.path.isdir(folder_path):
-        resultados = renombrar_con_ia_total(folder_path)
+        resultados = renombrar_con_ia_total(folder_path, actividad=actividad)
         return jsonify(resultados)
     else:
         return jsonify([{"status": "ERROR", "message": f"⛔ ERROR: Ruta inválida ({folder_path})."}])
@@ -7305,25 +7143,35 @@ def ahora_lima():
 # --------------------------------------------------------------------------
 def obtener_usuario_actual():
     """
-    Devuelve {id_usuario, login, nombre, rol, id_empleado} o None si no hay sesión.
-    Se consulta la tabla Usuario una sola vez por request, así un cambio de rol
-    o un usuario dado de baja surte efecto de inmediato.
+    Devuelve {id_usuario, login, nombre, rol, id_empleado} o None si no hay sesión
+    o si la cuenta está desactivada / sin acceso web.
     """
     if 'usuario_almacen' in g:
         return g.usuario_almacen
  
     usuario = None
-    id_usuario = session.get('user_id')
-    if id_usuario:
-        u = Usuario.query.get(id_usuario)
-        if u:
+    if SEGURIDAD:
+        p = SEGURIDAD["perfil_actual"]()
+        if p and p["activo"] and p["permite_web"]:
             usuario = {
-                "id_usuario": u.id_usuario,
-                "login": u.user,
-                "nombre": session.get('nombre_completo') or u.user,
-                "rol": u.rol,
-                "id_empleado": u.id_empleado,   # puede ser None si el usuario no está vinculado
+                "id_usuario": p["id_usuario"],
+                "login": p["user"],
+                "nombre": p["nombre"],
+                "rol": p["rol_codigo"],
+                "id_empleado": p["id_empleado"],
             }
+    else:
+        id_usuario = session.get('user_id')
+        if id_usuario:
+            u = Usuario.query.get(id_usuario)
+            if u:
+                usuario = {
+                    "id_usuario": u.id_usuario,
+                    "login": u.user,
+                    "nombre": session.get('nombre_completo') or u.user,
+                    "rol": u.rol,
+                    "id_empleado": u.id_empleado,
+                }
  
     g.usuario_almacen = usuario
     return usuario
@@ -12512,19 +12360,8 @@ def obtener_detalle_rango_operario():
             # 🗺️ Coordenadas propias de la lectura (las del CSV)
             lat_txt = str(l.latitud) if l.latitud is not None else ""
             lon_txt = str(l.longitud) if l.longitud is not None else ""
-            este_txt = str(l.este) if getattr(l, 'este', None) is not None else ""
-            norte_txt = str(l.norte) if getattr(l, 'norte', None) is not None else ""
- 
-            # Datos del mismo suministro en produccion: primero el mismo día
-            g = (geo_por_suministro_fecha.get((l.clicodfac, l.fecha_lectura))
-                 or geo_por_suministro.get(l.clicodfac))
- 
-            # Solo se usa como RESPALDO de coordenadas si la lectura no trae
-            if g and (not lat_txt or not lon_txt):
-                lat_txt = str(g.latitud) if g.latitud else ""
-                lon_txt = str(g.longitud) if g.longitud else ""
-                este_txt = este_txt or (str(g.este) if g.este else "")
-                norte_txt = norte_txt or (str(g.norte) if g.norte else "")
+            este_txt = este_txt or (str(g.este) if g.este else "")
+            norte_txt = norte_txt or (str(g.norte) if g.norte else "")
  
             if not lat_txt or not lon_txt:
                 lecturas_sin_geo += 1
@@ -12807,34 +12644,9 @@ def es_feriado_peru(fecha):
 
 
 def obtener_areas_por_usuario(user_name):
-    print(f"🔍 [ALERTAS] Iniciando obtener_areas_por_usuario para: '{user_name}'")
-    
-    if user_name in ('supervisor1', 'administrativo_yta'):
-        areas = [
-            'ADMINISTRATIVO', 'CATASTRO', 'DISTRIBUCION', 'INSPECCIONES', 
-            'MEDICION', 'NORTE', 'PERSUASIVAS', 'RECAUDACION', 'TOMA DE ESTADO'
-        ]
-        print(f"✅ [ALERTAS] Usuario general ({user_name}) autorizado para todas las áreas: {len(areas)} áreas.")
-        return areas
-
-    mapeo_areas = {
-        'sup_admin': ['ADMINISTRATIVO'], 
-        'administrativo_yta': ['ADMINISTRATIVO'],
-        'sup_catastro': ['CATASTRO'],
-        'sup_distribucion': ['DISTRIBUCION'],
-        'sup_inspecciones': ['INSPECCIONES'],
-        'sup_medicion': ['MEDICION'],
-        'sup_norte': ['NORTE'],
-        'sup_persuasivas': ['PERSUASIVAS'], 
-        'administrativo_luis': ['PERSUASIVAS'],
-        'sup_recaudacion': ['RECAUDACION'], 
-        'sup_recaudacion_2': ['RECAUDACION'],
-        'sup_lecturas': ['TOMA DE ESTADO']
-    }
-    
-    areas = mapeo_areas.get(user_name, [])
-    print(f"✅ [ALERTAS] Áreas encontradas en mapeo para '{user_name}': {areas}")
-    return areas
+    if SEGURIDAD:
+        return SEGURIDAD["areas_bd_de"](user_name)
+    return []
 
 
 def generar_alertas_asistencia(user_name, fecha_consulta=None):
@@ -12851,7 +12663,11 @@ def generar_alertas_asistencia(user_name, fecha_consulta=None):
         # ---------------------------------------------------------
         # 1. LÓGICA RRHH: PERIODO DE PLANILLA (26 al 25)
         # ---------------------------------------------------------
-        if user_name in ('supervisor1', 'administrativo_yta'):
+        es_rrhh_alertas = (
+            SEGURIDAD["tiene_permiso"]("asistencias.periodo_admin")
+            if SEGURIDAD else (user_name in ('supervisor1', 'administrativo_yta'))
+        )
+        if es_rrhh_alertas:
             print(f"👥 [ALERTAS - RRHH] Evaluando periodo de planilla (26 al 25) para: '{user_name}'.")
             
             año_actual = fecha_consulta.year
@@ -17391,12 +17207,33 @@ def _recomponer_carga_masiva(carga_in, perfil, cfg):
 
 registrar_rutas(app, db, CoordenadasCatastro, DataCatastroV2)
 
+# Sistema unificado de Roles, Permisos y Control de Acceso (ver seguridad.py)
+from .seguridad import registrar_seguridad
+SEGURIDAD = registrar_seguridad(
+    app, db, Usuario, Empleado,
+    AuditoriaAcceso=AuditoriaAcceso,
+    registrar_evento=registrar_evento,
+)
+
 # Monitoreo de operarios: ubicación que manda la app móvil (ver monitoreo.py)
 from .monitoreo import registrar_monitoreo
-registrar_monitoreo(app, db, Usuario)
+registrar_monitoreo(
+    app, db, Usuario,
+    validador_permiso=lambda u, accion="ver": SEGURIDAD["tiene_permiso"](
+        "monitoreo.gestionar" if accion == "gestionar" else ("monitoreo.ver", "monitoreo.gestionar"),
+        usuario=u,
+    ),
+)
 
 # Asistencia con marcación real: marcación desde la app, permisos y banco de horas
 # (ver asistencia_movil.py). No reemplaza a las tablas de planilla: las alimenta.
 from .asistencia_movil import registrar_asistencia
-registrar_asistencia(app, db, Usuario, Empleado, es_feriado=es_feriado_peru,
-                     areas=ASISTENCIA_AREAS, bloqueo_periodo=_mensaje_periodo_bloqueado)
+registrar_asistencia(
+    app, db, Usuario, Empleado, es_feriado=es_feriado_peru,
+    areas=ASISTENCIA_AREAS, bloqueo_periodo=_mensaje_periodo_bloqueado,
+    validador_permiso=lambda u: SEGURIDAD["tiene_permiso"](
+        ("asistencia_control.ver", "asistencia_control.gestionar"),
+        usuario=u,
+    ),
+    validador_area=lambda u, clave: SEGURIDAD["tiene_area"](clave, usuario=u),
+)

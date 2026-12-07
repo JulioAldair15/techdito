@@ -231,7 +231,7 @@ def huella_clave(usuario):
 # =============================================================================
 #  REGISTRO EN LA APP FLASK
 # =============================================================================
-def registrar_monitoreo(app, db, Usuario, cfg=None):
+def registrar_monitoreo(app, db, Usuario, cfg=None, validador_permiso=None):
     from itsdangerous import URLSafeTimedSerializer, BadSignature
     from sqlalchemy import text
     from sqlalchemy.exc import SQLAlchemyError
@@ -390,13 +390,18 @@ def registrar_monitoreo(app, db, Usuario, cfg=None):
                 return n.title()
         return u.user or ("Usuario %s" % u.id_usuario)
 
+    def _puede_mon(yo, accion="ver"):
+        if validador_permiso is not None:
+            return bool(validador_permiso(yo, accion))
+        return puede_monitorear(yo, conf)
+
     def sin_permiso():
         return jsonify({"success": False, "error": "No tienes permiso para ver el monitoreo."}), 403
 
     @app.context_processor
     def _contexto_monitoreo():
         try:
-            return {"puede_monitoreo": puede_monitorear(usuario_web(), conf)}
+            return {"puede_monitoreo": _puede_mon(usuario_web(), "ver")}
         except Exception:
             return {"puede_monitoreo": False}
 
@@ -522,7 +527,7 @@ def registrar_monitoreo(app, db, Usuario, cfg=None):
         yo = usuario_web()
         if yo is None:
             return jsonify({"success": False, "error": "Sesión expirada. Inicia sesión nuevamente."}), 401
-        if not puede_monitorear(yo, conf):
+        if not _puede_mon(yo, "gestionar"):
             return sin_permiso()
         try:
             datos = request.get_json(silent=True) or {}
@@ -545,7 +550,7 @@ def registrar_monitoreo(app, db, Usuario, cfg=None):
         yo = usuario_web()
         if yo is None:
             return jsonify({"success": False, "error": "Sesión expirada. Inicia sesión nuevamente."}), 401
-        if not puede_monitorear(yo, conf):
+        if not _puede_mon(yo, "ver"):
             return sin_permiso()
         if not asegurar_tablas():
             return jsonify({"success": False, "error": "No se pudieron preparar las tablas de monitoreo."}), 500
@@ -593,7 +598,7 @@ def registrar_monitoreo(app, db, Usuario, cfg=None):
         yo = usuario_web()
         if yo is None:
             return jsonify({"success": False, "error": "Sesión expirada. Inicia sesión nuevamente."}), 401
-        if not puede_monitorear(yo, conf):
+        if not _puede_mon(yo, "ver"):
             return sin_permiso()
         if not asegurar_tablas():
             return jsonify({"success": False, "error": "No se pudieron preparar las tablas de monitoreo."}), 500
@@ -636,7 +641,7 @@ def registrar_monitoreo(app, db, Usuario, cfg=None):
         yo = usuario_web()
         if yo is None:
             return jsonify({"success": False, "error": "Sesión expirada. Inicia sesión nuevamente."}), 401
-        if not puede_monitorear(yo, conf):
+        if not _puede_mon(yo, "gestionar"):
             return sin_permiso()
         try:
             datos = request.get_json(silent=True) or {}
