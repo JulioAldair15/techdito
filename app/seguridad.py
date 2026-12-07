@@ -325,6 +325,7 @@ RUTAS_SOLO_SESION = {
     "/registrar-modulo",
     "/api/detalle_alerta",
     "/api/seguridad/mi-perfil",
+    "/api/seguridad/recientes",
 }
 
 # Rutas de módulos ocultos globalmente (código conservado, acceso bloqueado para todos)
@@ -1183,6 +1184,84 @@ def registrar_seguridad(app, db, Usuario, Empleado, AuditoriaAcceso=None, regist
 
         return None
 
+    def _texto_hace(ts):
+        if not ts:
+            return "Reciente"
+        try:
+            ahora = _ahora_lima()
+            t = ts.replace(tzinfo=None) if getattr(ts, "tzinfo", None) else ts
+            diff_s = int((ahora - t).total_seconds())
+            if diff_s < 60:
+                return "Hace un momento"
+            if diff_s < 3600:
+                return f"Hace {diff_s // 60} min"
+            if t.date() == ahora.date():
+                return f"Hoy · {t.strftime('%H:%M')}"
+            if t.date() == (ahora.date() - timedelta(days=1)):
+                return f"Ayer · {t.strftime('%H:%M')}"
+            return t.strftime("%d/%m · %H:%M")
+        except Exception:
+            return "Reciente"
+
+    _MOD_POR_SECCION = {m["seccion"]: m for m in MODULOS_CATALOGO}
+
+    def modulos_recientes_de(perfil, limite=6):
+        if not perfil or not perfil["activo"] or not perfil["permite_web"] or AuditoriaAcceso is None:
+            return []
+        try:
+            filas = (
+                AuditoriaAcceso.query
+                .filter(
+                    AuditoriaAcceso.id_usuario_a == perfil["id_usuario"],
+                    AuditoriaAcceso.evento == "acceso_modulo",
+                )
+                .order_by(AuditoriaAcceso.id.desc())
+                .limit(120)
+                .all()
+            )
+        except Exception:
+            db.session.rollback()
+            return []
+
+        vistos = set()
+        salida = []
+        for f in filas:
+            raw = str(f.modulo or "").strip().split(" (")[0].strip().lower()
+            if not raw or raw == "pantalla_inicio":
+                continue
+            if raw.startswith("asistencias_") or raw in AREAS_POR_CLAVE:
+                raw = "asistencias"
+            if raw in vistos:
+                continue
+            mod = _MOD_POR_SECCION.get(raw)
+            if mod is None or raw not in perfil["secciones"]:
+                continue
+            vistos.add(raw)
+            salida.append({
+                "seccion": mod["seccion"],
+                "nombre": mod["nombre"],
+                "categoria": mod["categoria"],
+                "icono": mod["icono"],
+                "hace": _texto_hace(f.timestamp),
+            })
+            if len(salida) >= limite:
+                break
+        return salida
+
+    def _catalogo_ui_de(perfil):
+        if not perfil or not perfil["activo"] or not perfil["permite_web"]:
+            return {}
+        return {
+            m["seccion"]: {
+                "seccion": m["seccion"],
+                "nombre": m["nombre"],
+                "categoria": m["categoria"],
+                "icono": m["icono"],
+            }
+            for m in MODULOS_CATALOGO
+            if m["seccion"] in perfil["secciones"]
+        }
+
     # ----------------------------------------------- variables para Jinja2 HTML
     @app.context_processor
     def _contexto_seguridad():
@@ -1201,7 +1280,11 @@ def registrar_seguridad(app, db, Usuario, Empleado, AuditoriaAcceso=None, regist
                     "puede_monitoreo": False,
                     "puede_asistencia": False,
                     "puede_seguridad": False,
+                    "modulos_recientes": [],
+                    "catalogo_modulos_ui": {},
                 }
+            # Solo consultar recientes al renderizar /inicio (evita consulta extra en cada API JSON)
+            recientes = modulos_recientes_de(p) if request.path == "/inicio" else []
             return {
                 "puede": lambda *args: tiene_permiso(args[0] if len(args) == 1 else args),
                 "tiene_area": lambda a: tiene_area(a),
@@ -1214,6 +1297,8 @@ def registrar_seguridad(app, db, Usuario, Empleado, AuditoriaAcceso=None, regist
                 "puede_monitoreo": tiene_permiso(("monitoreo.ver", "monitoreo.gestionar")),
                 "puede_asistencia": tiene_permiso(("asistencia_control.ver", "asistencia_control.gestionar")),
                 "puede_seguridad": tiene_permiso("seguridad.gestionar"),
+                "modulos_recientes": recientes,
+                "catalogo_modulos_ui": _catalogo_ui_de(p) if request.path == "/inicio" else {},
             }
         except Exception:
             log.error("[SEGURIDAD] Error en context_processor:\n%s", traceback.format_exc())
@@ -1229,6 +1314,8 @@ def registrar_seguridad(app, db, Usuario, Empleado, AuditoriaAcceso=None, regist
                 "puede_monitoreo": False,
                 "puede_asistencia": False,
                 "puede_seguridad": False,
+                "modulos_recientes": [],
+                "catalogo_modulos_ui": {},
             }
 
     # =========================================================================
@@ -1255,6 +1342,16 @@ def registrar_seguridad(app, db, Usuario, Empleado, AuditoriaAcceso=None, regist
                 "permisos": sorted(p["permisos"]),
                 "secciones": sorted(p["secciones"]),
             },
+        }), 200
+
+    @app.route("/api/seguridad/recientes", methods=["GET"])
+    def seg_recientes():
+        p = perfil_actual()
+        if not p:
+            return jsonify({"success": False, "error": "Sesión expirada."}), 401
+        return jsonify({
+            "success": True,
+            "recientes": modulos_recientes_de(p, limite=6),
         }), 200
 
     @app.route("/api/seguridad/catalogo", methods=["GET"])
