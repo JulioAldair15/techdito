@@ -4590,8 +4590,12 @@ def descargar_coordenadas_zip():
 
 try:
     from .renombrador_fichas import renombrar_fichas_por_actividad
-except ImportError:
-    from renombrador_fichas import renombrar_fichas_por_actividad
+except Exception:
+    try:
+        from renombrador_fichas import renombrar_fichas_por_actividad
+    except Exception:
+        def renombrar_fichas_por_actividad(*args, **kwargs):
+            return [{"status": "ERROR", "message": "⛔ Módulo renombrador_fichas no disponible en este servidor."}]
 
 
 def renombrar_con_ia_total(folder_path, actividad='COMUNICACIONES'):
