@@ -175,7 +175,7 @@
             <div class="user-profile-header">
                 <div class="user-details">
                     <span class="header-user-name">{{ nombre_completo }}</span>
-                    <span class="user-role">Panel Operativo</span>
+                    <span class="user-role">{{ rol_usuario_nombre or 'Panel Operativo' }}</span>
                 </div>
                 <div class="user-avatar">
                     <i class="fas fa-user-shield"></i>
@@ -190,175 +190,72 @@
         
         <aside class="sidebar collapsed" id="sidebar">
             <ul>
-                {% if user_name not in ['administrativo_medicion','borbegoso','digitacion_catastro', 'administrativo_izquierdo', 'administrativo_mario', 'administrativo_ana', 'administrativo_susan', 'administrativo_nancy', 'administrativo_angel', 'validacion_lecturas', 'catastro', 'administrativo_luis', 'administrativo_xiomara', 'prueba', 'kcabos', 'tfernandez', 'osilva', 'ddelgado'] %}
+                {% if puede('asistencias.ver') %}
                 <li><a href="#" data-section="asistencias"><i class="fas fa-calendar-check"></i> <span>Asistencias</span></a></li>
                 {% endif %}
 
-                {% if user_name not in ['administrativo_medicion','borbegoso','administrativo_elias', 'administrativo_luis', 'digitacion_catastro', 'administrativo_izquierdo', 'administrativo_mario', 'administrativo_ana', 'administrativo_susan', 'administrativo_angel', 'administrativo_nancy', 'validacion_lecturas', 'catastro', 'administrativo_xiomara', 'prueba', 'kcabos', 'tfernandez' , 'osilva', 'ddelgado'] %}
+                {% if puede('reportes_asistencia.ver') %}
                 <li><a href="#" data-section="administrativo"><i class="fas fa-file-invoice-dollar"></i> <span>Reportes</span></a></li>
                 {% endif %}
 
-                {% if user_name not in ['administrativo_medicion','borbegoso','administrativo_elias', 'administrativo_luis', 'digitacion_catastro', 'administrativo_izquierdo', 'administrativo_mario', 'administrativo_ana', 'administrativo_susan', 'validacion_lecturas', 'administrativo_nancy', 'catastro', 'sup_catastro', 'sup_inspecciones', 'sup_recaudacion', 'sup_distribucion', 'sup_medicion', 'sup_persuasivas', 'sup_norte', 'sup_lecturas', 'administrativo_angel' , 'administrativo_xiomara', 'sup_recaudacion_2', 'prueba', 'kcabos', 'tfernandez', 'osilva', 'ddelgado'] %}
+                {% if puede('empleados.ver', 'empleados.gestionar') %}
                 <li><a href="#" data-section="empleados"><i class="fas fa-users-cog"></i> <span>Gestión de Empleados</span></a></li>
                 {% endif %}
-                
-                {% if user_name not in ['administrativo_medicion','borbegoso','digitacion_catastro', 'administrativo_angel', 'catastro', 'validacion_lecturas', 'administrativo_nancy', 'administrativo_xiomara', 'sup_recaudacion_2', 'prueba', 'kcabos', 'tfernandez', 'osilva', 'ddelgado'] %}
+
+                {% if puede('mapa.ver') %}
                 <li><a href="#" data-section="mapa"><i class="fas fa-map-location-dot"></i> <span>Mapa</span></a></li>
                 {% endif %}
 
-                {% if user_name not in ['administrativo_medicion','borbegoso','sup_catastro', 'sup_inspecciones', 'sup_recaudacion', 'sup_distribucion', 'sup_medicion', 'sup_persuasivas', 'administrativo_yta', 'administrativo_luis', 'digitacion_catastro', 'administrativo_izquierdo', 'administrativo_mario', 'administrativo_ana', 'administrativo_angel', 'administrativo_nancy', 'administrativo_xiomara', 'sup_recaudacion_2', 'prueba', 'kcabos', 'tfernandez', 'osilva', 'ddelgado'] %}
+                {# Módulos ocultos temporalmente (código conservado intacto):
                 <li><a href="#" data-section="reportes"><i class="fas fa-tasks"></i> <span>Validación Lecturas</span></a></li>
+                #}
+
+                {% if puede('fotoconsulta.ver') %}
+                <li><a href="#" data-section="fotos"><i class="fas fa-images"></i> <span>Fotoconsulta</span></a></li>
                 {% endif %}
 
-                <li><a href="#" data-section="fotos"><i class="fas fa-images"></i> <span>Fotoconsulta</span></a></li>
-
-                {% if user_name not in ['administrativo_medicion','sup_inspecciones', 'sup_recaudacion', 'sup_medicion', 'sup_lecturas',  'sup_norte', 'administrativo_yta', 'digitacion_catastro', 'administrativo_nancy', 'administrativo_angel', 'administrativo_luis', 'digitacion_catastro', 'catastro', 'validacion_lecturas', 'administrativo_susan', 'administrativo_xiomara', 'sup_recaudacion_2', 'prueba', 'kcabos', 'tfernandez', 'osilva', 'ddelgado'] %}
+                {% if puede('documentos.ver') %}
                 <li><a href="#" data-section="fichas"><i class="fas fa-folder-open"></i> <span>Documentos</span></a></li>
                 {% endif %}
-                
-                {% if user_name not in ['sup_catastro', 'administrativo_luis', 'sup_inspecciones', 'sup_recaudacion', 'sup_distribucion', 'sup_medicion', 'sup_persuasivas', 'sup_norte', 'administrativo_yta', 'sup_lecturas', 'administrativo_elias', 'digitacion_catastro', 'administrativo_susan', 'administrativo_angel', 'sup_recaudacion_2', 'prueba', 'kcabos', 'tfernandez', 'osilva', 'ddelgado'] %}
+
+                {% if puede('renombrado.ver') %}
                 <li><a href="#" data-section="renombrado"><i class="fas fa-pen-nib"></i> <span>Renombrado</span></a></li>
                 {% endif %}
 
-                {% if user_name not in ['administrativo_medicion','borbegoso','sup_catastro', 'administrativo_luis', 'sup_inspecciones', 'sup_recaudacion', 'sup_distribucion', 'sup_medicion', 'sup_persuasivas', 'sup_norte', 'administrativo_yta', 'sup_lecturas', 'administrativo_elias', 'digitacion_catastro','administrativo_izquierdo', 'administrativo_mario', 'administrativo_ana', 'administrativo_susan', 'administrativo_xiomara', 'sup_recaudacion_2', 'prueba', 'kcabos', 'tfernandez', 'osilva', 'ddelgado'] %}
+                {# Módulo oculto temporalmente (código conservado intacto):
                 <li><a href="#" data-section="materiales"><i class="fas fa-boxes-stacked"></i> <span>Control de Materiales</span></a></li>
-                {% endif %}
+                #}
 
-                {% if user_name not in ['administrativo_medicion','sup_catastro', 'administrativo_luis', 'sup_recaudacion', 'sup_distribucion', 'sup_medicion',  'sup_norte', 'administrativo_yta', 'sup_lecturas', 'administrativo_elias', 'digitacion_catastro','administrativo_izquierdo', 'administrativo_mario', 'administrativo_ana', 'administrativo_susan', 'administrativo_xiomara', 'sup_recaudacion_2', 'prueba', 'kcabos', 'tfernandez', 'osilva', 'ddelgado'] %}
+                {% if puede('dbf.ver') %}
                 <li><a href="#" data-section="dbf"><i class="fas fa-file-code"></i> <span>Convertir DBF</span></a></li>
                 {% endif %}
 
-                {% if user_name not in ['administrativo_medicion','sup_catastro','borbegoso', 'administrativo_luis', 'sup_recaudacion', 'sup_distribucion', 'sup_medicion', 'sup_norte', 'administrativo_yta', 'sup_lecturas', 'administrativo_elias', 'digitacion_catastro', 'administrativo_mario', 'administrativo_ana', 'administrativo_susan', 'administrativo_xiomara', 'sup_recaudacion_2', 'prueba', 'kcabos', 'tfernandez', 'osilva', 'ddelgado'] %}
+                {# Módulos ocultos temporalmente (código conservado intacto):
                 <li><a href="#" data-section="generar-carga"><i class="fas fa-upload"></i> <span>Generar Carga</span></a></li>
-                {% endif %}
-
-                {% if user_name not in ['administrativo_medicion','sup_catastro','borbegoso', 'administrativo_luis', 'sup_recaudacion', 'sup_distribucion', 'sup_medicion', 'sup_norte', 'administrativo_yta', 'sup_lecturas', 'administrativo_elias', 'digitacion_catastro', 'administrativo_mario', 'administrativo_ana', 'administrativo_susan', 'administrativo_xiomara', 'administrativo_izquierdo', 'sup_recaudacion_2', 'prueba', 'kcabos', 'tfernandez', 'osilva', 'ddelgado'] %}
                 <li><a href="#" data-section="dashboard"><i class="fas fa-chart-pie"></i> <span>Dashboard</span></a></li>
-                {% endif %}
+                #}
 
-                {% if user_name not in ['administrativo_medicion','sup_catastro','borbegoso', 'administrativo_luis', 'sup_recaudacion', 'sup_medicion', 'sup_norte', 'administrativo_yta', 'sup_lecturas', 'administrativo_elias', 'digitacion_catastro', 'administrativo_mario', 'administrativo_ana', 'administrativo_nancy', 'administrativo_susan', 'administrativo_xiomara', 'administrativo_izquierdo', 'sup_recaudacion_2', 'prueba', 'kcabos', 'tfernandez', 'osilva', 'ddelgado'] %}
+                {% if puede('recibos.ver') %}
                 <li><a href="#" data-section="cartas"><i class="fas fa-envelope-open-text"></i> <span>Recibos</span></a></li>
                 {% endif %}
 
-                {% if user_name not in [
-                    'sup_catastro',
-                    'sup_inspecciones',
-                    'sup_lecturas',
-                    'sup_recaudacion',
-                    'sup_distribucion',
-                    'sup_persuasivas',
-                    'sup_norte',
-                    'administrativo_yta',
-                    'administrativo_izquierdo',
-                    'digitacion_catastro',
-                    'administrativo_luis',
-                    'administrativo_ana',
-                    'sup_medicion',
-                    'administrativo_nancy',
-                    'administrativo_susan',
-                    'validacion_lecturas',
-                    'admin',
-                    'catastro',
-                    'administrativo_angel',
-                    'osilva',
-                    'ddelgado',
-                    'borbegoso'
-                ] %}
+                {% if puede('almacen.ver', 'almacen.gestionar') %}
                 <li><a href="#" data-section="almacen"><i class="fas fa-truck-loading"></i> <span>Almacén</span></a></li>
                 {% endif %}
-                
-                {% if user_name not in [
-                    'sup_catastro',
-                    'sup_inspecciones',
-                    'sup_recaudacion',
-                    'sup_distribucion',
-                    'sup_persuasivas',
-                    'administrativo_yta',
-                    'administrativo_izquierdo',
-                    'digitacion_catastro',
-                    'administrativo_luis',
-                    'administrativo_ana',
-                    'sup_medicion',
-                    'administrativo_nancy',
-                    'administrativo_susan_@!"',
-                    'validacion_lecturas',
-                    'admin',
-                    'catastro',
-                    'administrativo_angel',
-                    'kcabos',
-                    'tfernandez',
-                    'osilva',
-                    'ddelgado',
-                    'borbegoso'
-                ] %}
+
+                {% if puede('revalidacion.ver', 'revalidacion.gestionar') %}
                 <li><a href="#" data-section="revalidacion"><i class="fas fa-check-double"></i> <span>Revalidación</span></a></li>
                 {% endif %}
 
-                {% if user_name not in [
-                    'sup_catastro',
-                    'sup_inspecciones',
-                    'sup_lecturas',
-                    'sup_recaudacion',
-                    'sup_distribucion',
-                    'sup_persuasivas',
-                    'administrativo_yta',
-                    'administrativo_izquierdo',
-                    'digitacion_catastro',
-                    'administrativo_luis',
-                    'administrativo_ana',
-                    'sup_medicion',
-                    'administrativo_nancy',
-                    'administrativo_susan_@!"',
-                    'validacion_lecturas',
-                    'admin',
-                    'catastro',
-                    'administrativo_angel',
-                    'kcabos',
-                    'tfernandez',
-                    'osilva',
-                    'ddelgado',
-                    'borbegoso'
-                ] %}
+                {% if puede('produccion.ver', 'produccion.gestionar') %}
                 <li><a href="#" data-section="produccion"><i class="fas fa-user-tie"></i> <span>Gerencia</span></a></li>
                 {% endif %}
 
-                {% if user_name not in [
-                    'sup_catastro',
-                    'sup_inspecciones',
-                    'sup_lecturas',
-                    'sup_recaudacion',
-                    'sup_distribucion',
-                    'sup_persuasivas',
-                    'sup_norte',
-                    'administrativo_izquierdo',
-                    'digitacion_catastro',
-                    'administrativo_luis',
-                    'administrativo_ana',
-                    'sup_medicion',
-                    'administrativo_nancy',
-                    'administrativo_susan_@!"',
-                    'validacion_lecturas',
-                    'admin',
-                    'catastro',
-                    'administrativo_angel',
-                    'kcabos',
-                    'tfernandez',
-                    'borbegoso'
-                ] %}
+                {% if puede('cartas.ver', 'cartas.gestionar') %}
                 <li><a href="#" data-section="cartas_1"><i class="fas fa-file-alt"></i> <span>Gestión de Cartas</span></a></li>
                 {% endif %}
 
-                {% if user_name not in [
-                    
-                    'administrativo_yta',
-                    'admin',
-                    'catastro',
-                    'administrativo_angel',
-                    'kcabos',
-                    'tfernandez',
-                    'osilva',
-                    'ddelgado'
-                ] %}
+                {% if puede('rutas.ver', 'rutas.editar') %}
                 <li><a href="#" data-section="rutas"><i class="fas fa-route"></i> <span>Rutas</span></a></li>
                 {% endif %}
 
@@ -368,6 +265,10 @@
 
                 {% if puede_asistencia %}
                 <li><a href="#" data-section="asistencia_control"><i class="fas fa-fingerprint"></i> <span>Control de Asistencia</span></a></li>
+                {% endif %}
+
+                {% if puede_seguridad %}
+                <li><a href="#" data-section="seguridad"><i class="fas fa-user-shield"></i> <span>Roles y Permisos</span></a></li>
                 {% endif %}
 
                 <li class="logout-item">
@@ -387,85 +288,45 @@
                     <p>¿Qué vamos a gestionar hoy? Aquí tienes tus accesos rápidos:</p>
                 </div>
                 <div class="quick-cards">
-                    <!-- Tarjeta Asistencias: Misma validación del sidebar -->
-                    {% if user_name not in ['administrativo_medicion','borbegoso','digitacion_catastro', 'administrativo_izquierdo', 'administrativo_mario', 'administrativo_ana', 'administrativo_susan', 'administrativo_luis', 'administrativo_nancy', 'validacion_lecturas', 'catastro', 'administrativo_angel', 'administrativo_xiomara' , 'prueba', 'kcabos', 'tfernandez', 'osilva', 'ddelgado' ]%}
+                    {% if puede('asistencias.ver') %}
                     <div class="card" onclick="showSection('asistencias')">
                         <i class="fas fa-calendar-check"></i>
                         <span>Asistencias</span>
                     </div>
                     {% endif %}
 
-                    <!-- Tarjeta Reportes: Misma validación del sidebar -->
-                    {% if user_name not in ['administrativo_medicion','digitacion_catastro','borbegoso', 'administrativo_izquierdo', 'administrativo_mario', 'administrativo_ana', 'administrativo_susan', 'administrativo_luis', 'administrativo_nancy', 'validacion_lecturas', 'catastro', 'administrativo_angel', 'administrativo_xiomara' , 'prueba', 'kcabos', 'tfernandez', 'osilva', 'ddelgado' ]%}
+                    {% if puede('reportes_asistencia.ver') %}
                     <div class="card" onclick="showSection('administrativo')">
                         <i class="fas fa-file-invoice-dollar"></i>
                         <span>Ver Reportes</span>
                     </div>
                     {% endif %}
 
-                    <!-- Tarjeta Gestión Personal: Misma validación del sidebar -->
-                    {% if user_name not in ['administrativo_medicion','administrativo_elias','borbegoso', 'administrativo_luis', 'digitacion_catastro', 'administrativo_izquierdo', 'administrativo_mario', 'administrativo_ana', 'administrativo_susan', 'validacion_lecturas', 'administrativo_angel', 'administrativo_nancy', 'catastro', 'sup_catastro', 'sup_inspecciones', 'sup_recaudacion', 'sup_distribucion', 'sup_medicion', 'sup_persuasivas', 'sup_norte', 'sup_lecturas', 'administrativo_xiomara', 'sup_recaudacion_2', 'prueba', 'kcabos', 'tfernandez', 'osilva', 'ddelgado' ] %}
+                    {% if puede('empleados.ver', 'empleados.gestionar') %}
                     <div class="card" onclick="showSection('empleados')">
                         <i class="fas fa-users-cog"></i>
                         <span>Gestión Personal</span>
                     </div>
                     {% endif %}
-                    
-                    {% if user_name not in [
-                        'sup_catastro',
-                        'sup_inspecciones',
-                        'sup_lecturas',
-                        'sup_recaudacion',
-                        'sup_distribucion',
-                        'sup_persuasivas',
-                        'sup_norte',
-                        'administrativo_yta',
-                        'administrativo_izquierdo',
-                        'digitacion_catastro',
-                        'administrativo_luis',
-                        'administrativo_ana',
-                        'sup_medicion',
-                        'administrativo_nancy',
-                        'administrativo_susan',
-                        'validacion_lecturas',
-                        'admin',
-                        'catastro',
-                        'administrativo_angel',
-                        'osilva',
-                        'ddelgado',
-                        'borbegoso'
-                    ] %}
+
+                    {% if puede('almacen.ver', 'almacen.gestionar') %}
                     <div class="card" onclick="showSection('almacen')">
                         <i class="fas fa-truck-loading"></i>
                         <span>Gestión de Almacén</span>
                     </div>
                     {% endif %}
 
-                    {% if user_name not in [
-                        'sup_catastro',
-                        'sup_inspecciones',
-                        'sup_lecturas',
-                        'sup_recaudacion',
-                        'sup_distribucion',
-                        'sup_persuasivas',
-                        'sup_norte',
-                        'administrativo_yta',
-                        'administrativo_izquierdo',
-                        'digitacion_catastro',
-                        'administrativo_luis',
-                        'administrativo_ana',
-                        'sup_medicion',
-                        'administrativo_nancy',
-                        'administrativo_susan_@!"',
-                        'validacion_lecturas',
-                        'admin',
-                        'catastro',
-                        'administrativo_angel',
-                        'borbegoso'
-                    ] %}
+                    {% if puede('cartas.ver', 'cartas.gestionar') %}
                     <div class="card" onclick="showSection('cartas_1')">
                         <i class="fas fa-file-alt"></i>
                         <span>Gestión de Cartas</span>
+                    </div>
+                    {% endif %}
+
+                    {% if puede_seguridad %}
+                    <div class="card" onclick="showSection('seguridad')">
+                        <i class="fas fa-user-shield"></i>
+                        <span>Roles y Permisos</span>
                     </div>
                     {% endif %}
                 </div>
@@ -487,31 +348,31 @@
                             <label for="smart-attn-area">Área / Actividad</label>
                             <select id="smart-attn-area">
                                 <option value="">-- Seleccione una opción --</option>
-                                {% if user_name in ['sup_catastro', 'supervisor1'] %}
+                                {% if tiene_area('catastro') %}
                                     <option value="catastro">Gestión Catastral</option>
                                 {% endif %}
-                                {% if user_name in ['sup_lecturas', 'supervisor1'] %}
+                                {% if tiene_area('lecturas') %}
                                     <option value="lecturas">Lecturas</option>
                                 {% endif %}
-                                {% if user_name in ['sup_inspecciones', 'supervisor1'] %}
+                                {% if tiene_area('inspecciones') %}
                                     <option value="inspecciones">Inspecciones Comerciales</option>
                                 {% endif %}
-                                {% if user_name in ['sup_recaudacion', 'supervisor1', 'sup_recaudacion_2'] %}
+                                {% if tiene_area('recaudacion') %}
                                     <option value="recaudacion">Recaudación y custodia de valores</option>
                                 {% endif %}
-                                {% if user_name in ['sup_distribucion', 'supervisor1'] %}
+                                {% if tiene_area('distribucion') %}
                                     <option value="distribucion">Distribución de recibos y comunicaciones</option>
                                 {% endif %}
-                                {% if user_name in ['sup_medicion', 'supervisor1'] %}
+                                {% if tiene_area('medidores') %}
                                     <option value="medidores">Gestión de Medidores</option>
                                 {% endif %}
-                                {% if user_name in ['sup_persuasivas', 'supervisor1', 'administrativo_luis'] %}
+                                {% if tiene_area('persuasivas') %}
                                     <option value="persuasivas">Acciones Persuasivas</option>
                                 {% endif %}
-                                {% if user_name in ['sup_norte', 'supervisor1'] %}
+                                {% if tiene_area('norte') %}
                                     <option value="norte">Zona Norte</option>
                                 {% endif %}
-                                {% if user_name in ['sup_admin', 'supervisor1', 'administrativo_yta'] %}
+                                {% if tiene_area('administrativo_1') %}
                                     <option value="administrativo_1">Administrativo</option>
                                 {% endif %}
                             </select>
@@ -1073,17 +934,142 @@
 
                 <!-- RENOMBRADO -->
                 <div id="renombrado" class="section">
-                    <h2>RENOMBRADO DE FICHAS</h2>
-                    <form id="renombrar-form" onsubmit="return false;">
-                        <div id="contenedor-rectangulo">
-                            <label for="actividad-input">Ingresa la ruta de la carpeta:</label>
-                            <input type="text" id="actividad-input" placeholder="Ej. C:\Ruta\De\Tus\Imagenes" name="actividad-input" />
-                            <button type="submit" id="btn-renombrar_1">RENOMBRAR</button>
+                    <div class="renom-shell">
+                        <!-- Encabezado Minimalista -->
+                        <div class="renom-header">
+                            <div class="renom-header-title">
+                                <h2>Renombrado de Fichas</h2>
+                                <span class="renom-header-sub">Lectura automática de barras y OCR</span>
+                            </div>
+                            <div class="renom-header-meta">
+                                <span class="renom-meta-tag"><i class="fas fa-barcode"></i> ZXing · PyZbar 1D</span>
+                                <span class="renom-meta-tag"><i class="fas fa-pen-nib"></i> OCR Manuscrito</span>
+                            </div>
                         </div>
-                    </form>
-                    
-                    <div id="resultado-log" class="table-container-renombrado">
+
+                        <!-- Barra Unificada de Control -->
+                        <form id="renombrar-form" class="renom-control-card" onsubmit="return false;">
+                            <select id="renombrar-actividad-select" name="renombrar-actividad-select" class="renom-sr-only" aria-label="Actividad">
+                                <option value="COMUNICACIONES" selected>COMUNICACIONES</option>
+                                <option value="CATASTRO">CATASTRO</option>
+                            </select>
+
+                            <div id="contenedor-rectangulo" class="renom-control-row">
+                                <!-- Selector Segmentado de Actividad -->
+                                <div class="renom-segmented" role="radiogroup" aria-label="Tipo de actividad">
+                                    <button type="button" class="renom-seg-btn renom-activity-card is-active" data-actividad="COMUNICACIONES" aria-pressed="true">
+                                        <i class="fas fa-envelope-open-text"></i>
+                                        <span>COMUNICACIONES</span>
+                                    </button>
+                                    <button type="button" class="renom-seg-btn renom-activity-card" data-actividad="CATASTRO" aria-pressed="false">
+                                        <i class="fas fa-map-marked-alt"></i>
+                                        <span>CATASTRO</span>
+                                    </button>
+                                </div>
+
+                                <!-- Input de Ruta -->
+                                <div class="renom-input-wrap">
+                                    <i class="fas fa-folder-open renom-input-icon"></i>
+                                    <input
+                                        type="text"
+                                        id="actividad-input"
+                                        placeholder="Ruta de carpeta (Ej. C:\Escaneos\Catastro\Lote_01)"
+                                        name="actividad-input"
+                                        autocomplete="off"
+                                    />
+                                    <button type="button" id="btn-limpiar-ruta" class="renom-clear-btn" title="Limpiar ruta" aria-label="Limpiar ruta">
+                                        <i class="fas fa-times"></i>
+                                    </button>
+                                </div>
+
+                                <!-- Acción Principal -->
+                                <button type="submit" id="btn-renombrar_1" class="renom-submit-btn">
+                                    <i class="fas fa-wand-magic-sparkles"></i>
+                                    <span>RENOMBRAR</span>
+                                </button>
+                            </div>
+
+                            <div class="renom-control-foot">
+                                <span id="renom-regla-activa"><i class="fas fa-info-circle"></i> <strong>COMUNICACIONES:</strong> Barras e impreso (7 u 11 díg.) sin P · Manuscritos terminan en <strong>P</strong>.</span>
+                                <span class="renom-formats-note"><i class="fas fa-images"></i> JPG · JPEG · PNG · TIF · BMP</span>
+                            </div>
+                        </form>
+
+                        <!-- Franja Horizontal Compacta de KPIs -->
+                        <div id="renom-kpi-grid" class="renom-kpi-strip" style="display:none;">
+                            <div class="renom-kpi-cell kpi-success">
+                                <span class="renom-kpi-dot"></span>
+                                <div class="renom-kpi-info">
+                                    <div class="renom-kpi-top">
+                                        <span class="renom-kpi-label">Renombrados</span>
+                                        <strong id="kpi-renombrados" class="renom-kpi-value">0</strong>
+                                    </div>
+                                    <small id="kpi-desglose" class="renom-kpi-sub">Barras: 0 · OCR: 0</small>
+                                </div>
+                            </div>
+                            <div class="renom-kpi-cell kpi-info">
+                                <span class="renom-kpi-dot"></span>
+                                <div class="renom-kpi-info">
+                                    <div class="renom-kpi-top">
+                                        <span class="renom-kpi-label">Ya renombrados</span>
+                                        <strong id="kpi-ya-renombrados" class="renom-kpi-value">0</strong>
+                                    </div>
+                                    <small class="renom-kpi-sub">Omitidos sin cambios</small>
+                                </div>
+                            </div>
+                            <div class="renom-kpi-cell kpi-warn">
+                                <span class="renom-kpi-dot"></span>
+                                <div class="renom-kpi-info">
+                                    <div class="renom-kpi-top">
+                                        <span class="renom-kpi-label">Ilegibles</span>
+                                        <strong id="kpi-ilegibles" class="renom-kpi-value">0</strong>
+                                    </div>
+                                    <small class="renom-kpi-sub">Revisión manual</small>
+                                </div>
+                            </div>
+                            <div class="renom-kpi-cell kpi-error">
+                                <span class="renom-kpi-dot"></span>
+                                <div class="renom-kpi-info">
+                                    <div class="renom-kpi-top">
+                                        <span class="renom-kpi-label">Errores / Omitidos</span>
+                                        <strong id="kpi-errores" class="renom-kpi-value">0</strong>
+                                    </div>
+                                    <small class="renom-kpi-sub">Duplicados o lectura</small>
+                                </div>
+                            </div>
                         </div>
+
+                        <!-- Panel de Resultados (ocupa todo el alto restante sin scroll de página) -->
+                        <div class="renom-results-panel">
+                            <div id="renom-toolbar" class="renom-toolbar" style="display:none;">
+                                <div class="renom-filter-pills" id="renom-filter-pills">
+                                    <button type="button" class="renom-pill is-active" data-filter="ALL">Todos <span id="cnt-all">0</span></button>
+                                    <button type="button" class="renom-pill" data-filter="SUCCESS">Éxito <span id="cnt-success">0</span></button>
+                                    <button type="button" class="renom-pill" data-filter="YA_RENOMBRADO">Ya renombrados <span id="cnt-ya">0</span></button>
+                                    <button type="button" class="renom-pill" data-filter="ILEGIBLE">Ilegibles <span id="cnt-ilegible">0</span></button>
+                                    <button type="button" class="renom-pill" data-filter="ERROR">Errores <span id="cnt-error">0</span></button>
+                                </div>
+                                <div class="renom-toolbar-actions">
+                                    <div class="renom-search-box">
+                                        <i class="fas fa-search"></i>
+                                        <input type="text" id="renom-search-input" placeholder="Filtrar archivo o código..." />
+                                    </div>
+                                    <button type="button" id="btn-exportar-renom-excel" class="renom-export-btn" title="Exportar reporte a Excel">
+                                        <i class="fas fa-file-excel"></i>
+                                        <span>Excel</span>
+                                    </button>
+                                </div>
+                            </div>
+
+                            <div id="resultado-log" class="table-container-renombrado renom-log-area">
+                                <div class="renom-empty-state">
+                                    <div class="renom-empty-icon"><i class="fas fa-folder-tree"></i></div>
+                                    <h3>Listo para procesar tu lote</h3>
+                                    <p>Selecciona <strong>COMUNICACIONES</strong> o <strong>CATASTRO</strong>, ingresa la ruta de la carpeta y presiona <strong>Renombrar</strong>.</p>
+                                </div>
+                            </div>
+                        </div>
+                    </div>
                 </div>
 
                 <!-- CONTROL DE MATERIALES -->
@@ -2730,11 +2716,7 @@
 
                 <!-- PRODUCCION -->
                 <div id="produccion" class="section">
-                    
-                    <!-- 🔥 LÓGICA MAESTRA: Identificamos quién está estrictamente limitado 🔥 -->
-                    <!-- Quitamos a supervisor1 de aquí para que tenga acceso total -->
-                    {% set supervisores_limitados = ['sup_catastro', 'sup_distribucion', 'sup_inspecciones', 'sup_lecturas', 'sup_medicion', 'sup_norte'] %}
-                    {% set es_solo_cargas = user_name and (user_name | trim | lower) in supervisores_limitados %}
+                    <!-- es_solo_cargas proviene del sistema RBAC (seg_usuario_acceso.solo_cargas) -->
 
                     <div class="prod-header-wrapper">
                         <div>
@@ -2908,6 +2890,13 @@
                 {% if puede_asistencia %}
                 <div id="asistencia_control" class="section">
                     <div id="as-app"></div>
+                </div>
+                {% endif %}
+
+                <!-- ROLES Y PERMISOS (lo arma static/js/seguridad.js) -->
+                {% if puede_seguridad %}
+                <div id="seguridad" class="section">
+                    <div id="seg-app"></div>
                 </div>
                 {% endif %}
 
@@ -4470,6 +4459,11 @@
 
     <!-- 1. PUENTE JINJA2 -> JAVASCRIPT -->
     <script>
+        // Permisos y secciones autorizadas por el backend (RBAC)
+        window.SECCIONES_PERMITIDAS = {{ secciones_permitidas | tojson }};
+        window.PERMISOS_USUARIO = {{ permisos_usuario | list | tojson }};
+        window.AREAS_PERMITIDAS = {{ areas_permitidas | tojson }};
+
         // Creamos una variable global en el navegador con los OBJETOS de alerta
         window.alertasSistema = [
             {% for alerta in alertas %}
@@ -4500,6 +4494,7 @@
     <script src="{{ url_for('static', filename='js/rutas_consulta.js') }}"></script>
     <script src="{{ url_for('static', filename='js/monitoreo.js') }}"></script>
     <script src="{{ url_for('static', filename='js/asistencia_control.js') }}"></script>
+    <script src="{{ url_for('static', filename='js/seguridad.js') }}"></script>
     <script src="https://code.jquery.com/jquery-3.6.0.min.js"></script>
     <script src="https://cdn.jsdelivr.net/npm/select2@4.1.0-rc.0/dist/js/select2.min.js"></script>
 </body>
