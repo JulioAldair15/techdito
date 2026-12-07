@@ -35,6 +35,132 @@
     text-align: center;
     padding: 20px;
     margin-bottom: 30px;
+    flex-direction: column;
+    align-items: center;
+}
+
+/* --- MÓDULOS VISITADOS RECIENTEMENTE --- */
+.recent-modules-wrap {
+    width: 100%;
+    max-width: 960px;
+    margin: 26px auto 12px;
+    text-align: left;
+}
+
+.recent-modules-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    margin-bottom: 12px;
+    padding: 0 2px;
+}
+
+.recent-modules-title {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 0.78rem;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.06em;
+    color: var(--text-muted);
+}
+
+.recent-modules-title i {
+    color: var(--accent);
+    font-size: 0.9rem;
+}
+
+.recent-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+    gap: 12px;
+}
+
+.recent-card {
+    background: #ffffff;
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    padding: 13px 15px;
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    cursor: pointer;
+    transition: all 0.2s ease;
+    box-shadow: 0 2px 4px rgba(15, 23, 42, 0.04);
+    text-align: left;
+}
+
+.recent-card:hover {
+    transform: translateY(-2px);
+    border-color: var(--accent);
+    box-shadow: 0 8px 16px -4px rgba(37, 99, 235, 0.16);
+}
+
+.recent-card-ico {
+    width: 40px;
+    height: 40px;
+    border-radius: 10px;
+    background: #eff6ff;
+    color: var(--accent);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 1.05rem;
+    flex-shrink: 0;
+}
+
+.recent-card-info {
+    min-width: 0;
+    flex: 1;
+}
+
+.recent-card-info b {
+    display: block;
+    font-size: 0.88rem;
+    font-weight: 600;
+    color: #0f172a;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.recent-card-info span {
+    display: block;
+    font-size: 0.72rem;
+    color: var(--text-muted);
+    margin-top: 2px;
+}
+
+.recent-card-arrow {
+    color: #cbd5e1;
+    font-size: 0.8rem;
+    transition: transform 0.2s, color 0.2s;
+}
+
+.recent-card:hover .recent-card-arrow {
+    color: var(--accent);
+    transform: translateX(3px);
+}
+
+.quick-section-label {
+    width: 100%;
+    max-width: 960px;
+    margin: 24px auto 0;
+    text-align: left;
+    font-size: 0.78rem;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.06em;
+    color: var(--text-muted);
+    display: flex;
+    align-items: center;
+    gap: 8px;
+}
+
+.quick-section-label i {
+    color: var(--accent);
 }
 
 .welcome-text h1 {
@@ -285,7 +411,32 @@
             <div id="welcome-message" class="welcome-container">
                 <div class="welcome-text">
                     <h1>¡Hola de nuevo, {{ nombre_completo }}!</h1>
-                    <p>¿Qué vamos a gestionar hoy? Aquí tienes tus accesos rápidos:</p>
+                    <p>¿Qué vamos a gestionar hoy? Aquí tienes tus módulos recientes y accesos rápidos:</p>
+                </div>
+
+                <!-- VISITADOS RECIENTEMENTE (filtrado por permisos RBAC vigentes) -->
+                <div id="bloque-recientes" class="recent-modules-wrap" style="{% if not modulos_recientes %}display: none;{% endif %}">
+                    <div class="recent-modules-head">
+                        <span class="recent-modules-title">
+                            <i class="fas fa-clock-rotate-left"></i> Visitados recientemente
+                        </span>
+                    </div>
+                    <div id="recent-cards-grid" class="recent-grid">
+                        {% for m in modulos_recientes %}
+                        <div class="recent-card" onclick="showSection('{{ m.seccion }}')">
+                            <div class="recent-card-ico"><i class="fas {{ m.icono }}"></i></div>
+                            <div class="recent-card-info">
+                                <b>{{ m.nombre }}</b>
+                                <span>{{ m.hace }}</span>
+                            </div>
+                            <i class="fas fa-chevron-right recent-card-arrow"></i>
+                        </div>
+                        {% endfor %}
+                    </div>
+                </div>
+
+                <div class="quick-section-label">
+                    <i class="fas fa-bolt"></i> Accesos rápidos
                 </div>
                 <div class="quick-cards">
                     {% if puede('asistencias.ver') %}
@@ -4459,10 +4610,12 @@
 
     <!-- 1. PUENTE JINJA2 -> JAVASCRIPT -->
     <script>
-        // Permisos y secciones autorizadas por el backend (RBAC)
+        // Permisos, secciones y módulos recientes autorizados por el backend (RBAC)
         window.SECCIONES_PERMITIDAS = {{ secciones_permitidas | tojson }};
         window.PERMISOS_USUARIO = {{ permisos_usuario | list | tojson }};
         window.AREAS_PERMITIDAS = {{ areas_permitidas | tojson }};
+        window.MODULOS_RECIENTES = {{ modulos_recientes | tojson }};
+        window.CATALOGO_MODULOS = {{ catalogo_modulos_ui | tojson }};
 
         // Creamos una variable global en el navegador con los OBJETOS de alerta
         window.alertasSistema = [
