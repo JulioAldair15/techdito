@@ -107,6 +107,16 @@ function showSection(sectionId) {
         welcomeMessage.style.display = 'none';
     }
 
+    // Sincronizar enlace activo del sidebar
+    document.querySelectorAll('.sidebar ul li a').forEach(l => {
+        l.classList.toggle('active-link', l.dataset.section === sectionId);
+    });
+
+    // Registrar acceso reciente en BD y actualizar tarjetas "Visitados recientemente"
+    if (typeof registrarModuloReciente === 'function') {
+        registrarModuloReciente(sectionId);
+    }
+
     // Cerrar sidebar en móvil automáticamente al elegir sección
     if (window.innerWidth <= 768) {
         sidebar.classList.remove('active');
@@ -121,17 +131,7 @@ sidebarLinks.forEach(link => {
 
         if (sectionId) {
             e.preventDefault();
-            
-            // Estética: Marcar link activo
-            sidebarLinks.forEach(l => l.classList.remove('active-link'));
-            link.classList.add('active-link');
-
             showSection(sectionId);
-
-            // Registro de módulo asistencias
-            if (sectionId === 'asistencias') {
-                registrarAcceso('asistencias');
-            }
         }
     });
 });
@@ -163,7 +163,79 @@ if (asistenciaSelect) {
     });
 }
 
-// --- FUNCIÓN REGISTRO FETCH ---
+// --- FUNCIÓN REGISTRO FETCH Y MÓDULOS RECIENTES ---
+const _ultimoRegistroModulo = {};
+
+function renderizarModulosRecientes() {
+    const bloque = document.getElementById('bloque-recientes');
+    const grid = document.getElementById('recent-cards-grid');
+    if (!bloque || !grid) return;
+    const lista = Array.isArray(window.MODULOS_RECIENTES) ? window.MODULOS_RECIENTES : [];
+    if (!lista.length) {
+        bloque.style.display = 'none';
+        return;
+    }
+    bloque.style.display = '';
+    grid.innerHTML = '';
+    lista.slice(0, 6).forEach(m => {
+        const card = document.createElement('div');
+        card.className = 'recent-card';
+        card.addEventListener('click', () => showSection(m.seccion));
+
+        const icoWrap = document.createElement('div');
+        icoWrap.className = 'recent-card-ico';
+        const ico = document.createElement('i');
+        ico.className = 'fas ' + (m.icono || 'fa-cube');
+        icoWrap.appendChild(ico);
+
+        const info = document.createElement('div');
+        info.className = 'recent-card-info';
+        const b = document.createElement('b');
+        b.textContent = m.nombre || m.seccion;
+        const sp = document.createElement('span');
+        sp.textContent = m.hace || 'Hace un momento';
+        info.appendChild(b);
+        info.appendChild(sp);
+
+        const arrow = document.createElement('i');
+        arrow.className = 'fas fa-chevron-right recent-card-arrow';
+
+        card.appendChild(icoWrap);
+        card.appendChild(info);
+        card.appendChild(arrow);
+        grid.appendChild(card);
+    });
+}
+
+function registrarModuloReciente(sectionId) {
+    const subAsist = ['recaudacion', 'lecturas', 'distribucion', 'catastro', 'inspecciones', 'medidores', 'persuasivas', 'norte', 'administrativo_1'];
+    const clave = subAsist.includes(sectionId) ? 'asistencias' : sectionId;
+    const cat = window.CATALOGO_MODULOS || {};
+    const meta = cat[clave];
+    if (!meta) return;
+
+    // Actualizar lista en memoria al instante (para que al volver al inicio ya salga primero)
+    const actuales = Array.isArray(window.MODULOS_RECIENTES) ? window.MODULOS_RECIENTES : [];
+    const filtrados = actuales.filter(x => x.seccion !== clave);
+    filtrados.unshift({
+        seccion: meta.seccion,
+        nombre: meta.nombre,
+        categoria: meta.categoria,
+        icono: meta.icono,
+        hace: 'Hace un momento'
+    });
+    window.MODULOS_RECIENTES = filtrados.slice(0, 6);
+    renderizarModulosRecientes();
+
+    // Anti-rebote de 15 s para no duplicar registros en BD al hacer clic repetido
+    const ahora = Date.now();
+    if (_ultimoRegistroModulo[clave] && (ahora - _ultimoRegistroModulo[clave]) < 15000) {
+        return;
+    }
+    _ultimoRegistroModulo[clave] = ahora;
+    registrarAcceso(clave);
+}
+
 function registrarAcceso(nombreModulo) {
     fetch('/registrar-modulo', {
         method: 'POST',
@@ -183,6 +255,8 @@ if (logoLink) {
             section.style.display = 'none';
         });
 
+        document.querySelectorAll('.sidebar ul li a').forEach(l => l.classList.remove('active-link'));
+        renderizarModulosRecientes();
         if (welcomeMessage) welcomeMessage.style.display = 'flex';
         
         const asistencias = document.getElementById('asistencias');
