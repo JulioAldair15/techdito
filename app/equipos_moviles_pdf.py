@@ -730,7 +730,7 @@ def generar_acta_cambio(datos, logo_path=None):
                     Paragraph(_esc(eq.get("imei") or "-"), st["cell_c"]),
                     Paragraph(_esc(eq.get("marca_modelo") or "-"), st["cell_c"]),
                     Paragraph(_esc(eq.get("numero_serie") or "-"), st["cell_c"]),
-                    Paragraph(_esc(eq.get("linea_numero") or datos.get("linea_numero") or "-"), st["cell_c"]),
+                    Paragraph(_esc(eq["linea_numero"] if "linea_numero" in eq else (datos.get("linea_numero") or "-")), st["cell_c"]),
                     Paragraph(f"<b>{_esc(eq.get('condicion') or '-')}</b>", st["cell_c"]),
                 ],
                 [

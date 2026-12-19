@@ -3475,18 +3475,50 @@ def registrar_equipos_moviles(app, db, Usuario, Empleado, Descuento=None, valida
             fname = f"Acta_Devolucion_{base['codigo_acta']}.pdf"
         elif tipo_pdf == "cambio":
             eq_ant = eq_map.get(a.equipo_anterior_id) if a.equipo_anterior_id else None
+            asig_ant = None
+            if a.equipo_anterior_id:
+                q_ant = EmAsignacion.query.filter(
+                    EmAsignacion.equipo_id == a.equipo_anterior_id,
+                    EmAsignacion.id != a.id,
+                )
+                if a.empleado_id:
+                    q_ant = q_ant.filter(EmAsignacion.empleado_id == a.empleado_id)
+                elif a.titular_dni:
+                    q_ant = q_ant.filter(EmAsignacion.titular_dni == a.titular_dni)
+                asig_ant = (
+                    q_ant.filter(EmAsignacion.id < a.id)
+                    .order_by(EmAsignacion.id.desc())
+                    .first()
+                    or q_ant.order_by(EmAsignacion.id.desc()).first()
+                )
+            lin_ant = lin_map.get(asig_ant.linea_id) if (asig_ant and asig_ant.linea_id) else None
+            lin_ant_num = (lin_ant.numero if lin_ant else "") or "-"
             base["anterior"] = {
                 "marca_modelo": f"{eq_ant.marca} {eq_ant.modelo}".strip() if eq_ant else "-",
                 "imei": " / ".join(x for x in (eq_ant.imei1, eq_ant.imei2) if x) if eq_ant else "-",
                 "numero_serie": (eq_ant.numero_serie or "-") if eq_ant else "-",
-                "condicion": a.condicion_devolucion or "USADO",
-                "cargador_marca": (eq_ant.cargador_marca or "-") if eq_ant else "-",
-                "cargador_serie": (eq_ant.cargador_serie or "-") if eq_ant else "-",
+                "linea_numero": lin_ant_num,
+                "condicion": (
+                    a.condicion_devolucion
+                    or (asig_ant.condicion_devolucion if asig_ant else None)
+                    or "USADO"
+                ),
+                "cargador_marca": (
+                    (asig_ant.cargador_marca if asig_ant else None)
+                    or (eq_ant.cargador_marca if eq_ant else None)
+                    or "-"
+                ),
+                "cargador_serie": (
+                    (asig_ant.cargador_serie if asig_ant else None)
+                    or (eq_ant.cargador_serie if eq_ant else None)
+                    or "-"
+                ),
             }
             base["nuevo"] = {
                 "marca_modelo": base["marca_modelo"],
                 "imei": base["imei"],
                 "numero_serie": base["numero_serie"],
+                "linea_numero": base["linea_numero"] or "-",
                 "condicion": base["condicion"],
                 "cargador_marca": base["cargador_marca"] or "-",
                 "cargador_serie": base["cargador_serie"] or "-",
