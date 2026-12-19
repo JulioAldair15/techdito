@@ -1,55 +1,116 @@
 {% macro seccion_asistencia(area, titulo, sufijo=none, btn_agregar=none) %}
 {% set s = ('-' ~ area) if sufijo is none else sufijo %}
 {% set meses = ['Enero','Febrero','Marzo','Abril','Mayo','Junio','Julio','Agosto','Septiembre','Octubre','Noviembre','Diciembre'] %}
-<div id="{{ area }}" class="section smart-section">
- 
-    <!-- Inputs ocultos: Vitales para que el JS envíe la fecha correcta al backend -->
-    <div style="display: none;">
-        <select name="mes" id="mes{{ s }}">
-            {% for m in meses %}<option value="{{ m }}">{{ m }}</option>{% endfor %}
-        </select>
-        <input type="date" id="fecha{{ s }}" name="fecha">
-    </div>
- 
-    <div class="smart-page-header">
-        <div class="smart-header-titles">
-            <h2>{{ titulo }}</h2>
-            <button type="button" class="smart-btn-volver" onclick="volverAlCalendario('{{ area }}')">
-                <i class="fas fa-arrow-left"></i> Volver al Calendario
-            </button>
+<div id="{{ area }}" class="section smart-section as-detalle-sec">
+    <div class="as-det-wrap">
+
+        <!-- Selector de mes sincronizado automáticamente al cambiar de fecha -->
+        <div style="display: none;">
+            <select name="mes" id="mes{{ s }}">
+                {% for m in meses %}<option value="{{ m }}">{{ m }}</option>{% endfor %}
+            </select>
         </div>
-        <div class="smart-header-actions">
-            <button type="button" class="smart-btn-leyenda" onclick="abrirModalLeyendas('modal-leyendas')">
-                <i class="fas fa-info-circle"></i> Ver Leyendas
-            </button>
-        </div>
-    </div>
- 
-    <div class="smart-table-scroll-container">
-        <table class="empleados-table{{ s }} smart-table-modern">
-            <thead>
-                <tr>
-                    <th>N°</th><th>DNI</th><th>NOMBRES Y APELLIDOS</th><th>CARGO</th>
-                    <th>ASISTENCIA</th><th>PASAJES</th><th>VIÁTICOS</th><th>RUTA</th><th>ACCIÓN</th>
-                </tr>
-            </thead>
-            <tbody></tbody>
-        </table>
-    </div>
- 
-    <div class="smart-add-employee-bar">
-        <label>Agregar Personal Extra:</label>
-        <div class="smart-add-employee-inputs">
-            <div class="smart-search-wrapper">
-                <select id="nuevo-empleado-selector{{ s }}"></select>
+
+        <!-- Cabecera armónica unificada (mismo estilo cian-azul que Empleados / Planilla / Control) -->
+        <div class="as-det-cab smart-page-header">
+            <div class="as-det-cab-izq">
+                <div class="as-det-logo" aria-hidden="true">
+                    <i class="fas fa-clipboard-check"></i>
+                </div>
+                <div class="as-det-tit">
+                    <div class="as-det-tit-fila">
+                        <h2 class="as-det-h2">{{ titulo }}</h2>
+                        <div class="as-periodo-slot"></div>
+                    </div>
+                    <p>Registro diario de asistencia, pasajes, viáticos y rutas</p>
+                </div>
             </div>
-            <button id="{{ btn_agregar or ('agregar-empleado-btn' ~ s) }}" class="smart-btn-icon-add" title="Agregar Registro">
-                <i class="fas fa-plus"></i>
-            </button>
+            <div class="as-det-cab-der smart-header-actions">
+                <button type="button" class="as-btn as-btn-sec smart-btn-volver" onclick="volverAlCalendario('{{ area }}')" title="Volver al calendario del mes">
+                    <i class="fas fa-arrow-left"></i> <span>Calendario</span>
+                </button>
+                <button type="button" class="as-btn as-btn-sec smart-btn-leyenda" onclick="abrirModalLeyendas('modal-leyendas')">
+                    <i class="fas fa-info-circle"></i> <span>Leyendas</span>
+                </button>
+                <button type="button" class="as-btn as-btn-pri as-btn-guardar-top" data-guardar-area="{{ area }}">
+                    <i class="fas fa-save"></i> <span>Guardar</span>
+                </button>
+            </div>
         </div>
-        <button type="submit" class="btn{{ s }} smart-btn-guardar-principal">
-            <i class="fas fa-save"></i> GUARDAR ASISTENCIA
-        </button>
+
+        <!-- Barra unificada: navegación de fecha + semana + buscador + resumen del día -->
+        <div class="as-card as-det-toolbar">
+            <div class="as-fecha-bar">
+                <div class="as-fecha-nav">
+                    <button type="button" class="as-nav-btn js-fecha-prev" data-area="{{ area }}" title="Día anterior">
+                        <i class="fas fa-chevron-left"></i>
+                    </button>
+                    <div class="as-fecha-input-wrap">
+                        <i class="far fa-calendar-alt"></i>
+                        <input type="date" id="fecha{{ s }}" name="fecha" class="as-fecha-input" aria-label="Fecha de asistencia">
+                    </div>
+                    <button type="button" class="as-nav-btn js-fecha-next" data-area="{{ area }}" title="Día siguiente">
+                        <i class="fas fa-chevron-right"></i>
+                    </button>
+                    <button type="button" class="as-nav-hoy js-fecha-hoy" data-area="{{ area }}" title="Ir a la fecha de hoy">
+                        Hoy
+                    </button>
+                </div>
+
+                <!-- Tira rápida de la semana (Lun–Dom) para cambiar de día con 1 clic -->
+                <div class="as-semana-strip" id="semana-strip{{ s }}" data-area="{{ area }}"></div>
+
+                <!-- Buscador rápido en la lista del día -->
+                <div class="as-buscar-dia">
+                    <i class="fas fa-search"></i>
+                    <input type="text" class="js-buscar-emp-dia" data-area="{{ area }}" placeholder="Buscar colaborador o DNI..." autocomplete="off">
+                </div>
+            </div>
+
+            <!-- Resumen en vivo integrado en la misma tarjeta -->
+            <div class="as-contexto-slot"></div>
+        </div>
+
+        <!-- Tabla compacta moderna con scroll -->
+        <div class="as-card as-tabla-card">
+            <div class="smart-table-scroll-container">
+                <table class="empleados-table{{ s }} smart-table-modern as-tabla-compacta">
+                    <thead>
+                        <tr>
+                            <th class="as-col-num">N°</th>
+                            <th class="as-col-dni">DNI</th>
+                            <th class="as-col-nom">Apellidos y Nombres</th>
+                            <th class="as-col-cargo">Cargo</th>
+                            <th class="as-col-est">Asistencia</th>
+                            <th class="as-col-pas">Pasajes</th>
+                            <th class="as-col-via">Viáticos</th>
+                            <th class="as-col-ruta">Ruta</th>
+                            <th class="as-col-acc">Acción</th>
+                        </tr>
+                    </thead>
+                    <tbody></tbody>
+                </table>
+            </div>
+
+            <!-- Barra inferior compacta: agregar personal extra + guardar -->
+            <div class="smart-add-employee-bar">
+                <div class="as-extra-grupo">
+                    <label><i class="fas fa-user-plus"></i> Personal extra:</label>
+                    <div class="smart-add-employee-inputs">
+                        <div class="smart-search-wrapper">
+                            <select id="nuevo-empleado-selector{{ s }}" data-placeholder="Buscar personal de otra área..."></select>
+                        </div>
+                        <button type="button" id="{{ btn_agregar or ('agregar-empleado-btn' ~ s) }}" class="smart-btn-icon-add" title="Agregar colaborador a esta fecha">
+                            <i class="fas fa-plus"></i>
+                        </button>
+                    </div>
+                </div>
+                <button type="submit" class="btn{{ s }} smart-btn-guardar-principal">
+                    <i class="fas fa-save"></i> Guardar Asistencia
+                </button>
+            </div>
+        </div>
+
     </div>
 </div>
 {% endmacro %}
