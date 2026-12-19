@@ -1,0 +1,841 @@
+/* ============================================================================
+   MÓDULO FOTOCHECK CORPORATIVO (5.4 x 8.5 cm) — ESTILOS RESPONSIVE
+   Armonizado con el sistema visual de Gestión de Empleados (#empleados)
+   ============================================================================ */
+
+/* Botón compacto en cada fila de la tabla de Gestión de Empleados */
+#empleados .ge-acciones-row .fotocheck-btn:hover {
+    background: #eff6ff;
+    border-color: #1d4ed8;
+    color: #1d4ed8;
+}
+
+/* Botón en el panel lateral de perfil del empleado */
+#empleados .ge-btn-fc {
+    background: #eff6ff;
+    color: #1d4ed8;
+    border: 1px solid #bfdbfe;
+}
+#empleados .ge-btn-fc:hover {
+    background: #dbeafe;
+    border-color: #60a5fa;
+    color: #1e40af;
+}
+
+/* Botón contextual en la cabecera cuando hay checkboxes seleccionados */
+#empleados .ge-btn-lote {
+    background: linear-gradient(135deg, #1d4ed8 0%, #0284c7 100%);
+    color: #ffffff;
+    border: 1px solid #1d4ed8;
+    box-shadow: 0 4px 12px rgba(29, 78, 216, 0.22);
+    animation: fcPopIn 0.18s ease-out;
+}
+#empleados .ge-btn-lote:hover {
+    filter: brightness(1.06);
+    transform: translateY(-1px);
+}
+#empleados .ge-btn-lote .fc-lote-badge {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: 20px;
+    height: 20px;
+    padding: 0 6px;
+    border-radius: 999px;
+    background: rgba(255, 255, 255, 0.24);
+    font-size: 0.75rem;
+    font-weight: 700;
+}
+@keyframes fcPopIn {
+    from { opacity: 0; transform: scale(0.94); }
+    to { opacity: 1; transform: scale(1); }
+}
+
+/* ============================================================================
+   MODAL PRINCIPAL FOTOCHECK INDIVIDUAL
+   ============================================================================ */
+.fc-modal-overlay {
+    position: fixed;
+    inset: 0;
+    z-index: 10500;
+    background: rgba(15, 23, 42, 0.62);
+    backdrop-filter: blur(4px);
+    display: none;
+    align-items: center;
+    justify-content: center;
+    padding: 16px;
+    overflow-y: auto;
+}
+.fc-modal-overlay.abierto {
+    display: flex;
+}
+
+.fc-modal-card {
+    background: #ffffff;
+    border-radius: 18px;
+    width: 100%;
+    max-width: 1060px;
+    max-height: 94vh;
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+    box-shadow: 0 24px 60px rgba(15, 23, 42, 0.34);
+    border: 1px solid #e2e8f0;
+    animation: fcModalIn 0.2s ease-out;
+}
+.fc-modal-card.fc-modal-lote {
+    max-width: 860px;
+}
+@keyframes fcModalIn {
+    from { opacity: 0; transform: translateY(10px) scale(0.98); }
+    to { opacity: 1; transform: translateY(0) scale(1); }
+}
+
+/* Cabecera del modal */
+.fc-modal-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 15px 20px;
+    background: linear-gradient(135deg, #0f294a 0%, #1d5b9b 100%);
+    color: #ffffff;
+    flex-shrink: 0;
+}
+.fc-modal-head-info {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    min-width: 0;
+}
+.fc-head-ico {
+    width: 40px;
+    height: 40px;
+    border-radius: 11px;
+    background: rgba(255, 255, 255, 0.16);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 1.15rem;
+    flex-shrink: 0;
+}
+.fc-modal-head h3 {
+    margin: 0;
+    font-size: 1.05rem;
+    font-weight: 700;
+    color: #ffffff;
+    line-height: 1.25;
+}
+.fc-modal-head p {
+    margin: 2px 0 0;
+    font-size: 0.78rem;
+    color: rgba(255, 255, 255, 0.84);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+.fc-btn-cerrar {
+    width: 34px;
+    height: 34px;
+    border-radius: 10px;
+    border: 1px solid rgba(255, 255, 255, 0.22);
+    background: rgba(255, 255, 255, 0.12);
+    color: #ffffff;
+    font-size: 1.2rem;
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    transition: background 0.15s;
+    flex-shrink: 0;
+}
+.fc-btn-cerrar:hover {
+    background: rgba(255, 255, 255, 0.25);
+}
+
+/* Cuerpo 2 columnas */
+.fc-modal-body {
+    display: grid;
+    grid-template-columns: minmax(0, 1.15fr) minmax(320px, 0.95fr);
+    gap: 0;
+    overflow-y: auto;
+    flex: 1 1 auto;
+    min-height: 0;
+}
+
+/* Columna Izquierda: Vista previa 5.4 x 8.5 cm */
+.fc-preview-pane {
+    background: #f1f5f9;
+    padding: 18px 20px;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: flex-start;
+    border-right: 1px solid #e2e8f0;
+    gap: 12px;
+}
+.fc-preview-toolbar {
+    width: 100%;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    flex-wrap: wrap;
+}
+.fc-dim-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    background: #ffffff;
+    color: #0f3b6c;
+    border: 1px solid #cbd5e1;
+    border-radius: 999px;
+    padding: 4px 11px;
+    font-size: 0.74rem;
+    font-weight: 600;
+}
+.fc-lado-tabs {
+    display: inline-flex;
+    background: #e2e8f0;
+    border-radius: 9px;
+    padding: 3px;
+    gap: 2px;
+}
+.fc-lado-tab {
+    border: none;
+    background: transparent;
+    color: #475569;
+    font-size: 0.74rem;
+    font-weight: 600;
+    padding: 5px 10px;
+    border-radius: 7px;
+    cursor: pointer;
+    transition: all 0.15s;
+}
+.fc-lado-tab.activo {
+    background: #ffffff;
+    color: #0f294a;
+    box-shadow: 0 1px 3px rgba(15, 23, 42, 0.12);
+}
+
+.fc-cards-stage {
+    width: 100%;
+    display: flex;
+    align-items: flex-start;
+    justify-content: center;
+    gap: 16px;
+    flex-wrap: nowrap;
+    padding: 6px 0;
+}
+.fc-card-slot {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 7px;
+    flex: 0 1 258px;
+    min-width: 0;
+}
+.fc-card-slot.oculto {
+    display: none;
+}
+.fc-card-label {
+    font-size: 0.72rem;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.06em;
+    color: #475569;
+}
+.fc-canvas-frame {
+    position: relative;
+    width: 100%;
+    aspect-ratio: 54 / 85;
+    border-radius: 12px;
+    overflow: hidden;
+    background: #ffffff;
+    box-shadow: 0 10px 26px rgba(15, 23, 42, 0.14);
+}
+.fc-canvas-frame canvas {
+    width: 100%;
+    height: 100%;
+    display: block;
+}
+.fc-canvas-frame.fc-arrastrable {
+    cursor: grab;
+    touch-action: none;
+}
+.fc-canvas-frame.fc-arrastrable:active {
+    cursor: grabbing;
+}
+.fc-drag-hint {
+    font-size: 0.73rem;
+    color: #64748b;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    text-align: center;
+}
+
+/* Columna Derecha: Controles */
+.fc-controls-pane {
+    padding: 18px 20px;
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+    overflow-y: auto;
+    background: #ffffff;
+}
+
+.fc-sec-box {
+    border: 1px solid #e2e8f0;
+    border-radius: 12px;
+    padding: 13px 14px;
+    background: #f8fafc;
+}
+.fc-resumen-box {
+    background: #ffffff;
+    border-color: #cbd5e1;
+}
+.fc-datos-auto {
+    display: flex;
+    flex-direction: column;
+    gap: 7px;
+}
+.fc-dato-nombre {
+    font-size: 0.92rem;
+    font-weight: 700;
+    color: #0f294a;
+    letter-spacing: 0.01em;
+}
+.fc-dato-meta {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+}
+.fc-meta-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    font-size: 0.72rem;
+    color: #334155;
+    background: #f1f5f9;
+    border: 1px solid #e2e8f0;
+    border-radius: 999px;
+    padding: 3px 9px;
+}
+.fc-meta-chip i {
+    color: #1d5b9b;
+    font-size: 0.68rem;
+}
+.fc-meta-chip b {
+    font-weight: 600;
+    color: #0f172a;
+}
+.fc-edicion-opcional {
+    margin-top: 11px;
+    padding-top: 10px;
+    border-top: 1px dashed #cbd5e1;
+}
+.fc-ed-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    margin-bottom: 8px;
+    font-size: 0.72rem;
+    font-weight: 600;
+    color: #64748b;
+}
+
+/* Selector de ropa formal */
+.fc-traje-wrap {
+    margin-top: 10px;
+    padding: 10px 11px;
+    border-radius: 10px;
+    background: #ffffff;
+    border: 1px solid #dbeafe;
+}
+.fc-traje-lbl {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    margin-bottom: 7px;
+    font-size: 0.76rem;
+    font-weight: 700;
+    color: #0f294a;
+}
+.fc-traje-lbl small {
+    font-size: 0.69rem;
+    font-weight: 600;
+    color: #16a34a;
+}
+.fc-traje-pills {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+}
+.fc-traje-pill {
+    border: 1px solid #cbd5e1;
+    background: #f8fafc;
+    color: #334155;
+    border-radius: 8px;
+    padding: 5px 10px;
+    font-size: 0.74rem;
+    font-weight: 600;
+    cursor: pointer;
+    transition: all 0.14s;
+    font-family: inherit;
+}
+.fc-traje-pill:hover {
+    border-color: #1d4ed8;
+    color: #1d4ed8;
+    background: #eff6ff;
+}
+.fc-traje-pill.activo {
+    background: #1d4ed8;
+    border-color: #1d4ed8;
+    color: #ffffff;
+    box-shadow: 0 2px 6px rgba(29, 78, 216, 0.25);
+}
+.fc-sec-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    margin-bottom: 10px;
+}
+.fc-sec-title {
+    font-size: 0.8rem;
+    font-weight: 700;
+    color: #0f294a;
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+}
+.fc-estado-foto {
+    font-size: 0.71rem;
+    font-weight: 600;
+    padding: 2px 8px;
+    border-radius: 999px;
+}
+.fc-estado-foto.ok {
+    background: #dcfce7;
+    color: #166534;
+}
+.fc-estado-foto.warn {
+    background: #fef3c7;
+    color: #92400e;
+}
+
+/* Dropzone de foto */
+.fc-dropzone {
+    border: 2px dashed #93c5fd;
+    background: #ffffff;
+    border-radius: 10px;
+    padding: 11px 12px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    cursor: pointer;
+    transition: all 0.16s;
+}
+.fc-dropzone:hover,
+.fc-dropzone.arrastrando {
+    border-color: #1d4ed8;
+    background: #eff6ff;
+}
+.fc-dropzone-txt {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    min-width: 0;
+}
+.fc-dropzone-ico {
+    width: 36px;
+    height: 36px;
+    border-radius: 9px;
+    background: #eff6ff;
+    color: #1d4ed8;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 1rem;
+    flex-shrink: 0;
+}
+.fc-dropzone-txt strong {
+    display: block;
+    font-size: 0.82rem;
+    color: #0f172a;
+}
+.fc-dropzone-txt small {
+    display: block;
+    font-size: 0.72rem;
+    color: #64748b;
+}
+
+.fc-tip-ropa {
+    margin-top: 8px;
+    padding: 7px 10px;
+    border-radius: 8px;
+    background: #ecfeff;
+    border: 1px solid #a5f3fc;
+    color: #155e75;
+    font-size: 0.73rem;
+    line-height: 1.35;
+    display: flex;
+    align-items: flex-start;
+    gap: 7px;
+}
+.fc-tip-ropa i {
+    margin-top: 2px;
+    flex-shrink: 0;
+}
+
+/* Estado de procesamiento IA quitar fondo */
+.fc-bg-status {
+    margin-top: 8px;
+    padding: 7px 10px;
+    border-radius: 8px;
+    font-size: 0.74rem;
+    font-weight: 500;
+    display: none;
+    align-items: center;
+    gap: 8px;
+}
+.fc-bg-status.visible {
+    display: flex;
+}
+.fc-bg-status.cargando {
+    background: #eff6ff;
+    color: #1e40af;
+    border: 1px solid #bfdbfe;
+}
+.fc-bg-status.exito {
+    background: #f0fdf4;
+    color: #166534;
+    border: 1px solid #bbf7d0;
+}
+.fc-bg-status.error {
+    background: #fef2f2;
+    color: #991b1b;
+    border: 1px solid #fecaca;
+}
+
+/* Switches y sliders de foto */
+.fc-foto-opciones {
+    margin-top: 10px;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+}
+.fc-check-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    font-size: 0.78rem;
+    color: #1e293b;
+    font-weight: 500;
+    cursor: pointer;
+}
+.fc-check-row input[type="checkbox"] {
+    width: 16px;
+    height: 16px;
+    accent-color: #1d4ed8;
+    cursor: pointer;
+}
+.fc-slider-row {
+    display: grid;
+    grid-template-columns: 92px 1fr auto;
+    align-items: center;
+    gap: 8px;
+    font-size: 0.75rem;
+    color: #475569;
+}
+.fc-slider-row input[type="range"] {
+    width: 100%;
+    accent-color: #1d4ed8;
+    cursor: pointer;
+}
+.fc-mini-btn {
+    border: 1px solid #cbd5e1;
+    background: #ffffff;
+    color: #334155;
+    border-radius: 7px;
+    padding: 4px 8px;
+    font-size: 0.72rem;
+    font-weight: 600;
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    transition: all 0.14s;
+}
+.fc-mini-btn:hover {
+    border-color: #1d4ed8;
+    color: #1d4ed8;
+    background: #eff6ff;
+}
+
+.fc-guardar-foto-bar {
+    margin-top: 8px;
+    padding-top: 8px;
+    border-top: 1px solid #e2e8f0;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    flex-wrap: wrap;
+}
+
+/* Formulario datos */
+.fc-form-grid {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 9px;
+}
+.fc-campo {
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+}
+.fc-campo.fc-span-2 {
+    grid-column: span 2;
+}
+.fc-campo label {
+    font-size: 0.72rem;
+    font-weight: 600;
+    color: #475569;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+}
+.fc-campo input {
+    border: 1px solid #cbd5e1;
+    background: #ffffff;
+    border-radius: 8px;
+    padding: 7px 10px;
+    font-size: 0.8rem;
+    color: #0f172a;
+    font-family: inherit;
+    transition: border-color 0.15s, box-shadow 0.15s;
+}
+.fc-campo input:focus {
+    outline: none;
+    border-color: #1d4ed8;
+    box-shadow: 0 0 0 3px rgba(29, 78, 216, 0.12);
+}
+
+/* Pie de descargas */
+.fc-modal-foot {
+    padding: 13px 20px;
+    background: #f8fafc;
+    border-top: 1px solid #e2e8f0;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    flex-wrap: wrap;
+    flex-shrink: 0;
+}
+.fc-foot-group {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+}
+.fc-btn {
+    border: 1px solid transparent;
+    border-radius: 9px;
+    padding: 8px 13px;
+    font-size: 0.8rem;
+    font-weight: 600;
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 7px;
+    font-family: inherit;
+    transition: all 0.15s;
+    white-space: nowrap;
+}
+.fc-btn:disabled {
+    opacity: 0.55;
+    cursor: not-allowed;
+}
+.fc-btn-pri {
+    background: linear-gradient(135deg, #1d4ed8 0%, #0284c7 100%);
+    color: #ffffff;
+    box-shadow: 0 3px 10px rgba(29, 78, 216, 0.24);
+}
+.fc-btn-pri:hover:not(:disabled) {
+    filter: brightness(1.06);
+}
+.fc-btn-sec {
+    background: #ffffff;
+    color: #1e293b;
+    border-color: #cbd5e1;
+}
+.fc-btn-sec:hover:not(:disabled) {
+    border-color: #1d4ed8;
+    color: #1d4ed8;
+    background: #eff6ff;
+}
+.fc-btn-ok {
+    background: #16a34a;
+    color: #ffffff;
+}
+.fc-btn-ok:hover:not(:disabled) {
+    background: #15803d;
+}
+
+/* ============================================================================
+   MODAL LOTE DE FOTOCHECKS
+   ============================================================================ */
+.fc-lote-body {
+    padding: 16px 20px;
+    overflow-y: auto;
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    flex: 1 1 auto;
+}
+.fc-lote-bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    flex-wrap: wrap;
+    background: #f8fafc;
+    border: 1px solid #e2e8f0;
+    border-radius: 12px;
+    padding: 11px 14px;
+}
+.fc-lote-lista {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(250px, 1fr));
+    gap: 10px;
+}
+.fc-lote-item {
+    border: 1px solid #e2e8f0;
+    border-radius: 11px;
+    padding: 10px 12px;
+    background: #ffffff;
+    display: flex;
+    align-items: center;
+    gap: 10px;
+}
+.fc-lote-item.sin-foto {
+    border-color: #fde68a;
+    background: #fffbeb;
+}
+.fc-lote-thumb {
+    width: 44px;
+    height: 52px;
+    border-radius: 7px;
+    border: 1px solid #cbd5e1;
+    background: #f1f5f9;
+    object-fit: cover;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    color: #94a3b8;
+    font-size: 1.1rem;
+    flex-shrink: 0;
+    overflow: hidden;
+}
+.fc-lote-thumb img {
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+}
+.fc-lote-info {
+    min-width: 0;
+    flex: 1;
+}
+.fc-lote-info strong {
+    display: block;
+    font-size: 0.79rem;
+    color: #0f172a;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+.fc-lote-info small {
+    display: block;
+    font-size: 0.71rem;
+    color: #64748b;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+.fc-lote-acciones {
+    margin-top: 5px;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+}
+
+/* ============================================================================
+   RESPONSIVE (Tablet & Móvil)
+   ============================================================================ */
+@media (max-width: 920px) {
+    .fc-modal-body {
+        grid-template-columns: 1fr;
+    }
+    .fc-preview-pane {
+        border-right: none;
+        border-bottom: 1px solid #e2e8f0;
+        padding: 14px;
+    }
+    .fc-card-slot {
+        flex: 0 1 210px;
+    }
+    .fc-controls-pane {
+        padding: 14px;
+        overflow-y: visible;
+    }
+}
+
+@media (max-width: 600px) {
+    #empleados .ge-acciones-row {
+        flex-wrap: wrap;
+    }
+    .fc-modal-overlay {
+        padding: 6px;
+    }
+    .fc-modal-card {
+        max-height: 97vh;
+        border-radius: 14px;
+    }
+    .fc-modal-head {
+        padding: 12px 14px;
+    }
+    .fc-cards-stage {
+        gap: 10px;
+    }
+    .fc-card-slot {
+        flex: 0 1 48%;
+    }
+    .fc-form-grid {
+        grid-template-columns: 1fr;
+    }
+    .fc-campo.fc-span-2 {
+        grid-column: span 1;
+    }
+    .fc-modal-foot {
+        padding: 10px 12px;
+        flex-direction: column;
+        align-items: stretch;
+    }
+    .fc-foot-group {
+        width: 100%;
+    }
+    .fc-foot-group .fc-btn {
+        flex: 1 1 auto;
+        font-size: 0.76rem;
+        padding: 9px 10px;
+    }
+}
