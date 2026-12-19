@@ -1,0 +1,3518 @@
+/* =============================================================================
+ * MÓDULO: GESTIÓN DE EQUIPOS MÓVILES Y ACTIVOS TI — TECHDITO
+ * Control integral de celulares, cargadores portátiles, líneas/chips,
+ * asignaciones, actas PDF oficiales, incidencias (Flujo 7 Pasos POL-TI-001),
+ * soporte técnico, descuentos en planilla e integración con Empleados.
+ * ============================================================================= */
+(function () {
+    'use strict';
+
+    const PASOS_ANEXO = [
+        { n: 1, tit: 'Ocurrencia', sub: 'Evento en campo' },
+        { n: 2, tit: 'Notificación', sub: 'Aviso supervisor' },
+        { n: 3, tit: 'Denuncia', sub: 'Comisaría (si aplica)' },
+        { n: 4, tit: 'Declaración', sub: 'Formato incidente' },
+        { n: 5, tit: 'Correo Formal', sub: 'Sistemas + Adm/RRHH' },
+        { n: 6, tit: 'Informe TI', sub: 'Evaluación técnica' },
+        { n: 7, tit: 'Resolución', sub: 'Descuento / Sanción' },
+    ];
+
+    const TIPOS_EQUIPO = {
+        CELULAR: 'Celular',
+        CARGADOR_PORTATIL: 'Cargador Portátil',
+        TABLET: 'Tablet',
+        OTRO: 'Otro TI',
+    };
+
+    const ESTADOS_EQUIPO = {
+        DISPONIBLE: { txt: 'Disponible', cls: 'em-b-ok' },
+        ASIGNADO: { txt: 'Asignado', cls: 'em-b-blue' },
+        EN_CUSTODIA_VACACIONES: { txt: 'Custodia Vacaciones', cls: 'em-b-purple' },
+        EN_SOPORTE: { txt: 'En Soporte TI', cls: 'em-b-amber' },
+        ROBADO: { txt: 'Robado', cls: 'em-b-red' },
+        PERDIDO: { txt: 'Perdido', cls: 'em-b-red' },
+        DE_BAJA: { txt: 'De Baja', cls: 'em-b-gray' },
+    };
+
+    const TIPOS_INC = {
+        DANO_CAMPO: { txt: 'Daño en Campo', cls: 'em-b-amber' },
+        REPARACION: { txt: 'Reparación / Soporte', cls: 'em-b-cyan' },
+        PERDIDA: { txt: 'Pérdida / Extravío', cls: 'em-b-red' },
+        ROBO: { txt: 'Robo / Hurto', cls: 'em-b-red' },
+        INTERVENCION_NO_AUTORIZADA: { txt: 'Intervención No Autorizada', cls: 'em-b-purple' },
+    };
+
+    const ESTADOS_DESC = {
+        NO_APLICA: { txt: 'No aplica', cls: 'em-b-gray' },
+        PENDIENTE: { txt: 'Pendiente RRHH', cls: 'em-b-amber' },
+        EN_PLANILLA: { txt: 'En Planilla', cls: 'em-b-blue' },
+        DESCONTADO: { txt: 'Descontado', cls: 'em-b-ok' },
+        EXONERADO: { txt: 'Exonerado', cls: 'em-b-purple' },
+    };
+
+    const SUBTIPOS_DANO = [
+        ['PANTALLA_ROTA', 'Pantalla rota / quebrada'],
+        ['CAMARA_DANADA', 'Cámara rota / lente dañado'],
+        ['PANTALLA_Y_CAMARA', 'Pantalla y cámara rota'],
+        ['TACTIL_FALLA', 'Falla de táctil / display'],
+        ['BATERIA', 'Batería inflada / falla carga'],
+        ['MOJADO', 'Daño por agua / humedad'],
+        ['PUERTO_CARGA', 'Puerto de carga / placa'],
+        ['CARGADOR_ACCESORIO', 'Cargador / cable / accesorio'],
+        ['ROBO_VIA_PUBLICA', 'Robo / asalto en vía pública'],
+        ['EXTRAVIO', 'Extravío / pérdida en ruta'],
+        ['MANIPULACION_TERCEROS', 'Reparación / intervención no autorizada'],
+        ['OTRO', 'Otro accidente / falla'],
+    ];
+
+    const TIPOS_DOC_ADJ = [
+        ['ACTA_ENTREGA_FIRMADA', 'Acta de Entrega Firmada'],
+        ['ACTA_CAMBIO_FIRMADA', 'Acta de Cambio Firmada'],
+        ['ACTA_DEVOLUCION_FIRMADA', 'Acta de Devolución Firmada'],
+        ['ACTA_CARGADOR_FIRMADA', 'Acta de Cargador Portátil Firmada'],
+        ['DECLARACION_JURADA_FIRMADA', 'Declaración Jurada Firmada'],
+        ['DECLARACION_INCIDENTE_FIRMADA', 'Declaración de Incidente Firmada'],
+        ['DENUNCIA_POLICIAL', 'Denuncia Policial (Comisaría)'],
+        ['FOTO_EVIDENCIA', 'Foto de Evidencia (Daño / Equipo)'],
+        ['FICHA_SOPORTE', 'Ficha de Soporte Técnico Firmada'],
+        ['FICHA_PERDIDA_ROBO', 'Ficha de Pérdida o Robo Firmada'],
+        ['FICHA_VACACIONES', 'Ficha de Custodia Vacaciones Firmada'],
+        ['FICHA_INTERVENCION', 'Ficha de Intervención No Autorizada'],
+        ['INFORME_TECNICO_TI', 'Informe Técnico de TI'],
+        ['COTIZACION_COMPROBANTE', 'Cotización / Boleta de Reparación'],
+        ['OTRO', 'Otro Documento'],
+    ];
+
+    function esc(v) {
+        return String(v == null ? '' : v)
+            .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+            .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+    }
+
+    function normBusq(v) {
+        return String(v == null ? '' : v)
+            .normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
+    }
+
+    function matchBusq(blob, q) {
+        const tokens = normBusq(q).trim().split(/\s+/).filter(Boolean);
+        if (!tokens.length) return true;
+        const h = normBusq(blob);
+        return tokens.every(t => h.includes(t));
+    }
+
+    function fmtSoles(v) {
+        const n = Number(v || 0);
+        return 'S/ ' + n.toLocaleString('es-PE', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+    }
+
+    function fmtFecha(iso) {
+        if (!iso || !iso.includes('-')) return iso || '—';
+        const p = iso.slice(0, 10).split('-');
+        return `${p[2]}/${p[1]}/${p[0]}`;
+    }
+
+    function hoyIso() {
+        const d = new Date();
+        return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+    }
+
+    function tienePermiso(cod) {
+        const p = window.PERMISOS_USUARIO || [];
+        return p.includes(cod);
+    }
+
+    async function api(url, opts) {
+        const resp = await fetch(url, Object.assign({ credentials: 'same-origin' }, opts || {}));
+        const ct = resp.headers.get('content-type') || '';
+        const data = ct.includes('application/json') ? await resp.json() : null;
+        if (!resp.ok) {
+            throw new Error((data && (data.error || data.mensaje)) || `Error HTTP ${resp.status}`);
+        }
+        return data;
+    }
+
+    function toast(msg, tipo) {
+        const t = document.createElement('div');
+        t.className = 'em-toast ' + (tipo || '');
+        t.innerHTML = `<i class="fas ${tipo === 'mal' ? 'fa-circle-exclamation' : 'fa-circle-check'}"></i><span>${esc(msg)}</span>`;
+        document.body.appendChild(t);
+        setTimeout(() => { if (t.parentNode) t.parentNode.removeChild(t); }, 3800);
+    }
+
+    function abrirModal(titulo, icono, cuerpoHtml, botonesHtml, anchoGrande) {
+        const bg = document.createElement('div');
+        bg.className = 'em-modal-bg';
+        bg.innerHTML = `
+            <div class="em-modal ${anchoGrande ? 'wide' : ''}">
+                <div class="em-modal-hd">
+                    <h3><i class="fas ${icono}"></i> ${titulo}</h3>
+                    <button type="button" class="em-modal-x" aria-label="Cerrar"><i class="fas fa-times"></i></button>
+                </div>
+                <div class="em-modal-bd">${cuerpoHtml}</div>
+                <div class="em-modal-ft">${botonesHtml || '<button type="button" class="em-btn em-m-close">Cerrar</button>'}</div>
+            </div>`;
+        const cerrar = () => {
+            if (bg.parentNode) bg.parentNode.removeChild(bg);
+            document.removeEventListener('keydown', onEsc);
+        };
+        const onEsc = (e) => { if (e.key === 'Escape') cerrar(); };
+        bg.querySelector('.em-modal-x').onclick = cerrar;
+        bg.querySelectorAll('.em-m-close').forEach(b => b.onclick = cerrar);
+        bg.addEventListener('click', e => { if (e.target === bg) cerrar(); });
+        document.addEventListener('keydown', onEsc);
+        document.body.appendChild(bg);
+        return { bg, cerrar };
+    }
+
+    function badge(map, key) {
+        const it = map[key] || { txt: key || '—', cls: 'em-b-gray' };
+        return `<span class="em-badge ${it.cls}">${esc(it.txt)}</span>`;
+    }
+
+    // =========================================================================
+    // APLICACIÓN PRINCIPAL DEL MÓDULO
+    // =========================================================================
+    const EM = {
+        listo: false,
+        tab: 'resumen',
+        empleados: [],
+        equipos: [],
+        lineas: [],
+        correos: [],
+        subTabLin: 'lineas',
+        asignaciones: [],
+        incidencias: [],
+        resumen: null,
+        filtros: {
+            eqTipo: '', eqEstado: '', eqQ: '', eqAlerta: false,
+            asEstado: 'ACTIVA', asTipoEq: '', asQ: '',
+            incTipo: '', incEstado: '', incQ: '',
+            descEstado: '', descQ: '',
+            linEstado: '', linQ: '',
+            corEstado: '', corQ: '',
+        },
+
+        puedeGestionar() { return tienePermiso('equipos_moviles.gestionar'); },
+        puedeDescuentos() { return tienePermiso('equipos_moviles.descuentos'); },
+
+        async iniciar() {
+            const root = document.getElementById('em-app');
+            if (!root) return;
+            this.listo = true;
+            this.pintarShell(root);
+            await this.cargarEmpleados();
+            await this.cargarTab(this.tab);
+        },
+
+        async cargarEmpleados() {
+            try {
+                const r = await api('/api/empleados/select');
+                this.empleados = Array.isArray(r) ? r : (r.empleados || []);
+            } catch (_) {
+                this.empleados = [];
+            }
+        },
+
+        pintarShell(root) {
+            const g = this.puedeGestionar();
+            root.innerHTML = `
+                <div class="em-wrap">
+                    <div class="em-cab">
+                        <div class="em-cab-izq">
+                            <div class="em-cab-ico"><i class="fas fa-mobile-screen-button"></i></div>
+                            <div>
+                                <h2 class="em-cab-tit">Gestión de Equipos Móviles</h2>
+                                <p class="em-cab-sub">Celulares corporativos, cargadores portátiles, líneas, actas PDF, soporte TI y descuentos en planilla.</p>
+                            </div>
+                        </div>
+                        <div class="em-cab-acc">
+                            ${g ? `
+                                <button type="button" class="em-btn em-btn-prim" id="em-btn-entregar"><i class="fas fa-hand-holding-heart"></i> Entregar Equipo</button>
+                                <button type="button" class="em-btn em-btn-warn" id="em-btn-incidencia"><i class="fas fa-triangle-exclamation"></i> Reportar Incidencia</button>
+                                <button type="button" class="em-btn" id="em-btn-importar"><i class="fas fa-file-import"></i> Importar Excel</button>
+                            ` : ''}
+                            <a href="/api/equipos_moviles/exportar_excel" class="em-btn"><i class="fas fa-file-excel" style="color:#059669"></i> Exportar</a>
+                            <button type="button" class="em-btn em-btn-ico" id="em-btn-refrescar" title="Actualizar"><i class="fas fa-rotate"></i></button>
+                        </div>
+                    </div>
+
+                    <div class="em-tabs-bar">
+                        <div class="em-tabs" id="em-tabs">
+                            <button type="button" class="em-tab active" data-tab="resumen"><i class="fas fa-chart-pie"></i> Resumen</button>
+                            <button type="button" class="em-tab" data-tab="inventario"><i class="fas fa-mobile-screen"></i> Inventario</button>
+                            <button type="button" class="em-tab" data-tab="asignaciones"><i class="fas fa-file-signature"></i> Asignaciones y Actas</button>
+                            <button type="button" class="em-tab" data-tab="incidencias"><i class="fas fa-screwdriver-wrench"></i> Incidencias y Soporte <span class="em-tab-badge" id="em-b-inc" style="display:none">0</span></button>
+                            <button type="button" class="em-tab" data-tab="descuentos"><i class="fas fa-file-invoice-dollar"></i> Descuentos RRHH <span class="em-tab-badge amber" id="em-b-desc" style="display:none">0</span></button>
+                            <button type="button" class="em-tab" data-tab="lineas"><i class="fas fa-sim-card"></i> Líneas y Correos</button>
+                        </div>
+                    </div>
+
+                    <div id="em-body"></div>
+                </div>
+            `;
+
+            root.querySelectorAll('#em-tabs .em-tab').forEach(btn => {
+                btn.onclick = () => this.cambiarTab(btn.dataset.tab);
+            });
+            const bRef = document.getElementById('em-btn-refrescar');
+            if (bRef) bRef.onclick = () => this.cargarTab(this.tab);
+            const bEnt = document.getElementById('em-btn-entregar');
+            if (bEnt) bEnt.onclick = () => this.modalEntregar();
+            const bInc = document.getElementById('em-btn-incidencia');
+            if (bInc) bInc.onclick = () => this.modalNuevaIncidencia();
+            const bImp = document.getElementById('em-btn-importar');
+            if (bImp) bImp.onclick = () => this.modalImportarExcel();
+        },
+
+        cambiarTab(tab) {
+            this.tab = tab;
+            document.querySelectorAll('#em-tabs .em-tab').forEach(b => {
+                b.classList.toggle('active', b.dataset.tab === tab);
+            });
+            this.cargarTab(tab);
+        },
+
+        async cargarTab(tab) {
+            const body = document.getElementById('em-body');
+            if (!body) return;
+            body.innerHTML = `<div class="em-card"><div class="em-vacio"><i class="fas fa-circle-notch fa-spin" style="color:#0891b2"></i><b>Cargando información...</b></div></div>`;
+            try {
+                if (tab === 'resumen') await this.renderResumen(body);
+                else if (tab === 'inventario') await this.renderInventario(body);
+                else if (tab === 'asignaciones') await this.renderAsignaciones(body);
+                else if (tab === 'incidencias') await this.renderIncidencias(body);
+                else if (tab === 'descuentos') await this.renderDescuentos(body);
+                else if (tab === 'lineas') await this.renderLineas(body);
+            } catch (e) {
+                body.innerHTML = `<div class="em-alert-banner"><i class="fas fa-circle-exclamation"></i><div><b>Error al cargar:</b> ${esc(e.message)}</div></div>`;
+            }
+        },
+
+        actualizarBadges(k) {
+            const bInc = document.getElementById('em-b-inc');
+            const bDesc = document.getElementById('em-b-desc');
+            if (bInc) {
+                bInc.textContent = k.incidencias_abiertas || 0;
+                bInc.style.display = k.incidencias_abiertas > 0 ? 'inline-block' : 'none';
+            }
+            if (bDesc) {
+                bDesc.textContent = k.descuentos_pendientes_count || 0;
+                bDesc.style.display = k.descuentos_pendientes_count > 0 ? 'inline-block' : 'none';
+            }
+        },
+
+        // =====================================================================
+        // TAB 1: RESUMEN / DASHBOARD
+        // =====================================================================
+        async renderResumen(body) {
+            const d = await api('/api/equipos_moviles/resumen');
+            this.resumen = d;
+            const k = d.kpis;
+            this.actualizarBadges(k);
+
+            const cesados = d.cesados_sin_devolver || [];
+            const alertaCesadosHtml = cesados.length ? `
+                <div class="em-alert-banner">
+                    <i class="fas fa-user-slash"></i>
+                    <div style="flex:1">
+                        <b>¡Atención! ${cesados.length} colaborador(es) cesado(s) todavía figuran con equipo activo sin devolver:</b>
+                        <div style="margin-top:8px;display:flex;flex-direction:column;gap:6px">
+                            ${cesados.slice(0, 8).map(c => `
+                                <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;background:#fff;padding:7px 10px;border-radius:8px;border:1px solid #fecaca">
+                                    <div>
+                                        <b>${esc(c.colaborador)}</b> (${esc(c.dni)}) · <span class="em-badge em-b-red">${esc(c.estado_empleado)}</span>
+                                        <span class="em-sub">${esc(c.equipo)} · IMEI/Serie: ${esc(c.imei_serie)} ${c.linea ? '· Línea: ' + esc(c.linea) : ''}</span>
+                                    </div>
+                                    ${this.puedeGestionar() ? `<button type="button" class="em-btn em-btn-sm em-btn-bad em-dev-rap" data-asig="${c.asignacion_id}"><i class="fas fa-rotate-left"></i> Registrar Devolución</button>` : ''}
+                                </div>
+                            `).join('')}
+                        </div>
+                    </div>
+                </div>` : '';
+
+            // Integración 3: Auditoría POL-TI-001 (Discrepancias de modelo / GPS activo en robados o cesados)
+            const discs = d.discrepancias_monitoreo || [];
+            const alertaMonHtml = (discs.length || k.equipos_en_modo_robo > 0) ? `
+                <div class="em-alert-banner ${discs.some(x => x.tipo_alerta !== 'MODELO_DISTINTO') || k.equipos_en_modo_robo > 0 ? '' : 'amber'}">
+                    <i class="fas fa-satellite-dish"></i>
+                    <div style="flex:1">
+                        <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap">
+                            <b>Auditoría Monitoreo GPS (POL-TI-001): ${discs.length} discrepancia(s) detectada(s)${k.equipos_en_modo_robo > 0 ? ` · ${k.equipos_en_modo_robo} en Modo Robo activo` : ''}</b>
+                            <button type="button" class="em-btn em-btn-sm" id="em-ver-disc-inv"><i class="fas fa-filter"></i> Ver alertas en Inventario</button>
+                        </div>
+                        ${discs.length ? `
+                            <div class="em-mon-list" style="margin-top:8px">
+                                ${discs.slice(0, 8).map((x, idx) => `
+                                    <div class="em-mon-item ${x.tipo_alerta === 'MODELO_DISTINTO' ? 'warn' : 'danger'}">
+                                        <div>
+                                            <b>${esc(x.colaborador)}</b> ${x.area ? `<span class="em-sub" style="display:inline">(${esc(x.area)})</span>` : ''}
+                                            ${x.tipo_alerta === 'MODELO_DISTINTO'
+                                                ? `<span class="em-badge em-b-amber" style="margin-left:6px">OTRO CELULAR EN APP</span>`
+                                                : `<span class="em-badge em-b-red" style="margin-left:6px">GPS ACTIVO EN ${esc(x.estado_equipo || x.estado_empleado || 'INACTIVO')}</span>`}
+                                            ${x.alerta_robo ? '<span class="em-badge em-b-red" style="margin-left:4px">MODO ROBO</span>' : ''}
+                                            <span class="em-sub">Asignado: <b>${esc(x.equipo_asignado)}</b> · App Monitoreo reporta: <b>${esc(x.modelo_app || 'Sin modelo')}</b> ${x.ultimo_contacto ? '· Últ. señal: ' + esc(x.ultimo_contacto) : ''}</span>
+                                        </div>
+                                        <div class="em-acc-row">
+                                            ${x.lat != null && x.lon != null ? `<button type="button" class="em-btn em-btn-sm em-disc-mapa" data-idx="${idx}"><i class="fas fa-map-location-dot" style="color:#0891b2"></i> Mapa</button>` : ''}
+                                        </div>
+                                    </div>
+                                `).join('')}
+                            </div>
+                        ` : ''}
+                    </div>
+                </div>` : '';
+
+            // Integración 6: Sugerencias de Cargador Portátil (Monitoreo — Batería <= 15%)
+            const candsPb = d.candidatos_powerbank || [];
+            const candPbHtml = `
+                <div class="em-card">
+                    <div class="em-card-head">
+                        <h3 class="em-card-tit"><i class="fas fa-battery-quarter" style="color:#d97706"></i> Sugerencias de Cargador Portátil (Monitoreo GPS — Batería ≤ 15%)</h3>
+                        <span class="em-badge ${candsPb.length ? 'em-b-amber' : 'em-b-ok'}">${candsPb.length} colaborador(es) sin Power Bank</span>
+                    </div>
+                    ${candsPb.length ? `
+                        <div class="em-mon-list">
+                            ${candsPb.map(c => `
+                                <div class="em-mon-item ${c.en_vivo_bajo ? 'danger' : 'warn'}">
+                                    <div>
+                                        <b>${esc(c.colaborador)}</b> ${c.dni ? `<span class="em-mono" style="font-size:.73rem;color:#64748b">(${esc(c.dni)})</span>` : ''}
+                                        ${c.en_vivo_bajo ? `<span class="em-badge em-b-red" style="margin-left:6px"><i class="fas fa-bolt"></i> Ahora: ${c.bateria_actual}%</span>` : ''}
+                                        <span class="em-sub">${esc(c.area || 'Sin área')} ${c.equipo_actual ? '· Celular: ' + esc(c.equipo_actual) : ''} · <b>${c.dias_bateria_baja} día(s)</b> con batería baja en 14d (mín. ${c.bateria_min ?? '-'}%)</span>
+                                    </div>
+                                    ${this.puedeGestionar() ? `<button type="button" class="em-btn em-btn-sm em-btn-prim em-pb-asig" data-emp="${c.empleado_id}"><i class="fas fa-battery-full"></i> Asignar Power Bank</button>` : ''}
+                                </div>
+                            `).join('')}
+                        </div>
+                    ` : '<div class="em-vacio" style="padding:18px"><i class="fas fa-battery-full" style="color:#10b981;font-size:1.6rem"></i><b>Sin alertas recurrentes de batería baja</b><p>Los colaboradores con celular que hayan reportado ≤ 15% en Monitoreo sin Power Bank asignado aparecerán aquí.</p></div>'}
+                </div>`;
+
+            const alertaCalidad = (k.alertas_series_genericas > 0 || k.asignaciones_sin_dj > 0) ? `
+                <div class="em-alert-banner amber">
+                    <i class="fas fa-shield-halved"></i>
+                    <div style="flex:1;display:flex;flex-wrap:wrap;gap:14px;align-items:center;justify-content:space-between">
+                        <div>
+                            <b>Alertas de control y trazabilidad:</b>
+                            ${k.asignaciones_sin_dj > 0 ? `<span style="margin-left:8px">• <b>${k.asignaciones_sin_dj}</b> asignación(es) sin Declaración Jurada firmada.</span>` : ''}
+                            ${k.alertas_series_genericas > 0 ? `<span style="margin-left:8px">• <b>${k.alertas_series_genericas}</b> equipo(s) con código de modelo/EAN en lugar de serie real.</span>` : ''}
+                        </div>
+                        <button type="button" class="em-btn em-btn-sm" id="em-ver-alertas-inv">Revisar inventario</button>
+                    </div>
+                </div>` : '';
+
+            const marcas = d.por_marca_celular || [];
+            const maxMarca = Math.max(1, ...marcas.map(m => m[1]));
+            const incTipos = Object.entries(d.por_tipo_incidencia || {});
+            const maxInc = Math.max(1, ...incTipos.map(x => x[1]));
+
+            body.innerHTML = `
+                <div class="em-kpis">
+                    <div class="em-kpi">
+                        <div class="em-kpi-ico blue"><i class="fas fa-mobile-screen-button"></i></div>
+                        <div class="em-kpi-info">
+                            <div class="em-kpi-lbl">Celulares</div>
+                            <div class="em-kpi-val">${k.celulares_total}</div>
+                            <div class="em-kpi-sub">${k.celulares_asignados} en uso · ${k.celulares_disponibles} disp. · ${k.celulares_soporte} soporte</div>
+                        </div>
+                    </div>
+                    <div class="em-kpi">
+                        <div class="em-kpi-ico cyan"><i class="fas fa-battery-full"></i></div>
+                        <div class="em-kpi-info">
+                            <div class="em-kpi-lbl">Cargadores Portátiles</div>
+                            <div class="em-kpi-val">${k.powerbanks_total}</div>
+                            <div class="em-kpi-sub">${k.powerbanks_asignados} asignados · ${k.powerbanks_disponibles} en stock</div>
+                        </div>
+                    </div>
+                    <div class="em-kpi">
+                        <div class="em-kpi-ico green"><i class="fas fa-sim-card"></i></div>
+                        <div class="em-kpi-info">
+                            <div class="em-kpi-lbl">Líneas Empresariales</div>
+                            <div class="em-kpi-val">${k.lineas_total}</div>
+                            <div class="em-kpi-sub">${k.lineas_asignadas} activas · ${k.lineas_bloqueadas} bloqueadas</div>
+                        </div>
+                    </div>
+                    <div class="em-kpi">
+                        <div class="em-kpi-ico amber"><i class="fas fa-screwdriver-wrench"></i></div>
+                        <div class="em-kpi-info">
+                            <div class="em-kpi-lbl">Incidencias / Soporte</div>
+                            <div class="em-kpi-val">${k.incidencias_abiertas} <span style="font-size:.82rem;color:#64748b;font-weight:500">/ ${k.incidencias_total}</span></div>
+                            <div class="em-kpi-sub">Costo reparaciones: ${fmtSoles(k.costo_reparaciones)}</div>
+                        </div>
+                    </div>
+                    <div class="em-kpi">
+                        <div class="em-kpi-ico red"><i class="fas fa-file-invoice-dollar"></i></div>
+                        <div class="em-kpi-info">
+                            <div class="em-kpi-lbl">Descuentos Planilla</div>
+                            <div class="em-kpi-val">${fmtSoles(k.descuentos_aplicados_monto)}</div>
+                            <div class="em-kpi-sub">${k.descuentos_pendientes_count} pend. (${fmtSoles(k.descuentos_pendientes_monto)})</div>
+                        </div>
+                    </div>
+                    <div class="em-kpi">
+                        <div class="em-kpi-ico purple"><i class="fas fa-umbrella-beach"></i></div>
+                        <div class="em-kpi-info">
+                            <div class="em-kpi-lbl">Custodia / Baja</div>
+                            <div class="em-kpi-val">${k.celulares_vacaciones} / ${k.celulares_robados_perdidos}</div>
+                            <div class="em-kpi-sub">Vacaciones · Robados/Perdidos</div>
+                        </div>
+                    </div>
+                </div>
+
+                ${alertaCesadosHtml}
+                ${alertaMonHtml}
+                ${alertaCalidad}
+
+                <div class="em-dash-grid">
+                    <div class="em-card">
+                        <div class="em-card-head">
+                            <h3 class="em-card-tit"><i class="fas fa-ranking-star"></i> Flota de Celulares por Marca</h3>
+                        </div>
+                        ${marcas.length ? marcas.map(([m, c]) => `
+                            <div class="em-bar-row">
+                                <span class="em-bar-lbl">${esc(m)}</span>
+                                <div class="em-bar-track"><div class="em-bar-fill" style="width:${Math.round((c / maxMarca) * 100)}%"></div></div>
+                                <span class="em-bar-num">${c}</span>
+                            </div>
+                        `).join('') : '<div class="em-vacio"><i class="fas fa-mobile-screen"></i><b>Aún no hay celulares cargados</b><p>Usa "Importar Excel" para migrar tu archivo o crea equipos manualmente.</p></div>'}
+                    </div>
+
+                    <div class="em-card">
+                        <div class="em-card-head">
+                            <h3 class="em-card-tit"><i class="fas fa-shield-cat"></i> Incidencias por Categoría (POL-TI-001)</h3>
+                        </div>
+                        ${incTipos.length ? incTipos.map(([t, c]) => `
+                            <div class="em-bar-row">
+                                <span class="em-bar-lbl">${esc((TIPOS_INC[t] && TIPOS_INC[t].txt) || t)}</span>
+                                <div class="em-bar-track"><div class="em-bar-fill" style="width:${Math.round((c / maxInc) * 100)}%;background:linear-gradient(90deg,#f59e0b,#ef4444)"></div></div>
+                                <span class="em-bar-num">${c}</span>
+                            </div>
+                        `).join('') : '<div class="em-vacio"><i class="fas fa-circle-check" style="color:#10b981"></i><b>Sin incidencias registradas</b><p>Todo daño en campo, robo, pérdida o reparación aparecerá aquí con su flujo de 7 pasos.</p></div>'}
+                    </div>
+                </div>
+
+                ${candPbHtml}
+
+                <div class="em-card">
+                    <div class="em-card-head">
+                        <h3 class="em-card-tit"><i class="fas fa-diagram-project"></i> Flujo Oficial de Incidencias (Anexo I — POL-TI-001)</h3>
+                        <span style="font-size:.76rem;color:#64748b">Trazabilidad completa desde el reporte en campo hasta el descuento en planilla</span>
+                    </div>
+                    <div class="em-steps-full">
+                        ${PASOS_ANEXO.map(p => `
+                            <div class="em-step-box done" style="cursor:default">
+                                <strong>PASO ${p.n}: ${esc(p.tit)}</strong>
+                                <span>${esc(p.sub)}</span>
+                            </div>
+                        `).join('')}
+                    </div>
+                </div>
+            `;
+
+            body.querySelectorAll('.em-dev-rap').forEach(btn => {
+                btn.onclick = () => this.modalDevolver(Number(btn.dataset.asig));
+            });
+            const bAl = document.getElementById('em-ver-alertas-inv');
+            if (bAl) bAl.onclick = () => { this.filtros.eqAlerta = true; this.cambiarTab('inventario'); };
+            const bDisc = document.getElementById('em-ver-disc-inv');
+            if (bDisc) bDisc.onclick = () => { this.filtros.eqAlerta = true; this.cambiarTab('inventario'); };
+            body.querySelectorAll('.em-disc-mapa').forEach(btn => {
+                btn.onclick = () => {
+                    const item = discs[Number(btn.dataset.idx)];
+                    if (item) this.modalMapaEquipo({
+                        codigo_interno: item.equipo_codigo || 'GPS',
+                        marca_modelo: item.equipo_asignado,
+                        titular: item.colaborador,
+                        monitoreo: {
+                            lat: item.lat, lon: item.lon, estado: item.estado_gps,
+                            ultimo_contacto: item.ultimo_contacto, modelo_app: item.modelo_app,
+                            alerta: item.alerta_robo,
+                        },
+                    });
+                };
+            });
+            body.querySelectorAll('.em-pb-asig').forEach(btn => {
+                btn.onclick = () => this.modalEntregar(null, Number(btn.dataset.emp), 'CARGADOR_PORTATIL');
+            });
+        },
+
+        // =====================================================================
+        // TAB 2: INVENTARIO DE EQUIPOS
+        // =====================================================================
+        async renderInventario(body) {
+            const f = this.filtros;
+            const qs = new URLSearchParams();
+            if (f.eqTipo) qs.set('tipo', f.eqTipo);
+            if (f.eqEstado) qs.set('estado', f.eqEstado);
+            if (f.eqAlerta) qs.set('solo_alerta', '1');
+            const d = await api(`/api/equipos_moviles/equipos?${qs.toString()}`);
+            this.equipos = d.equipos || [];
+
+            body.innerHTML = `
+                <div class="em-barra">
+                    <div class="em-campo">
+                        <label>Tipo de Equipo</label>
+                        <select class="em-sel" id="em-f-eq-tipo">
+                            <option value="">Todos</option>
+                            ${Object.entries(TIPOS_EQUIPO).map(([k, v]) => `<option value="${k}" ${f.eqTipo === k ? 'selected' : ''}>${v}</option>`).join('')}
+                        </select>
+                    </div>
+                    <div class="em-campo">
+                        <label>Estado</label>
+                        <select class="em-sel" id="em-f-eq-est">
+                            <option value="">Todos</option>
+                            ${Object.entries(ESTADOS_EQUIPO).map(([k, v]) => `<option value="${k}" ${f.eqEstado === k ? 'selected' : ''}>${v.txt}</option>`).join('')}
+                        </select>
+                    </div>
+                    <div class="em-campo grow">
+                        <label>Buscar en vivo (IMEI, serie, marca, modelo, titular, DNI, línea)</label>
+                        <input type="search" class="em-inp" id="em-f-eq-q" value="${esc(f.eqQ)}" placeholder="Escribe cualquier letra, IMEI, modelo, DNI...">
+                    </div>
+                    <label style="display:inline-flex;align-items:center;gap:6px;font-size:.79rem;font-weight:600;color:#b45309;height:37px;cursor:pointer">
+                        <input type="checkbox" id="em-f-eq-al" ${f.eqAlerta ? 'checked' : ''}> Solo alertas
+                    </label>
+                    ${this.puedeGestionar() ? `<button type="button" class="em-btn em-btn-ok" id="em-btn-nuevo-eq"><i class="fas fa-plus"></i> Nuevo Equipo</button>` : ''}
+                </div>
+
+                <div class="em-table-wrap" id="em-eq-wrap"></div>
+            `;
+
+            const wrap = document.getElementById('em-eq-wrap');
+            const pintarTabla = () => {
+                const q = this.filtros.eqQ || '';
+                const filtrados = this.equipos.filter(e => {
+                    const monMod = (e.monitoreo && e.monitoreo.modelo_app) || '';
+                    const corsTxt = (e.correos_activos || []).map(c => c.correo).join(' ');
+                    const blob = `${e.codigo_interno} ${e.marca_modelo} ${e.especificaciones} ${e.imei1} ${e.imei2} ${e.numero_serie} ${e.titular} ${e.ultimo_titular || ''} ${e.titular_dni} ${e.linea_numero} ${e.titular_area} ${e.correo_corporativo} ${corsTxt} ${monMod}`;
+                    return matchBusq(blob, q);
+                });
+
+                wrap.innerHTML = filtrados.length ? `
+                    <table class="em-table">
+                        <thead>
+                            <tr>
+                                <th>Código / Tipo (${filtrados.length})</th>
+                                <th>Marca y Modelo</th>
+                                <th>IMEI / Serie</th>
+                                <th>Estado / Condición</th>
+                                <th>Titular Actual y Línea</th>
+                                <th>Monitoreo GPS</th>
+                                <th>Incid.</th>
+                                <th>Acciones</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            ${filtrados.map(e => {
+                                const m = e.monitoreo;
+                                const estGpsTxt = m ? (m.estado === 'en_linea' ? 'En línea' : (m.estado === 'reciente' ? 'Reciente' : 'Sin señal')) : '';
+                                const monHtml = m ? `
+                                    <div class="em-gps-cell">
+                                        <div class="em-gps-row">
+                                            <span class="em-gps-dot ${esc(m.estado || 'sin_senal')}"></span>
+                                            <b>${estGpsTxt}</b>
+                                            ${m.bateria != null ? `<span class="em-bat-pill ${m.bateria <= 15 && !m.cargando ? 'low' : ''}">${m.cargando ? '<i class="fas fa-bolt"></i>' : '<i class="fas fa-battery-half"></i>'} ${m.bateria}%</span>` : ''}
+                                        </div>
+                                        ${m.modelo_app ? `<span class="em-sub" title="Modelo reportado por app TECHDITO">App: <b>${esc(m.modelo_app)}</b></span>` : ''}
+                                        ${m.ultimo_contacto ? `<span class="em-sub">${esc(m.ultimo_contacto)}</span>` : ''}
+                                        <div class="em-gps-row">
+                                            ${m.alerta ? '<span class="em-badge em-b-red">MODO ROBO</span>' : ''}
+                                            ${e.alerta_discrepancia_modelo ? '<span class="em-badge em-b-amber" title="La marca asignada no coincide con el celular de la app">OTRO EQUIPO</span>' : ''}
+                                            ${e.alerta_gps_inactivo ? '<span class="em-badge em-b-red" title="Transmitió GPS en las últimas 24h estando cesado/robado/inactivo">GPS ACTIVO</span>' : ''}
+                                            ${m.lat != null && m.lon != null ? `<button type="button" class="em-btn em-btn-sm em-act-mapa" data-id="${e.id}" style="height:22px;padding:0 7px;font-size:.69rem" title="Ver última ubicación en mapa"><i class="fas fa-map-pin" style="color:#0891b2"></i> Mapa</button>` : ''}
+                                        </div>
+                                    </div>` : (e.tipo === 'CELULAR' ? '<span class="em-sub">Sin app GPS</span>' : '<span class="em-sub">—</span>');
+                                const rowWarn = e.alerta_cesado_sin_devolver || e.alerta_gps_inactivo || (m && m.alerta);
+                                return `
+                                <tr class="${rowWarn ? 'em-row-warn' : ''}">
+                                    <td>
+                                        <b>${esc(e.codigo_interno)}</b>
+                                        <span class="em-sub">${esc(TIPOS_EQUIPO[e.tipo] || e.tipo)}</span>
+                                    </td>
+                                    <td>
+                                        <b>${esc(e.marca_modelo)}</b>
+                                        ${e.especificaciones ? `<span class="em-sub">${esc(e.especificaciones)}</span>` : ''}
+                                        ${e.valor_referencial ? `<span class="em-sub">Ref: ${fmtSoles(e.valor_referencial)}</span>` : ''}
+                                    </td>
+                                    <td class="em-mono">
+                                        ${e.imei1 ? `<div>I1: ${esc(e.imei1)}</div>` : ''}
+                                        ${e.imei2 ? `<div style="color:#64748b">I2: ${esc(e.imei2)}</div>` : ''}
+                                        ${e.numero_serie ? `<div>S/N: ${esc(e.numero_serie)} ${e.alerta_serie_generica ? '<span class="em-badge em-b-amber" title="Código de modelo/EAN en vez de serie única">EAN/Genérico</span>' : ''}</div>` : ''}
+                                    </td>
+                                    <td>
+                                        ${badge(ESTADOS_EQUIPO, e.estado)}
+                                        <span class="em-sub">${esc(e.condicion)}</span>
+                                    </td>
+                                    <td>
+                                        ${e.titular ? `
+                                            <b>${esc(e.titular)}</b>
+                                            ${e.alerta_cesado_sin_devolver ? '<span class="em-badge em-b-red">CESADO SIN DEVOLVER</span>' : ''}
+                                            <span class="em-sub">${esc(e.titular_dni || '')} ${e.titular_area ? '· ' + esc(e.titular_area) : ''} ${e.linea_numero ? '· <i class="fas fa-phone"></i> ' + esc(e.linea_numero) : ''}</span>
+                                            ${(e.correos_activos && e.correos_activos.length) ? `<span class="em-sub" style="color:#0369a1"><i class="fas fa-envelope"></i> ${e.correos_activos.map(c => esc(c.correo)).join(', ')}</span>` : ''}
+                                        ` : (() => {
+                                            const lblSin = e.estado === 'ROBADO'
+                                                ? '<span class="em-sub" style="color:#dc2626;font-weight:600"><i class="fas fa-shield-exclamation"></i> Reportado como robado (fuera de flota)</span>'
+                                                : e.estado === 'PERDIDO'
+                                                    ? '<span class="em-sub" style="color:#dc2626;font-weight:600"><i class="fas fa-circle-question"></i> Reportado como perdido (fuera de flota)</span>'
+                                                    : e.estado === 'EN_SOPORTE'
+                                                        ? '<span class="em-sub" style="color:#d97706;font-weight:600"><i class="fas fa-screwdriver-wrench"></i> En soporte técnico TI</span>'
+                                                        : e.estado === 'DE_BAJA'
+                                                            ? '<span class="em-sub" style="color:#64748b;font-weight:600"><i class="fas fa-ban"></i> Dado de baja</span>'
+                                                            : '<span class="em-sub">En almacén / sin asignar</span>';
+                                            const ultTxt = e.ultimo_titular
+                                                ? `<span class="em-sub">Últ. titular: <b>${esc(e.ultimo_titular)}</b>${e.ultimo_titular_fecha ? ' (' + fmtFecha(e.ultimo_titular_fecha) + ')' : ''}</span>`
+                                                : '';
+                                            const corTxt = (e.correos_activos && e.correos_activos.length)
+                                                ? `<span class="em-sub" style="color:#b45309"><i class="fas fa-envelope-open-text"></i> Correo aún activo: ${e.correos_activos.map(c => esc(c.correo)).join(', ')}</span>`
+                                                : '';
+                                            return lblSin + ultTxt + corTxt;
+                                        })()}
+                                    </td>
+                                    <td>${monHtml}</td>
+                                    <td>
+                                        ${e.incidencias_count > 0 ? `<span class="em-badge em-b-red">${e.incidencias_count}</span>` : '<span style="color:#94a3b8">0</span>'}
+                                    </td>
+                                    <td>
+                                        <div class="em-acc-row">
+                                            <button type="button" class="em-btn em-btn-sm em-act-hist" data-id="${e.id}" title="Ver trazabilidad completa"><i class="fas fa-clock-rotate-left"></i></button>
+                                            ${this.puedeGestionar() ? `
+                                                <button type="button" class="em-btn em-btn-sm em-act-edit" data-id="${e.id}" title="Editar equipo"><i class="fas fa-pen"></i></button>
+                                                ${e.estado === 'DISPONIBLE' ? `<button type="button" class="em-btn em-btn-sm em-btn-prim em-act-ent" data-id="${e.id}" title="Entregar equipo"><i class="fas fa-hand-holding"></i></button>` : ''}
+                                                ${e.estado === 'ASIGNADO' ? `<button type="button" class="em-btn em-btn-sm em-btn-warn em-act-inc" data-id="${e.id}" title="Reportar incidente"><i class="fas fa-triangle-exclamation"></i></button>` : ''}
+                                            ` : ''}
+                                        </div>
+                                    </td>
+                                </tr>`;
+                            }).join('')}
+                        </tbody>
+                    </table>
+                ` : '<div class="em-vacio"><i class="fas fa-mobile-screen"></i><b>No se encontraron equipos</b><p>Prueba otra palabra o ajusta los filtros.</p></div>';
+
+                wrap.querySelectorAll('.em-act-hist').forEach(b => b.onclick = () => this.modalHistorialEquipo(Number(b.dataset.id)));
+                wrap.querySelectorAll('.em-act-edit').forEach(b => b.onclick = () => this.modalEquipo(this.equipos.find(x => x.id === Number(b.dataset.id))));
+                wrap.querySelectorAll('.em-act-ent').forEach(b => b.onclick = () => this.modalEntregar(Number(b.dataset.id)));
+                wrap.querySelectorAll('.em-act-inc').forEach(b => b.onclick = () => this.modalNuevaIncidencia(Number(b.dataset.id)));
+                wrap.querySelectorAll('.em-act-mapa').forEach(b => b.onclick = () => this.modalMapaEquipo(this.equipos.find(x => x.id === Number(b.dataset.id))));
+            };
+
+            const recargar = () => {
+                this.filtros.eqTipo = document.getElementById('em-f-eq-tipo').value;
+                this.filtros.eqEstado = document.getElementById('em-f-eq-est').value;
+                this.filtros.eqAlerta = document.getElementById('em-f-eq-al').checked;
+                this.renderInventario(body);
+            };
+            document.getElementById('em-f-eq-tipo').onchange = recargar;
+            document.getElementById('em-f-eq-est').onchange = recargar;
+            document.getElementById('em-f-eq-al').onchange = recargar;
+            const inpQ = document.getElementById('em-f-eq-q');
+            inpQ.oninput = () => { this.filtros.eqQ = inpQ.value; pintarTabla(); };
+
+            const bNuevo = document.getElementById('em-btn-nuevo-eq');
+            if (bNuevo) bNuevo.onclick = () => this.modalEquipo(null);
+
+            pintarTabla();
+        },
+
+        modalMapaEquipo(eq) {
+            if (!eq || !eq.monitoreo || eq.monitoreo.lat == null || eq.monitoreo.lon == null) {
+                return toast('Este equipo aún no tiene coordenadas GPS registradas en Monitoreo.', 'mal');
+            }
+            const m = eq.monitoreo;
+            const mapId = 'em-mini-map-' + Date.now();
+            const gUrl = `https://www.google.com/maps?q=${m.lat},${m.lon}`;
+            const html = `
+                <div class="em-emp-resumen">
+                    <div class="em-emp-tile"><span>Colaborador</span><b>${esc(eq.titular || '—')}</b></div>
+                    <div class="em-emp-tile"><span>Equipo Inventario</span><b>${esc(eq.marca_modelo || '—')}</b></div>
+                    <div class="em-emp-tile"><span>Modelo App GPS</span><b>${esc(m.modelo_app || '—')}</b></div>
+                    <div class="em-emp-tile"><span>Batería / Señal</span><b>${m.bateria != null ? m.bateria + '%' : '—'} · ${esc(m.ultimo_contacto || '—')}</b></div>
+                </div>
+                ${m.alerta ? '<div class="em-alert-banner"><i class="fas fa-shield-exclamation"></i><div><b>MODO ROBO ACTIVO:</b> El dispositivo está configurado para reportar ubicación GPS cada 20 segundos.</div></div>' : ''}
+                <div id="${mapId}" class="em-gps-map" style="height:340px"></div>
+                <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;font-size:.78rem;color:#475569">
+                    <span class="em-mono">Lat: ${Number(m.lat).toFixed(6)}, Lon: ${Number(m.lon).toFixed(6)} ${m.precision_m ? `(±${m.precision_m} m)` : ''}</span>
+                    <a href="${gUrl}" target="_blank" rel="noopener" class="em-btn em-btn-sm em-btn-prim"><i class="fas fa-arrow-up-right-from-square"></i> Abrir en Google Maps</a>
+                </div>
+            `;
+            abrirModal(`Ubicación GPS — ${esc(eq.codigo_interno || eq.marca_modelo)}`, 'fa-map-location-dot', html, '<button type="button" class="em-btn em-m-close">Cerrar</button>', true);
+            setTimeout(() => {
+                const el = document.getElementById(mapId);
+                if (!el || typeof window.L === 'undefined') return;
+                const map = window.L.map(el).setView([m.lat, m.lon], 16);
+                window.L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 19 }).addTo(map);
+                window.L.marker([m.lat, m.lon]).addTo(map)
+                    .bindPopup(`<b>${esc(eq.titular || eq.marca_modelo)}</b><br>${esc(eq.marca_modelo)}<br>${esc(m.ultimo_contacto || '')}`)
+                    .openPopup();
+                if (m.precision_m && m.precision_m > 0 && m.precision_m < 1000) {
+                    window.L.circle([m.lat, m.lon], { radius: m.precision_m, color: m.alerta ? '#ef4444' : '#0891b2', fillOpacity: 0.14 }).addTo(map);
+                }
+            }, 60);
+        },
+
+        // =====================================================================
+        // TAB 3: ASIGNACIONES Y ACTAS
+        // =====================================================================
+        async renderAsignaciones(body) {
+            const f = this.filtros;
+            const qs = new URLSearchParams();
+            if (f.asEstado) qs.set('estado', f.asEstado);
+            if (f.asTipoEq) qs.set('tipo_equipo', f.asTipoEq);
+            const d = await api(`/api/equipos_moviles/asignaciones?${qs.toString()}`);
+            this.asignaciones = d.asignaciones || [];
+
+            const estMap = {
+                ACTIVA: { txt: 'Activa', cls: 'em-b-ok' },
+                EN_VACACIONES: { txt: 'Custodia Vacaciones', cls: 'em-b-purple' },
+                DEVUELTA: { txt: 'Devuelta', cls: 'em-b-gray' },
+                CAMBIADA: { txt: 'Cambiada', cls: 'em-b-blue' },
+                CERRADA_INCIDENTE: { txt: 'Cerrada x Incidente', cls: 'em-b-red' },
+            };
+
+            const agrupar = (f.asEstado === 'ACTIVA' || f.asEstado === 'EN_VACACIONES');
+
+            body.innerHTML = `
+                <div class="em-barra">
+                    <div class="em-campo">
+                        <label>Estado Asignación</label>
+                        <select class="em-sel" id="em-f-as-est">
+                            <option value="">Todas</option>
+                            <option value="ACTIVA" ${f.asEstado === 'ACTIVA' ? 'selected' : ''}>Activas (agrupado por colaborador)</option>
+                            <option value="EN_VACACIONES" ${f.asEstado === 'EN_VACACIONES' ? 'selected' : ''}>En Custodia Vacaciones</option>
+                            <option value="DEVUELTA" ${f.asEstado === 'DEVUELTA' ? 'selected' : ''}>Devueltas</option>
+                            <option value="CAMBIADA" ${f.asEstado === 'CAMBIADA' ? 'selected' : ''}>Cambiadas</option>
+                            <option value="CERRADA_INCIDENTE" ${f.asEstado === 'CERRADA_INCIDENTE' ? 'selected' : ''}>Cerradas por Incidente</option>
+                        </select>
+                    </div>
+                    <div class="em-campo">
+                        <label>Tipo de Equipo</label>
+                        <select class="em-sel" id="em-f-as-teq">
+                            <option value="">Todos</option>
+                            <option value="CELULAR" ${f.asTipoEq === 'CELULAR' ? 'selected' : ''}>Celular</option>
+                            <option value="CARGADOR_PORTATIL" ${f.asTipoEq === 'CARGADOR_PORTATIL' ? 'selected' : ''}>Cargador Portátil</option>
+                        </select>
+                    </div>
+                    <div class="em-campo grow">
+                        <label>Buscar en vivo por colaborador, DNI, acta, IMEI, línea</label>
+                        <input type="search" class="em-inp" id="em-f-as-q" value="${esc(f.asQ)}" placeholder="Escribe cualquier letra, nombre, DNI, IMEI...">
+                    </div>
+                </div>
+
+                <div class="em-table-wrap" id="em-as-wrap"></div>
+            `;
+
+            const wrap = document.getElementById('em-as-wrap');
+            const pintarTabla = () => {
+                const q = this.filtros.asQ || '';
+                const base = this.asignaciones.filter(a => {
+                    const blob = `${a.codigo_acta} ${a.colaborador} ${a.dni} ${a.area} ${a.equipo_marca_modelo} ${a.equipo_imei} ${a.equipo_serie} ${a.linea_numero} ${a.motivo}`;
+                    return matchBusq(blob, q);
+                });
+
+                if (!base.length) {
+                    wrap.innerHTML = '<div class="em-vacio"><i class="fas fa-file-signature"></i><b>Sin asignaciones coincidentes</b><p>Prueba otra palabra o ajusta el filtro de estado.</p></div>';
+                    return;
+                }
+
+                if (agrupar) {
+                    const grupos = [];
+                    const mapaG = new Map();
+                    base.forEach(a => {
+                        const key = a.empleado_id ? `E:${a.empleado_id}` : (a.dni ? `D:${a.dni}` : `N:${(a.colaborador || '').toUpperCase()}`);
+                        if (!mapaG.has(key)) {
+                            mapaG.set(key, {
+                                key, rep: a, colaborador: a.colaborador, dni: a.dni, area: a.area,
+                                alerta_cesado: a.alerta_cesado, es_externo: a.es_externo,
+                                historial_titular_total: a.historial_titular_total || 1, equipos: [],
+                            });
+                            grupos.push(mapaG.get(key));
+                        }
+                        const g = mapaG.get(key);
+                        g.equipos.push(a);
+                        if (a.alerta_cesado) g.alerta_cesado = true;
+                        if ((a.historial_titular_total || 0) > g.historial_titular_total) g.historial_titular_total = a.historial_titular_total;
+                    });
+                    const prioTipo = t => (t === 'CELULAR' ? 0 : (t === 'TABLET' ? 1 : (t === 'CARGADOR_PORTATIL' ? 2 : 3)));
+                    grupos.forEach(g => {
+                        g.equipos.sort((x, y) => prioTipo(x.equipo_tipo) - prioTipo(y.equipo_tipo) || y.id - x.id);
+                        g.rep = g.equipos[0];
+                    });
+                    grupos.sort((x, y) => (x.colaborador || '').localeCompare(y.colaborador || '', 'es'));
+
+                    wrap.innerHTML = `
+                        <table class="em-table em-table-grouped">
+                            <thead>
+                                <tr>
+                                    <th style="width:270px">Colaborador / Área (${grupos.length})</th>
+                                    <th>Equipos Activos Asignados (Celular + Cargador Portátil), Actas y Acciones</th>
+                                </tr>
+                            </thead>
+                            <tbody>
+                                ${grupos.map(g => {
+                                    const nCel = g.equipos.filter(x => x.equipo_tipo === 'CELULAR').length;
+                                    const nPb = g.equipos.filter(x => x.equipo_tipo === 'CARGADOR_PORTATIL').length;
+                                    return `
+                                    <tr class="${g.alerta_cesado ? 'em-row-warn' : ''}">
+                                        <td style="vertical-align:top">
+                                            <b>${esc(g.colaborador)}</b>
+                                            ${g.alerta_cesado ? '<span class="em-badge em-b-red">CESADO</span>' : ''}
+                                            ${g.es_externo ? '<span class="em-badge em-b-cyan">EXTERNO</span>' : ''}
+                                            <span class="em-sub">${esc(g.dni)} ${g.area ? '· ' + esc(g.area) : ''}</span>
+                                            <div style="display:flex;gap:4px;flex-wrap:wrap;margin-top:5px">
+                                                ${nCel ? `<span class="em-badge em-b-blue"><i class="fas fa-mobile-screen-button"></i> ${nCel} Cel.</span>` : ''}
+                                                ${nPb ? `<span class="em-badge em-b-cyan"><i class="fas fa-battery-full"></i> ${nPb} Power Bank</span>` : ''}
+                                            </div>
+                                            <button type="button" class="em-btn em-btn-sm em-as-histtit" data-id="${g.rep.id}" style="margin-top:6px;height:25px;font-size:.7rem;color:#0891b2;border-color:#bae6fd;background:#f0f9ff" title="Ver y editar trazabilidad, fechas y PDF físicos de este colaborador">
+                                                <i class="fas fa-timeline"></i> ${g.historial_titular_total > 1 ? `Historial / Trazabilidad (${g.historial_titular_total} equipos)` : 'Trazabilidad y PDF (1 equipo)'}
+                                            </button>
+                                        </td>
+                                        <td>
+                                            <div class="em-as-eq-stack">
+                                                ${g.equipos.map(a => {
+                                                    const esPb = a.equipo_tipo === 'CARGADOR_PORTATIL';
+                                                    return `
+                                                    <div class="em-as-eq-item ${esPb ? 'is-pb' : 'is-cel'}">
+                                                        <div class="em-as-eq-main">
+                                                            <div class="em-as-eq-ico ${esPb ? 'pb' : ''}">
+                                                                <i class="fas ${esPb ? 'fa-battery-full' : 'fa-mobile-screen-button'}"></i>
+                                                            </div>
+                                                            <div style="min-width:0;flex:1">
+                                                                <div class="em-as-eq-tit">
+                                                                    <b>${esc(a.equipo_marca_modelo)}</b>
+                                                                    <span class="em-badge ${esPb ? 'em-b-cyan' : 'em-b-blue'}">${esc(TIPOS_EQUIPO[a.equipo_tipo] || a.equipo_tipo)}</span>
+                                                                    <span class="em-mono" style="font-size:.71rem;color:#64748b">${esc(a.codigo_acta)} · ${fmtFecha(a.fecha_entrega)}</span>
+                                                                </div>
+                                                                <span class="em-sub em-mono">${esc(a.equipo_imei || a.equipo_serie || '—')} ${a.linea_numero ? '· <i class="fas fa-phone"></i> ' + esc(a.linea_numero) : ''}</span>
+                                                                ${(a.correos_activos && a.correos_activos.length) ? `<span class="em-sub" style="color:#0369a1"><i class="fas fa-envelope"></i> ${a.correos_activos.map(c => esc(c.correo)).join(', ')}</span>` : ''}
+                                                                ${a.equipo_anterior_desc ? `<span class="em-sub" style="color:#0e7490"><i class="fas fa-arrow-turn-up"></i> Reemplazó a: ${esc(a.equipo_anterior_desc)}</span>` : ''}
+                                                            </div>
+                                                        </div>
+                                                        <div class="em-as-eq-meta">
+                                                            ${badge(estMap, a.estado)}
+                                                            ${a.declaracion_jurada_firmada
+                                                                ? '<span class="em-badge em-b-ok"><i class="fas fa-check"></i> DJ Firmada</span>'
+                                                                : `<span class="em-badge em-b-amber" style="cursor:pointer" title="Clic para marcar Declaración Jurada firmada" data-dj="${a.id}"><i class="fas fa-clock"></i> DJ Pendiente</span>`}
+                                                        </div>
+                                                        <div class="em-acc-row">
+                                                            <button type="button" class="em-btn em-btn-sm em-as-pdfs" data-id="${a.id}" title="Generar Actas PDF oficiales"><i class="fas fa-file-pdf" style="color:#dc2626"></i> Actas</button>
+                                                            <button type="button" class="em-btn em-btn-sm em-as-doc" data-id="${a.id}" title="Adjuntar acta firmada"><i class="fas fa-paperclip"></i> ${a.docs_count || 0}</button>
+                                                            ${this.puedeGestionar() && a.estado === 'ACTIVA' ? `
+                                                                <button type="button" class="em-btn em-btn-sm em-as-camb" data-id="${a.id}" title="Cambiar este ${esPb ? 'cargador portátil' : 'celular'}"><i class="fas fa-right-left"></i></button>
+                                                                <button type="button" class="em-btn em-btn-sm em-as-vac" data-id="${a.id}" title="Custodia temporal por vacaciones"><i class="fas fa-umbrella-beach"></i></button>
+                                                                <button type="button" class="em-btn em-btn-sm em-btn-bad em-as-dev" data-id="${a.id}" title="Registrar devolución"><i class="fas fa-rotate-left"></i></button>
+                                                            ` : ''}
+                                                            ${this.puedeGestionar() && a.estado === 'EN_VACACIONES' ? `
+                                                                <button type="button" class="em-btn em-btn-sm em-btn-ok em-as-retvac" data-id="${a.id}"><i class="fas fa-undo"></i> Reentregar</button>
+                                                            ` : ''}
+                                                        </div>
+                                                    </div>`;
+                                                }).join('')}
+                                            </div>
+                                        </td>
+                                    </tr>`;
+                                }).join('')}
+                            </tbody>
+                        </table>`;
+                } else {
+                    wrap.innerHTML = `
+                        <table class="em-table">
+                            <thead>
+                                <tr>
+                                    <th>Acta / Fecha (${base.length})</th>
+                                    <th>Colaborador / Área</th>
+                                    <th>Equipo y Línea</th>
+                                    <th>Estado / Decl. Jurada</th>
+                                    <th>Actas PDF y Adjuntos</th>
+                                    <th>Acciones</th>
+                                </tr>
+                            </thead>
+                            <tbody>
+                                ${base.map(a => `
+                                    <tr class="${a.alerta_cesado ? 'em-row-warn' : ''}">
+                                        <td>
+                                            <b>${esc(a.codigo_acta)}</b>
+                                            <span class="em-sub">${esc(a.tipo_movimiento)} · ${fmtFecha(a.fecha_entrega)}</span>
+                                            ${a.fecha_devolucion ? `<span class="em-sub">Dev: ${fmtFecha(a.fecha_devolucion)}</span>` : ''}
+                                        </td>
+                                        <td>
+                                            <b>${esc(a.colaborador)}</b>
+                                            ${a.alerta_cesado ? '<span class="em-badge em-b-red">CESADO</span>' : ''}
+                                            ${a.es_externo ? '<span class="em-badge em-b-cyan">EXTERNO</span>' : ''}
+                                            <span class="em-sub">${esc(a.dni)} ${a.area ? '· ' + esc(a.area) : ''}</span>
+                                            <button type="button" class="em-btn em-btn-sm em-as-histtit" data-id="${a.id}" style="margin-top:4px;height:24px;font-size:.7rem;color:#0891b2;border-color:#bae6fd;background:#f0f9ff" title="Ver y editar trazabilidad, fechas y PDF físicos de este colaborador">
+                                                <i class="fas fa-timeline"></i> ${a.historial_titular_total > 1 ? `Historial / Trazabilidad (${a.historial_titular_total} equipos)` : 'Trazabilidad y PDF (1 equipo)'}
+                                            </button>
+                                        </td>
+                                        <td>
+                                            <b>${esc(a.equipo_marca_modelo)}</b> <span class="em-badge em-b-gray">${esc(TIPOS_EQUIPO[a.equipo_tipo] || a.equipo_tipo)}</span>
+                                            <span class="em-sub em-mono">${esc(a.equipo_imei || a.equipo_serie)} ${a.linea_numero ? '· 📱 ' + esc(a.linea_numero) : ''}</span>
+                                            ${a.equipo_anterior_desc ? `<span class="em-sub" style="color:#0e7490"><i class="fas fa-arrow-turn-up"></i> Reemplazó a: ${esc(a.equipo_anterior_desc)}</span>` : ''}
+                                            ${a.motivo ? `<span class="em-sub">${esc(a.motivo)}</span>` : ''}
+                                        </td>
+                                        <td>
+                                            ${badge(estMap, a.estado)}
+                                            <div style="margin-top:4px">
+                                                ${a.declaracion_jurada_firmada
+                                                    ? '<span class="em-badge em-b-ok"><i class="fas fa-check"></i> DJ Firmada</span>'
+                                                    : `<span class="em-badge em-b-amber" style="cursor:pointer" title="Clic para marcar Declaración Jurada firmada" data-dj="${a.id}"><i class="fas fa-clock"></i> DJ Pendiente</span>`}
+                                            </div>
+                                        </td>
+                                        <td>
+                                            <div class="em-acc-row">
+                                                <button type="button" class="em-btn em-btn-sm em-as-pdfs" data-id="${a.id}" title="Generar Actas PDF oficiales"><i class="fas fa-file-pdf" style="color:#dc2626"></i> Actas PDF</button>
+                                                <button type="button" class="em-btn em-btn-sm em-as-doc" data-id="${a.id}" title="Adjuntar acta firmada"><i class="fas fa-paperclip"></i> ${a.docs_count || 0}</button>
+                                            </div>
+                                        </td>
+                                        <td>
+                                            <div class="em-acc-row">
+                                                ${this.puedeGestionar() && a.estado === 'ACTIVA' ? `
+                                                    <button type="button" class="em-btn em-btn-sm em-as-camb" data-id="${a.id}" title="Cambiar por otro equipo (Acta de Cambio)"><i class="fas fa-right-left"></i></button>
+                                                    <button type="button" class="em-btn em-btn-sm em-as-vac" data-id="${a.id}" title="Custodia temporal por vacaciones"><i class="fas fa-umbrella-beach"></i></button>
+                                                    <button type="button" class="em-btn em-btn-sm em-btn-bad em-as-dev" data-id="${a.id}" title="Registrar devolución"><i class="fas fa-rotate-left"></i></button>
+                                                ` : ''}
+                                                ${this.puedeGestionar() && a.estado === 'EN_VACACIONES' ? `
+                                                    <button type="button" class="em-btn em-btn-sm em-btn-ok em-as-retvac" data-id="${a.id}"><i class="fas fa-undo"></i> Reentregar</button>
+                                                ` : ''}
+                                            </div>
+                                        </td>
+                                    </tr>
+                                `).join('')}
+                            </tbody>
+                        </table>`;
+                }
+
+                wrap.querySelectorAll('.em-as-pdfs').forEach(b => b.onclick = () => this.modalPdfsAsignacion(this.asignaciones.find(x => x.id === Number(b.dataset.id))));
+                wrap.querySelectorAll('.em-as-histtit').forEach(b => b.onclick = () => this.modalHistorialTitular(this.asignaciones.find(x => x.id === Number(b.dataset.id))));
+                wrap.querySelectorAll('.em-as-doc').forEach(b => b.onclick = () => this.modalDocumentos({ asignacion_id: Number(b.dataset.id) }));
+                wrap.querySelectorAll('.em-as-dev').forEach(b => b.onclick = () => this.modalDevolver(Number(b.dataset.id)));
+                wrap.querySelectorAll('.em-as-camb').forEach(b => b.onclick = () => this.modalCambiar(this.asignaciones.find(x => x.id === Number(b.dataset.id))));
+                wrap.querySelectorAll('.em-as-vac').forEach(b => b.onclick = () => this.modalVacaciones(this.asignaciones.find(x => x.id === Number(b.dataset.id))));
+                wrap.querySelectorAll('.em-as-retvac').forEach(b => b.onclick = async () => {
+                    if (!confirm('¿Confirmar reentrega del equipo al colaborador tras sus vacaciones?')) return;
+                    try {
+                        await api(`/api/equipos_moviles/asignaciones/${b.dataset.id}/retornar_vacaciones`, { method: 'POST' });
+                        toast('Equipo reentregado correctamente', 'ok');
+                        this.renderAsignaciones(body);
+                    } catch (e) { toast(e.message, 'mal'); }
+                });
+                wrap.querySelectorAll('[data-dj]').forEach(el => {
+                    if (!this.puedeGestionar()) return;
+                    el.onclick = async () => {
+                        if (!confirm('¿Confirmar que el colaborador firmó la Declaración Jurada (POL-TI-001)?')) return;
+                        try {
+                            await api(`/api/equipos_moviles/asignaciones/${el.dataset.dj}/marcar_dj`, {
+                                method: 'POST', headers: { 'Content-Type': 'application/json' },
+                                body: JSON.stringify({ firmada: true }),
+                            });
+                            toast('Declaración Jurada marcada como firmada', 'ok');
+                            this.renderAsignaciones(body);
+                        } catch (e) { toast(e.message, 'mal'); }
+                    };
+                });
+            };
+
+            const recargar = () => {
+                this.filtros.asEstado = document.getElementById('em-f-as-est').value;
+                this.filtros.asTipoEq = document.getElementById('em-f-as-teq').value;
+                this.renderAsignaciones(body);
+            };
+            document.getElementById('em-f-as-est').onchange = recargar;
+            document.getElementById('em-f-as-teq').onchange = recargar;
+            const inpQ = document.getElementById('em-f-as-q');
+            inpQ.oninput = () => { this.filtros.asQ = inpQ.value; pintarTabla(); };
+
+            pintarTabla();
+        },
+
+        // =====================================================================
+        // TAB 4: INCIDENCIAS Y SOPORTE TI (Flujo 7 Pasos Anexo I)
+        // =====================================================================
+        async renderIncidencias(body) {
+            const f = this.filtros;
+            const qs = new URLSearchParams();
+            if (f.incTipo) qs.set('tipo', f.incTipo);
+            if (f.incEstado) qs.set('estado', f.incEstado);
+            const d = await api(`/api/equipos_moviles/incidencias?${qs.toString()}`);
+            this.incidencias = d.incidencias || [];
+
+            const estIncMap = {
+                REPORTADO: { txt: 'Reportado', cls: 'em-b-amber' },
+                EN_EVALUACION_TI: { txt: 'Evaluación TI', cls: 'em-b-cyan' },
+                EN_SOPORTE: { txt: 'En Soporte Técnico', cls: 'em-b-blue' },
+                EN_EVALUACION_RRHH: { txt: 'Evaluación RRHH', cls: 'em-b-purple' },
+                CERRADO: { txt: 'Cerrado', cls: 'em-b-ok' },
+            };
+
+            body.innerHTML = `
+                <div class="em-barra">
+                    <div class="em-campo">
+                        <label>Tipo de Incidencia</label>
+                        <select class="em-sel" id="em-f-inc-tipo">
+                            <option value="">Todas</option>
+                            ${Object.entries(TIPOS_INC).map(([k, v]) => `<option value="${k}" ${f.incTipo === k ? 'selected' : ''}>${v.txt}</option>`).join('')}
+                        </select>
+                    </div>
+                    <div class="em-campo">
+                        <label>Estado del Caso</label>
+                        <select class="em-sel" id="em-f-inc-est">
+                            <option value="">Todos</option>
+                            ${Object.entries(estIncMap).map(([k, v]) => `<option value="${k}" ${f.incEstado === k ? 'selected' : ''}>${v.txt}</option>`).join('')}
+                        </select>
+                    </div>
+                    <div class="em-campo grow">
+                        <label>Buscar en vivo (código, colaborador, IMEI, pantalla/cámara, proveedor)</label>
+                        <input type="search" class="em-inp" id="em-f-inc-q" value="${esc(f.incQ)}" placeholder="Escribe cualquier letra, código, nombre, daño...">
+                    </div>
+                </div>
+
+                <div class="em-table-wrap" id="em-inc-wrap"></div>
+            `;
+
+            const wrap = document.getElementById('em-inc-wrap');
+            const pintarTabla = () => {
+                const q = this.filtros.incQ || '';
+                const filtradas = this.incidencias.filter(i => {
+                    const blob = `${i.codigo_incidencia} ${i.colaborador} ${i.dni} ${i.area} ${i.equipo_marca_modelo} ${i.equipo_imei} ${i.equipo_serie} ${i.subtipo_dano} ${i.descripcion_hechos} ${i.soporte_proveedor}`;
+                    return matchBusq(blob, q);
+                });
+
+                wrap.innerHTML = filtradas.length ? `
+                    <table class="em-table">
+                        <thead>
+                            <tr>
+                                <th>Código / Fecha (${filtradas.length})</th>
+                                <th>Tipo y Daño</th>
+                                <th>Colaborador / Equipo</th>
+                                <th>Flujo Anexo I (7 Pasos)</th>
+                                <th>Soporte / Costo</th>
+                                <th>Descuento</th>
+                                <th>Fichas PDF y Gestión</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            ${filtradas.map(i => `
+                                <tr>
+                                    <td>
+                                        <b>${esc(i.codigo_incidencia)}</b>
+                                        <span class="em-sub">${fmtFecha(i.fecha_incidente)}</span>
+                                        ${badge(estIncMap, i.estado)}
+                                    </td>
+                                    <td>
+                                        ${badge(TIPOS_INC, i.tipo)}
+                                        ${i.subtipo_dano ? `<span class="em-sub"><b>${esc(i.subtipo_dano.replace(/_/g, ' '))}</b></span>` : ''}
+                                        ${i.denuncia_policial === 'SI' ? '<span class="em-sub" style="color:#166534"><i class="fas fa-shield-halved"></i> Con Denuncia</span>' : ''}
+                                    </td>
+                                    <td>
+                                        <b>${esc(i.colaborador || 'Sin titular')}</b>
+                                        <span class="em-sub">${esc(i.equipo_marca_modelo)} · ${esc(i.equipo_imei || i.equipo_serie)}</span>
+                                    </td>
+                                    <td>
+                                        <div class="em-steps-mini" title="Paso ${i.paso_actual} de 7 (Anexo I)">
+                                            ${PASOS_ANEXO.map(p => `<span class="em-step-dot ${p.n < i.paso_actual ? 'done' : (p.n === i.paso_actual ? 'curr' : '')}">${p.n}</span>`).join('')}
+                                        </div>
+                                        <span class="em-sub">Paso ${i.paso_actual}/7: ${esc(PASOS_ANEXO[Math.max(0, i.paso_actual - 1)].tit)}</span>
+                                    </td>
+                                    <td>
+                                        ${i.soporte_costo != null ? `<b>${fmtSoles(i.soporte_costo)}</b>` : '<span class="em-sub">—</span>'}
+                                        ${i.soporte_proveedor ? `<span class="em-sub">${esc(i.soporte_proveedor)}</span>` : ''}
+                                    </td>
+                                    <td>
+                                        ${badge(ESTADOS_DESC, i.estado_descuento)}
+                                        ${i.monto_descuento ? `<span class="em-sub"><b>${fmtSoles(i.monto_descuento)}</b></span>` : ''}
+                                    </td>
+                                    <td>
+                                        <div class="em-acc-row">
+                                            <button type="button" class="em-btn em-btn-sm em-btn-prim em-inc-edit" data-id="${i.id}" title="Gestionar expediente y flujo 7 pasos"><i class="fas fa-sliders"></i> Gestionar</button>
+                                            <button type="button" class="em-btn em-btn-sm em-inc-pdfs" data-id="${i.id}" title="Fichas Técnicas PDF oficiales"><i class="fas fa-file-pdf" style="color:#dc2626"></i></button>
+                                            <button type="button" class="em-btn em-btn-sm em-inc-docs" data-id="${i.id}" title="Fotos y evidencias adjuntas"><i class="fas fa-camera"></i> ${(i.documentos || []).length}</button>
+                                        </div>
+                                    </td>
+                                </tr>
+                            `).join('')}
+                        </tbody>
+                    </table>
+                ` : '<div class="em-vacio"><i class="fas fa-shield-check" style="color:#10b981"></i><b>No hay incidencias coincidentes</b><p>Registra aquí daños de pantalla/cámara, reparaciones, pérdidas, robos o intervenciones no autorizadas.</p></div>';
+
+                wrap.querySelectorAll('.em-inc-edit').forEach(b => b.onclick = () => this.modalGestionarIncidencia(this.incidencias.find(x => x.id === Number(b.dataset.id))));
+                wrap.querySelectorAll('.em-inc-pdfs').forEach(b => b.onclick = () => this.modalPdfsIncidencia(this.incidencias.find(x => x.id === Number(b.dataset.id))));
+                wrap.querySelectorAll('.em-inc-docs').forEach(b => b.onclick = () => this.modalDocumentos({ incidencia_id: Number(b.dataset.id) }));
+            };
+
+            const recargar = () => {
+                this.filtros.incTipo = document.getElementById('em-f-inc-tipo').value;
+                this.filtros.incEstado = document.getElementById('em-f-inc-est').value;
+                this.renderIncidencias(body);
+            };
+            document.getElementById('em-f-inc-tipo').onchange = recargar;
+            document.getElementById('em-f-inc-est').onchange = recargar;
+            const inpQ = document.getElementById('em-f-inc-q');
+            inpQ.oninput = () => { this.filtros.incQ = inpQ.value; pintarTabla(); };
+
+            pintarTabla();
+        },
+
+        // =====================================================================
+        // TAB 5: DESCUENTOS Y RRHH (Integrado con tabla `descuentos` Empleados)
+        // =====================================================================
+        async renderDescuentos(body) {
+            const f = this.filtros;
+            const qs = new URLSearchParams({ solo_descuentos: '1' });
+            if (f.descEstado) qs.set('estado_descuento', f.descEstado);
+            const d = await api(`/api/equipos_moviles/incidencias?${qs.toString()}`);
+            const lista = d.incidencias || [];
+
+            const totPend = lista.filter(x => x.estado_descuento === 'PENDIENTE').reduce((s, x) => s + Number(x.monto_descuento || 0), 0);
+            const totPlan = lista.filter(x => x.estado_descuento === 'EN_PLANILLA').reduce((s, x) => s + Number(x.monto_descuento || 0), 0);
+            const totDesc = lista.filter(x => x.estado_descuento === 'DESCONTADO').reduce((s, x) => s + Number(x.monto_descuento || 0), 0);
+
+            body.innerHTML = `
+                <div class="em-kpis">
+                    <div class="em-kpi"><div class="em-kpi-ico amber"><i class="fas fa-hourglass-half"></i></div><div class="em-kpi-info"><div class="em-kpi-lbl">Pendiente Aprobación</div><div class="em-kpi-val">${fmtSoles(totPend)}</div></div></div>
+                    <div class="em-kpi"><div class="em-kpi-ico blue"><i class="fas fa-paper-plane"></i></div><div class="em-kpi-info"><div class="em-kpi-lbl">Enviado a Planilla</div><div class="em-kpi-val">${fmtSoles(totPlan)}</div></div></div>
+                    <div class="em-kpi"><div class="em-kpi-ico green"><i class="fas fa-circle-check"></i></div><div class="em-kpi-info"><div class="em-kpi-lbl">Descontado</div><div class="em-kpi-val">${fmtSoles(totDesc)}</div></div></div>
+                </div>
+
+                <div class="em-barra">
+                    <div class="em-campo">
+                        <label>Estado Descuento</label>
+                        <select class="em-sel" id="em-f-d-est">
+                            <option value="">Todos</option>
+                            <option value="PENDIENTE" ${f.descEstado === 'PENDIENTE' ? 'selected' : ''}>Pendiente RRHH</option>
+                            <option value="EN_PLANILLA" ${f.descEstado === 'EN_PLANILLA' ? 'selected' : ''}>En Planilla</option>
+                            <option value="DESCONTADO" ${f.descEstado === 'DESCONTADO' ? 'selected' : ''}>Descontado</option>
+                            <option value="EXONERADO" ${f.descEstado === 'EXONERADO' ? 'selected' : ''}>Exonerado</option>
+                        </select>
+                    </div>
+                    <div class="em-campo grow">
+                        <label>Buscar en vivo por colaborador, DNI o código de incidencia</label>
+                        <input type="search" class="em-inp" id="em-f-d-q" value="${esc(f.descQ)}" placeholder="Escribe cualquier letra, nombre, DNI, INC-2026...">
+                    </div>
+                </div>
+
+                <div class="em-table-wrap" id="em-desc-wrap"></div>
+            `;
+
+            const wrap = document.getElementById('em-desc-wrap');
+            const pintarTabla = () => {
+                const q = this.filtros.descQ || '';
+                const filtrados = lista.filter(i => {
+                    const blob = `${i.codigo_incidencia} ${i.colaborador} ${i.dni} ${i.area} ${i.equipo_marca_modelo} ${i.subtipo_dano} ${i.estado_descuento}`;
+                    return matchBusq(blob, q);
+                });
+
+                wrap.innerHTML = filtrados.length ? `
+                    <table class="em-table">
+                        <thead>
+                            <tr>
+                                <th>Incidencia (${filtrados.length})</th>
+                                <th>Colaborador / Área</th>
+                                <th>Motivo y Equipo</th>
+                                <th>Negligencia / Sanción</th>
+                                <th>Monto / Cuotas</th>
+                                <th>Estado Planilla</th>
+                                <th>Acción RRHH</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            ${filtrados.map(i => `
+                                <tr>
+                                    <td><b>${esc(i.codigo_incidencia)}</b><span class="em-sub">${fmtFecha(i.fecha_incidente)}</span></td>
+                                    <td><b>${esc(i.colaborador)}</b><span class="em-sub">${esc(i.dni)} · ${esc(i.area)}</span></td>
+                                    <td>
+                                        ${badge(TIPOS_INC, i.tipo)}
+                                        <span class="em-sub">${esc(i.equipo_marca_modelo)} ${i.subtipo_dano ? '· ' + esc(i.subtipo_dano.replace(/_/g, ' ')) : ''}</span>
+                                    </td>
+                                    <td>
+                                        <span class="em-badge ${i.hubo_negligencia === 'SI' ? 'em-b-red' : 'em-b-gray'}">Negligencia: ${esc(i.hubo_negligencia)}</span>
+                                        <span class="em-sub">${esc((i.medida_disciplinaria || 'NINGUNA').replace(/_/g, ' '))}</span>
+                                    </td>
+                                    <td>
+                                        <b>${fmtSoles(i.monto_descuento || i.soporte_costo || 0)}</b>
+                                        <span class="em-sub">${i.cuotas_descuento || 1} cuota(s)</span>
+                                    </td>
+                                    <td>
+                                        ${badge(ESTADOS_DESC, i.estado_descuento)}
+                                        ${i.descuento_empleado_id ? '<span class="em-sub" style="color:#059669"><i class="fas fa-link"></i> En legajo empleado</span>' : ''}
+                                    </td>
+                                    <td>
+                                        ${this.puedeDescuentos()
+                                            ? `<button type="button" class="em-btn em-btn-sm em-btn-prim em-desc-eval" data-id="${i.id}"><i class="fas fa-gavel"></i> Resolver</button>`
+                                            : '<span class="em-sub">Solo lectura</span>'}
+                                    </td>
+                                </tr>
+                            `).join('')}
+                        </tbody>
+                    </table>
+                ` : '<div class="em-vacio"><i class="fas fa-file-invoice-dollar"></i><b>No hay descuentos coincidentes</b><p>Cuando una incidencia marque "Aplica descuento" o "Hubo negligencia", aparecerá aquí para aprobación de RRHH.</p></div>';
+
+                wrap.querySelectorAll('.em-desc-eval').forEach(b => b.onclick = () => this.modalResolverDescuento(lista.find(x => x.id === Number(b.dataset.id))));
+            };
+
+            const recargar = () => {
+                this.filtros.descEstado = document.getElementById('em-f-d-est').value;
+                this.renderDescuentos(body);
+            };
+            document.getElementById('em-f-d-est').onchange = recargar;
+            const inpQ = document.getElementById('em-f-d-q');
+            inpQ.oninput = () => { this.filtros.descQ = inpQ.value; pintarTabla(); };
+
+            pintarTabla();
+        },
+
+        // =====================================================================
+        // TAB 6: LÍNEAS, CHIPS Y CORREOS CORPORATIVOS
+        // =====================================================================
+        async renderLineas(body) {
+            const f = this.filtros;
+            const [dLin, dCor] = await Promise.all([
+                api(`/api/equipos_moviles/lineas${f.linEstado ? '?estado=' + encodeURIComponent(f.linEstado) : ''}`),
+                api(`/api/equipos_moviles/correos${f.corEstado ? '?estado=' + encodeURIComponent(f.corEstado) : ''}`),
+            ]);
+            this.lineas = dLin.lineas || [];
+            this.correos = dCor.correos || [];
+
+            const linMap = {
+                DISPONIBLE: { txt: 'Disponible', cls: 'em-b-ok' },
+                ASIGNADA: { txt: 'Asignada', cls: 'em-b-blue' },
+                BLOQUEADA: { txt: 'Bloqueada', cls: 'em-b-red' },
+                SUSPENDIDA: { txt: 'Suspendida', cls: 'em-b-amber' },
+                DE_BAJA: { txt: 'De Baja', cls: 'em-b-gray' },
+            };
+            const corMap = {
+                EN_USO: { txt: 'En uso (abierto)', cls: 'em-b-blue' },
+                DISPONIBLE: { txt: 'Disponible (libre)', cls: 'em-b-ok' },
+                BLOQUEADO: { txt: 'Bloqueado', cls: 'em-b-red' },
+                DE_BAJA: { txt: 'De Baja', cls: 'em-b-gray' },
+            };
+
+            const esCor = this.subTabLin === 'correos';
+
+            body.innerHTML = `
+                <div class="em-subtabs">
+                    <button type="button" class="em-subtab ${!esCor ? 'active' : ''}" data-st="lineas">
+                        <i class="fas fa-sim-card"></i> Líneas y Chips <span class="em-subtab-cnt">${this.lineas.length}</span>
+                    </button>
+                    <button type="button" class="em-subtab ${esCor ? 'active' : ''}" data-st="correos">
+                        <i class="fas fa-envelope"></i> Correos Corporativos <span class="em-subtab-cnt">${this.correos.length}</span>
+                    </button>
+                    <span class="em-sub" style="margin-left:auto;margin-top:0">
+                        <i class="fas fa-right-left" style="color:#0891b2"></i> Mueve cualquier línea o correo entre celulares en 1 clic con historial completo.
+                    </span>
+                </div>
+
+                ${!esCor ? `
+                    <div class="em-barra">
+                        <div class="em-campo">
+                            <label>Estado de Línea</label>
+                            <select class="em-sel" id="em-f-l-est">
+                                <option value="">Todas</option>
+                                ${Object.entries(linMap).map(([k, v]) => `<option value="${k}" ${f.linEstado === k ? 'selected' : ''}>${v.txt}</option>`).join('')}
+                            </select>
+                        </div>
+                        <div class="em-campo grow">
+                            <label>Buscar en vivo por número, ICCID, celular o titular</label>
+                            <input type="search" class="em-inp" id="em-f-l-q" value="${esc(f.linQ)}" placeholder="Escribe número 908..., ICCID, celular o nombre...">
+                        </div>
+                        ${this.puedeGestionar() ? `<button type="button" class="em-btn em-btn-ok" id="em-btn-nueva-lin"><i class="fas fa-plus"></i> Nueva Línea</button>` : ''}
+                    </div>
+                    <div class="em-table-wrap" id="em-lin-wrap"></div>
+                ` : `
+                    <div class="em-barra">
+                        <div class="em-campo">
+                            <label>Estado del Correo</label>
+                            <select class="em-sel" id="em-f-c-est">
+                                <option value="">Todos</option>
+                                ${Object.entries(corMap).map(([k, v]) => `<option value="${k}" ${f.corEstado === k ? 'selected' : ''}>${v.txt}</option>`).join('')}
+                            </select>
+                        </div>
+                        <div class="em-campo grow">
+                            <label>Buscar en vivo por correo, celular, IMEI o titular</label>
+                            <input type="search" class="em-inp" id="em-f-c-q" value="${esc(f.corQ)}" placeholder="Escribe correo sistemas.radian..., celular o colaborador...">
+                        </div>
+                        ${this.puedeGestionar() ? `<button type="button" class="em-btn em-btn-ok" id="em-btn-nuevo-cor"><i class="fas fa-plus"></i> Nuevo Correo</button>` : ''}
+                    </div>
+                    <div class="em-table-wrap" id="em-cor-wrap"></div>
+                `}
+            `;
+
+            body.querySelectorAll('.em-subtab').forEach(btn => {
+                btn.onclick = () => {
+                    this.subTabLin = btn.dataset.st;
+                    this.renderLineas(body);
+                };
+            });
+
+            if (!esCor) {
+                const wrap = document.getElementById('em-lin-wrap');
+                const pintarLineas = () => {
+                    const q = this.filtros.linQ || '';
+                    const filtradas = this.lineas.filter(l => {
+                        const blob = `${l.numero} ${l.iccid} ${l.operador} ${l.plan} ${l.correo_corporativo} ${l.titular} ${l.equipo} ${l.equipo_codigo} ${l.equipo_imei}`;
+                        return matchBusq(blob, q);
+                    });
+
+                    wrap.innerHTML = filtradas.length ? `
+                        <table class="em-table">
+                            <thead>
+                                <tr>
+                                    <th>N° Celular (${filtradas.length})</th>
+                                    <th>Operador / Plan</th>
+                                    <th>ICCID (Chip SIM)</th>
+                                    <th>Celular Actual y Titular</th>
+                                    <th>Estado</th>
+                                    <th>Acciones</th>
+                                </tr>
+                            </thead>
+                            <tbody>
+                                ${filtradas.map(l => {
+                                    const eqAlerta = l.equipo_estado && ['EN_SOPORTE', 'ROBADO', 'PERDIDO', 'DE_BAJA'].includes(l.equipo_estado);
+                                    return `
+                                    <tr class="${eqAlerta ? 'em-row-warn' : ''}">
+                                        <td class="em-mono"><b>${esc(l.numero)}</b></td>
+                                        <td><b>${esc(l.operador)}</b>${l.plan ? `<span class="em-sub">${esc(l.plan)}</span>` : ''}</td>
+                                        <td class="em-mono">${esc(l.iccid || '—')}</td>
+                                        <td>
+                                            ${l.equipo ? `
+                                                <b>${esc(l.equipo_codigo ? l.equipo_codigo + ' · ' : '')}${esc(l.equipo)}</b>
+                                                ${eqAlerta ? `<span class="em-badge em-b-amber" title="El celular está en ${esc(l.equipo_estado)}: puedes mover la línea a otro equipo">Equipo ${esc(l.equipo_estado.replace(/_/g, ' '))}</span>` : ''}
+                                                <span class="em-sub">${esc(l.titular || 'Sin titular')} ${l.equipo_imei ? '· <span class="em-mono">' + esc(l.equipo_imei) + '</span>' : ''}</span>
+                                            ` : '<span class="em-sub">Sin celular asignado</span>'}
+                                        </td>
+                                        <td>${badge(linMap, l.estado)}</td>
+                                        <td>
+                                            <div class="em-acc-row">
+                                                ${this.puedeGestionar() ? `<button type="button" class="em-btn em-btn-sm em-btn-prim em-lin-mov" data-id="${l.id}" title="Mover línea a otro celular, liberar o bloquear"><i class="fas fa-right-left"></i> Mover</button>` : ''}
+                                                <button type="button" class="em-btn em-btn-sm em-lin-hist" data-id="${l.id}" title="Ver historial de celulares por donde pasó esta línea"><i class="fas fa-clock-rotate-left"></i>${l.movimientos_count ? ' ' + l.movimientos_count : ''}</button>
+                                                ${this.puedeGestionar() ? `<button type="button" class="em-btn em-btn-sm em-lin-edit" data-id="${l.id}" title="Editar datos de la línea"><i class="fas fa-pen"></i></button>` : ''}
+                                            </div>
+                                        </td>
+                                    </tr>`;
+                                }).join('')}
+                            </tbody>
+                        </table>
+                    ` : '<div class="em-vacio"><i class="fas fa-sim-card"></i><b>Sin líneas coincidentes</b><p>Prueba otra palabra o registra una nueva línea.</p></div>';
+
+                    wrap.querySelectorAll('.em-lin-mov').forEach(b => b.onclick = () => this.modalMoverLinea(this.lineas.find(x => x.id === Number(b.dataset.id))));
+                    wrap.querySelectorAll('.em-lin-hist').forEach(b => b.onclick = () => this.modalHistorialRecurso('LINEA', Number(b.dataset.id)));
+                    wrap.querySelectorAll('.em-lin-edit').forEach(b => b.onclick = () => this.modalLinea(this.lineas.find(x => x.id === Number(b.dataset.id))));
+                };
+
+                document.getElementById('em-f-l-est').onchange = () => {
+                    this.filtros.linEstado = document.getElementById('em-f-l-est').value;
+                    this.renderLineas(body);
+                };
+                const inpQ = document.getElementById('em-f-l-q');
+                inpQ.oninput = () => { this.filtros.linQ = inpQ.value; pintarLineas(); };
+                const bNL = document.getElementById('em-btn-nueva-lin');
+                if (bNL) bNL.onclick = () => this.modalLinea(null);
+                pintarLineas();
+            } else {
+                const wrap = document.getElementById('em-cor-wrap');
+                const pintarCorreos = () => {
+                    const q = this.filtros.corQ || '';
+                    const filtrados = this.correos.filter(c => {
+                        const blob = `${c.correo} ${c.equipo} ${c.equipo_codigo} ${c.equipo_imei} ${c.titular} ${c.observaciones}`;
+                        return matchBusq(blob, q);
+                    });
+
+                    wrap.innerHTML = filtrados.length ? `
+                        <table class="em-table">
+                            <thead>
+                                <tr>
+                                    <th>Correo Corporativo (${filtrados.length})</th>
+                                    <th>Celular donde está abierto</th>
+                                    <th>Colaborador Actual</th>
+                                    <th>Estado</th>
+                                    <th>Acciones</th>
+                                </tr>
+                            </thead>
+                            <tbody>
+                                ${filtrados.map(c => {
+                                    const eqAlerta = c.equipo_estado && ['EN_SOPORTE', 'ROBADO', 'PERDIDO', 'DE_BAJA'].includes(c.equipo_estado);
+                                    return `
+                                    <tr class="${eqAlerta ? 'em-row-warn' : ''}">
+                                        <td>
+                                            <b><i class="fas fa-envelope" style="color:#0891b2;margin-right:5px"></i>${esc(c.correo)}</b>
+                                            ${c.observaciones ? `<span class="em-sub">${esc(c.observaciones)}</span>` : ''}
+                                        </td>
+                                        <td>
+                                            ${c.equipo ? `
+                                                <b>${esc(c.equipo_codigo ? c.equipo_codigo + ' · ' : '')}${esc(c.equipo)}</b>
+                                                ${eqAlerta ? `<span class="em-badge em-b-red" title="El celular está en ${esc(c.equipo_estado)}: cierra sesión o mueve este correo a otro equipo">Equipo ${esc(c.equipo_estado.replace(/_/g, ' '))}</span>` : ''}
+                                                <span class="em-sub em-mono">${esc(c.equipo_imei || '—')}</span>
+                                            ` : '<span class="em-sub">Sin sesión activa en celular</span>'}
+                                        </td>
+                                        <td>${c.titular ? `<b>${esc(c.titular)}</b>` : '<span class="em-sub">—</span>'}</td>
+                                        <td>${badge(corMap, c.estado)}</td>
+                                        <td>
+                                            <div class="em-acc-row">
+                                                ${this.puedeGestionar() ? `<button type="button" class="em-btn em-btn-sm em-btn-prim em-cor-mov" data-id="${c.id}" title="Mover correo a otro celular o cerrar sesión"><i class="fas fa-right-left"></i> Mover</button>` : ''}
+                                                <button type="button" class="em-btn em-btn-sm em-cor-hist" data-id="${c.id}" title="Ver historial de celulares donde estuvo abierto este correo"><i class="fas fa-clock-rotate-left"></i>${c.movimientos_count ? ' ' + c.movimientos_count : ''}</button>
+                                                ${this.puedeGestionar() ? `<button type="button" class="em-btn em-btn-sm em-cor-edit" data-id="${c.id}" title="Editar correo"><i class="fas fa-pen"></i></button>` : ''}
+                                            </div>
+                                        </td>
+                                    </tr>`;
+                                }).join('')}
+                            </tbody>
+                        </table>
+                    ` : '<div class="em-vacio"><i class="fas fa-envelope"></i><b>Sin correos corporativos coincidentes</b><p>Registra cuentas corporativas con "+ Nuevo Correo" para controlar en qué celular están abiertas.</p></div>';
+
+                    wrap.querySelectorAll('.em-cor-mov').forEach(b => b.onclick = () => this.modalMoverCorreo(this.correos.find(x => x.id === Number(b.dataset.id))));
+                    wrap.querySelectorAll('.em-cor-hist').forEach(b => b.onclick = () => this.modalHistorialRecurso('CORREO', Number(b.dataset.id)));
+                    wrap.querySelectorAll('.em-cor-edit').forEach(b => b.onclick = () => this.modalCorreo(this.correos.find(x => x.id === Number(b.dataset.id))));
+                };
+
+                document.getElementById('em-f-c-est').onchange = () => {
+                    this.filtros.corEstado = document.getElementById('em-f-c-est').value;
+                    this.renderLineas(body);
+                };
+                const inpQ = document.getElementById('em-f-c-q');
+                inpQ.oninput = () => { this.filtros.corQ = inpQ.value; pintarCorreos(); };
+                const bNC = document.getElementById('em-btn-nuevo-cor');
+                if (bNC) bNC.onclick = () => this.modalCorreo(null);
+                pintarCorreos();
+            }
+        },
+
+        // =====================================================================
+        // MODALES OPERATIVOS
+        // =====================================================================
+        modalEquipo(eq) {
+            const e = eq || {};
+            const html = `
+                <div class="em-grid-3">
+                    <div class="em-campo"><label>Tipo *</label>
+                        <select class="em-sel" id="m-eq-tipo">
+                            ${Object.entries(TIPOS_EQUIPO).map(([k, v]) => `<option value="${k}" ${(e.tipo || 'CELULAR') === k ? 'selected' : ''}>${v}</option>`).join('')}
+                        </select>
+                    </div>
+                    <div class="em-campo"><label>Marca *</label><input class="em-inp" id="m-eq-marca" value="${esc(e.marca || '')}" placeholder="Ej: XIAOMI, MOTOROLA, SAMSUNG"></div>
+                    <div class="em-campo"><label>Modelo *</label><input class="em-inp" id="m-eq-modelo" value="${esc(e.modelo || '')}" placeholder="Ej: REDMI NOTE 13 / 33W POWER BANK"></div>
+                    <div class="em-campo"><label>IMEI 1</label><input class="em-inp" id="m-eq-im1" value="${esc(e.imei1 || '')}" placeholder="15 dígitos"></div>
+                    <div class="em-campo"><label>IMEI 2</label><input class="em-inp" id="m-eq-im2" value="${esc(e.imei2 || '')}" placeholder="15 dígitos (opcional)"></div>
+                    <div class="em-campo"><label>Número de Serie (S/N)</label><input class="em-inp" id="m-eq-ser" value="${esc(e.numero_serie || '')}" placeholder="Serie única real del equipo"></div>
+                    <div class="em-campo"><label>Especificaciones</label><input class="em-inp" id="m-eq-esp" value="${esc(e.especificaciones || '')}" placeholder="Ej: 20000 mAH / 8GB 256GB"></div>
+                    <div class="em-campo"><label>Condición</label>
+                        <select class="em-sel" id="m-eq-cond">
+                            ${['NUEVO_EN_CAJA', 'NUEVO', 'USADO', 'REPARADO', 'DANADO', 'INOPERATIVO'].map(c => `<option value="${c}" ${(e.condicion || 'NUEVO') === c ? 'selected' : ''}>${c.replace(/_/g, ' ')}</option>`).join('')}
+                        </select>
+                    </div>
+                    <div class="em-campo"><label>Estado</label>
+                        <select class="em-sel" id="m-eq-est">
+                            ${Object.entries(ESTADOS_EQUIPO).map(([k, v]) => `<option value="${k}" ${(e.estado || 'DISPONIBLE') === k ? 'selected' : ''}>${v.txt}</option>`).join('')}
+                        </select>
+                    </div>
+                    <div class="em-campo"><label>Valor Referencial (S/)</label><input type="number" step="0.01" class="em-inp" id="m-eq-val" value="${esc(e.valor_referencial ?? '')}" placeholder="Para referencia de descuento"></div>
+                    <div class="em-campo"><label>Cargador Marca</label><input class="em-inp" id="m-eq-cm" value="${esc(e.cargador_marca || '')}" placeholder="Ej: XIAOMI / SAMSUNG"></div>
+                    <div class="em-campo"><label>Cargador Serie</label><input class="em-inp" id="m-eq-cs" value="${esc(e.cargador_serie || '')}" placeholder="Serie del adaptador"></div>
+                    <div class="em-campo em-span-3"><label>Observaciones</label><textarea class="em-ta" id="m-eq-obs">${esc(e.observaciones || '')}</textarea></div>
+                </div>
+            `;
+            const { bg, cerrar } = abrirModal(
+                eq ? `Editar Equipo ${esc(eq.codigo_interno)}` : 'Registrar Nuevo Equipo / Power Bank',
+                'fa-mobile-screen-button',
+                html,
+                `<button type="button" class="em-btn em-m-close">Cancelar</button><button type="button" class="em-btn em-btn-prim" id="m-eq-save"><i class="fas fa-save"></i> Guardar</button>`
+            );
+            bg.querySelector('#m-eq-save').onclick = async () => {
+                const payload = {
+                    tipo: bg.querySelector('#m-eq-tipo').value,
+                    marca: bg.querySelector('#m-eq-marca').value,
+                    modelo: bg.querySelector('#m-eq-modelo').value,
+                    imei1: bg.querySelector('#m-eq-im1').value,
+                    imei2: bg.querySelector('#m-eq-im2').value,
+                    numero_serie: bg.querySelector('#m-eq-ser').value,
+                    especificaciones: bg.querySelector('#m-eq-esp').value,
+                    condicion: bg.querySelector('#m-eq-cond').value,
+                    estado: bg.querySelector('#m-eq-est').value,
+                    valor_referencial: bg.querySelector('#m-eq-val').value,
+                    cargador_marca: bg.querySelector('#m-eq-cm').value,
+                    cargador_serie: bg.querySelector('#m-eq-cs').value,
+                    observaciones: bg.querySelector('#m-eq-obs').value,
+                };
+                try {
+                    if (eq) await api(`/api/equipos_moviles/equipos/${eq.id}`, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) });
+                    else await api('/api/equipos_moviles/equipos', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) });
+                    toast('Equipo guardado correctamente', 'ok');
+                    cerrar();
+                    this.cargarTab(this.tab);
+                } catch (err) { toast(err.message, 'mal'); }
+            };
+        },
+
+        async modalEntregar(preEquipoId, preEmpleadoId, preTipo) {
+            const qsEq = preTipo ? `?estado=DISPONIBLE&tipo=${encodeURIComponent(preTipo)}` : '?estado=DISPONIBLE';
+            const [eqResp, linResp] = await Promise.all([
+                api(`/api/equipos_moviles/equipos${qsEq}`),
+                api('/api/equipos_moviles/lineas?estado=DISPONIBLE'),
+            ]);
+            const disp = eqResp.equipos || [];
+            const lins = linResp.lineas || [];
+            const autoEqId = preEquipoId || (preTipo === 'CARGADOR_PORTATIL' && disp.length ? disp[0].id : null);
+
+            const html = `
+                <div class="em-sec-tit"><i class="fas fa-user"></i> 1. Destinatario</div>
+                <div class="em-grid-2">
+                    <div class="em-campo em-span-2">
+                        <label style="display:flex;justify-content:space-between">
+                            <span>Colaborador de TechDito</span>
+                            <span style="text-transform:none;font-weight:600;color:#0891b2;cursor:pointer"><input type="checkbox" id="m-ent-ext"> Es titular externo (ej. SEDALIB)</span>
+                        </label>
+                        <select class="em-sel" id="m-ent-emp">
+                            <option value="">-- Seleccionar colaborador --</option>
+                            ${this.empleados.map(em => `<option value="${em.id}" ${preEmpleadoId && Number(em.id) === Number(preEmpleadoId) ? 'selected' : ''}>${esc(em.nombre || em.text)} ${em.dni ? '(' + esc(em.dni) + ')' : ''}</option>`).join('')}
+                        </select>
+                    </div>
+                </div>
+                <div id="m-ent-ext-box" class="em-grid-2" style="display:none">
+                    <div class="em-campo"><label>Nombre Titular Externo *</label><input class="em-inp" id="m-ent-ext-nom" placeholder="Ej: HUMBERTO GONZALES (SEDALIB)"></div>
+                    <div class="em-campo"><label>DNI</label><input class="em-inp" id="m-ent-ext-dni"></div>
+                    <div class="em-campo"><label>Cargo</label><input class="em-inp" id="m-ent-ext-car" value="SUPERVISOR SEDALIB"></div>
+                    <div class="em-campo"><label>Área / Entidad</label><input class="em-inp" id="m-ent-ext-are" value="SEDALIB"></div>
+                </div>
+
+                <div class="em-sec-tit"><i class="fas fa-mobile-screen-button"></i> 2. Equipo(s) y Línea a Entregar</div>
+                ${preTipo === 'CARGADOR_PORTATIL' && !disp.length ? '<div class="em-alert-banner amber"><i class="fas fa-battery-empty"></i><div>No hay Cargadores Portátiles (Power Banks) en estado <b>DISPONIBLE</b> en este momento. Registra stock en Inventario primero.</div></div>' : ''}
+                <div class="em-grid-2">
+                    <div class="em-campo em-span-2">
+                        <label>Equipo(s) Disponibles * <small style="text-transform:none;font-weight:500">(puedes seleccionar varios Power Banks manteniendo Ctrl para entrega en lote)</small></label>
+                        <select class="em-sel" id="m-ent-eqs" multiple size="5" style="height:auto;padding:6px">
+                            ${disp.map(e => `<option value="${e.id}" ${autoEqId === e.id ? 'selected' : ''}>[${esc(TIPOS_EQUIPO[e.tipo] || e.tipo)}] ${esc(e.codigo_interno)} — ${esc(e.marca_modelo)} · ${esc(e.imei1 || e.numero_serie || 'Sin IMEI/Serie')}</option>`).join('')}
+                        </select>
+                    </div>
+                    <div class="em-campo"><label>Línea Empresarial (opcional)</label>
+                        <select class="em-sel" id="m-ent-lin">
+                            <option value="">-- Sin línea --</option>
+                            ${lins.map(l => `<option value="${l.id}">${esc(l.numero)} (${esc(l.operador)}) ${l.correo_corporativo ? '· ' + esc(l.correo_corporativo) : ''}</option>`).join('')}
+                        </select>
+                    </div>
+                    <div class="em-campo"><label>Fecha de Entrega *</label><input type="date" class="em-inp" id="m-ent-fec" value="${hoyIso()}"></div>
+                    <div class="em-campo"><label>Condición de Entrega</label>
+                        <select class="em-sel" id="m-ent-cond">
+                            <option value="NUEVO EN CAJA">NUEVO EN CAJA</option>
+                            <option value="NUEVO">NUEVO</option>
+                            <option value="USADO" selected>USADO</option>
+                            <option value="REPARADO">REPARADO</option>
+                        </select>
+                    </div>
+                    <div class="em-campo"><label>Motivo</label><input class="em-inp" id="m-ent-mot" value="Entrega de equipo corporativo"></div>
+                    <div class="em-campo"><label>Cargador de Pared (Marca)</label><input class="em-inp" id="m-ent-cm" placeholder="Ej: SAMSUNG / XIAOMI"></div>
+                    <div class="em-campo"><label>Cargador de Pared (Serie)</label><input class="em-inp" id="m-ent-cs" placeholder="Ej: R37X7HWE0B1SEB"></div>
+                </div>
+
+                <div class="em-sec-tit"><i class="fas fa-box-open"></i> 3. Accesorios y Compromiso</div>
+                <div class="em-check-grid">
+                    <label><input type="checkbox" id="acc-adap" checked> Adaptador de energía</label>
+                    <label><input type="checkbox" id="acc-cab" checked> Cable USB-C</label>
+                    <label><input type="checkbox" id="acc-case" checked> Case / Funda</label>
+                    <label><input type="checkbox" id="acc-chip" checked> Chip SIM</label>
+                    <label><input type="checkbox" id="acc-mica"> Mica protectora</label>
+                    <label style="color:#0891b2;font-weight:700"><input type="checkbox" id="m-ent-dj"> Declaración Jurada (POL-TI-001) firmada</label>
+                </div>
+                <div class="em-campo"><label>Observaciones</label><textarea class="em-ta" id="m-ent-obs" placeholder="Detalles adicionales para el acta..."></textarea></div>
+            `;
+
+            const { bg, cerrar } = abrirModal(
+                'Registrar Entrega de Equipo / Cargador Portátil',
+                'fa-hand-holding-heart',
+                html,
+                `<button type="button" class="em-btn em-m-close">Cancelar</button><button type="button" class="em-btn em-btn-prim" id="m-ent-save"><i class="fas fa-check"></i> Registrar Entrega</button>`,
+                true
+            );
+
+            const chkExt = bg.querySelector('#m-ent-ext');
+            chkExt.onchange = () => {
+                bg.querySelector('#m-ent-ext-box').style.display = chkExt.checked ? 'grid' : 'none';
+                bg.querySelector('#m-ent-emp').disabled = chkExt.checked;
+            };
+
+            bg.querySelector('#m-ent-save').onclick = async () => {
+                const eqIds = Array.from(bg.querySelector('#m-ent-eqs').selectedOptions).map(o => Number(o.value));
+                if (!eqIds.length) return toast('Seleccione al menos un equipo disponible', 'mal');
+                const payload = {
+                    equipo_ids: eqIds,
+                    es_externo: chkExt.checked,
+                    empleado_id: chkExt.checked ? null : (bg.querySelector('#m-ent-emp').value || null),
+                    titular_externo: bg.querySelector('#m-ent-ext-nom').value,
+                    titular_dni: bg.querySelector('#m-ent-ext-dni').value,
+                    titular_cargo: bg.querySelector('#m-ent-ext-car').value,
+                    titular_area: bg.querySelector('#m-ent-ext-are').value,
+                    linea_id: bg.querySelector('#m-ent-lin').value || null,
+                    fecha_entrega: bg.querySelector('#m-ent-fec').value,
+                    condicion_entrega: bg.querySelector('#m-ent-cond').value,
+                    motivo: bg.querySelector('#m-ent-mot').value,
+                    cargador_marca: bg.querySelector('#m-ent-cm').value,
+                    cargador_serie: bg.querySelector('#m-ent-cs').value,
+                    declaracion_jurada_firmada: bg.querySelector('#m-ent-dj').checked,
+                    observaciones: bg.querySelector('#m-ent-obs').value,
+                    accesorios: {
+                        adaptador: bg.querySelector('#acc-adap').checked,
+                        cable_usbc: bg.querySelector('#acc-cab').checked,
+                        case: bg.querySelector('#acc-case').checked,
+                        chip: bg.querySelector('#acc-chip').checked,
+                        mica: bg.querySelector('#acc-mica').checked,
+                    },
+                };
+                try {
+                    const r = await api('/api/equipos_moviles/asignaciones/entregar', {
+                        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload),
+                    });
+                    toast('Entrega registrada. Ya puedes imprimir el Acta PDF en Asignaciones.', 'ok');
+                    cerrar();
+                    this.cambiarTab('asignaciones');
+                } catch (err) { toast(err.message, 'mal'); }
+            };
+        },
+
+        modalDevolver(asigId) {
+            const html = `
+                <div class="em-grid-2">
+                    <div class="em-campo"><label>Fecha de Devolución</label><input type="date" class="em-inp" id="m-dev-fec" value="${hoyIso()}"></div>
+                    <div class="em-campo"><label>Estado destino del equipo</label>
+                        <select class="em-sel" id="m-dev-est">
+                            <option value="DISPONIBLE">Disponible en Almacén</option>
+                            <option value="EN_SOPORTE">Enviar a Soporte Técnico</option>
+                            <option value="DE_BAJA">Dar de Baja</option>
+                        </select>
+                    </div>
+                    <div class="em-campo em-span-2"><label>Condición en que devuelve el equipo</label><input class="em-inp" id="m-dev-cond" value="BUEN ESTADO" placeholder="Ej: BUEN ESTADO, PANTALLA ROTA, SIN CARGADOR..."></div>
+                    <div class="em-campo em-span-2"><label>Motivo</label><input class="em-inp" id="m-dev-mot" value="Devolución de equipo corporativo"></div>
+                    <div class="em-campo em-span-2"><label>Observaciones</label><textarea class="em-ta" id="m-dev-obs"></textarea></div>
+                    <label style="font-size:.82rem;font-weight:600"><input type="checkbox" id="m-dev-lin" checked> Liberar línea empresarial a Disponible</label>
+                    <label style="font-size:.82rem;font-weight:600;color:#0891b2"><input type="checkbox" id="m-dev-unv" checked> Desvincular app móvil en Monitoreo (soltar celular)</label>
+                </div>
+            `;
+            const { bg, cerrar } = abrirModal(
+                'Registrar Devolución de Equipo', 'fa-rotate-left', html,
+                `<button type="button" class="em-btn em-m-close">Cancelar</button><button type="button" class="em-btn em-btn-bad" id="m-dev-ok"><i class="fas fa-check"></i> Confirmar Devolución</button>`
+            );
+            bg.querySelector('#m-dev-ok').onclick = async () => {
+                try {
+                    const r = await api(`/api/equipos_moviles/asignaciones/${asigId}/devolver`, {
+                        method: 'POST', headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({
+                            fecha_devolucion: bg.querySelector('#m-dev-fec').value,
+                            estado_equipo_destino: bg.querySelector('#m-dev-est').value,
+                            condicion_devolucion: bg.querySelector('#m-dev-cond').value,
+                            motivo: bg.querySelector('#m-dev-mot').value,
+                            observaciones: bg.querySelector('#m-dev-obs').value,
+                            liberar_linea: bg.querySelector('#m-dev-lin').checked,
+                            desvincular_app: bg.querySelector('#m-dev-unv').checked,
+                        }),
+                    });
+                    toast('Devolución registrada' + (r.app_desvinculada ? ' y app desvinculada en Monitoreo.' : '. Ya puedes descargar el Acta PDF.'), 'ok');
+                    cerrar();
+                    this.cargarTab(this.tab);
+                } catch (e) { toast(e.message, 'mal'); }
+            };
+        },
+
+        async modalCambiar(asig) {
+            if (!asig) return;
+            const qsHist = new URLSearchParams();
+            if (asig.empleado_id) qsHist.set('empleado_id', asig.empleado_id);
+            else if (asig.dni) qsHist.set('dni', asig.dni);
+            else qsHist.set('nombre', asig.colaborador || '');
+            const [eqResp, histResp] = await Promise.all([
+                api('/api/equipos_moviles/equipos?estado=DISPONIBLE'),
+                api(`/api/equipos_moviles/historial_titular?${qsHist.toString()}`),
+            ]);
+            const dispTodos = eqResp.equipos || [];
+            let activasColab = (histResp.asignaciones || []).filter(a => a.estado === 'ACTIVA' || a.estado === 'EN_VACACIONES');
+            if (!activasColab.some(a => a.id === asig.id)) activasColab.unshift(asig);
+            const prioTipo = t => (t === 'CELULAR' ? 0 : (t === 'TABLET' ? 1 : (t === 'CARGADOR_PORTATIL' ? 2 : 3)));
+            activasColab.sort((x, y) => prioTipo(x.equipo_tipo) - prioTipo(y.equipo_tipo) || y.id - x.id);
+
+            const html = `
+                <div class="em-alert-banner amber">
+                    <i class="fas fa-right-left"></i>
+                    <div><b>Cambio de equipo para ${esc(asig.colaborador)}</b>${activasColab.length > 1 ? ` · Tiene <b>${activasColab.length} equipos activos</b>; elige abajo cuál deseas cambiar.` : ''}</div>
+                </div>
+                <div class="em-grid-2">
+                    <div class="em-campo em-span-2">
+                        <label>1. Equipo Actual del Colaborador a Cambiar *</label>
+                        <select class="em-sel" id="m-cmb-orig">
+                            ${activasColab.map(a => `<option value="${a.id}" ${a.id === asig.id ? 'selected' : ''}>[${esc(TIPOS_EQUIPO[a.equipo_tipo] || a.equipo_tipo)}] ${esc(a.equipo_marca_modelo)} · ${esc(a.equipo_imei || a.equipo_serie || 'Sin IMEI/Serie')}${a.linea_numero ? ' · Línea ' + esc(a.linea_numero) : ''} (${esc(a.codigo_acta)})</option>`).join('')}
+                        </select>
+                    </div>
+                    <div class="em-campo em-span-2">
+                        <label style="display:flex;justify-content:space-between;align-items:center;gap:8px">
+                            <span>2. Nuevo Equipo de Reemplazo (Disponible) *</span>
+                            <span style="text-transform:none;font-weight:600;color:#0891b2;cursor:pointer"><input type="checkbox" id="m-cmb-alltipos"> Mostrar todos los tipos</span>
+                        </label>
+                        <select class="em-sel" id="m-cmb-eq"></select>
+                    </div>
+                    <div class="em-campo"><label>Fecha del Cambio</label><input type="date" class="em-inp" id="m-cmb-fec" value="${hoyIso()}"></div>
+                    <div class="em-campo"><label>Estado destino del equipo devuelto</label>
+                        <select class="em-sel" id="m-cmb-estant">
+                            <option value="EN_SOPORTE">Enviar a Soporte Técnico</option>
+                            <option value="DISPONIBLE">Disponible en Almacén</option>
+                            <option value="DE_BAJA">De Baja</option>
+                        </select>
+                    </div>
+                    <div class="em-campo"><label>Condición del Equipo Devuelto</label><input class="em-inp" id="m-cmb-cdev" value="" placeholder="Ej: PANTALLA ROTA, FALLA BATERÍA"></div>
+                    <div class="em-campo"><label>Condición del Equipo Nuevo</label><input class="em-inp" id="m-cmb-cent" value="USADO" placeholder="Ej: NUEVO, USADO, PANTALLA REPARADA"></div>
+                    <div class="em-campo em-span-2"><label>Motivo / Observaciones</label><input class="em-inp" id="m-cmb-mot" value="Cambio de equipo por avería / reposición"></div>
+                    <label id="m-cmb-lin-wrap" style="font-size:.82rem;font-weight:600"><input type="checkbox" id="m-cmb-lin" checked> <span id="m-cmb-lin-txt">Mantener la misma línea empresarial</span></label>
+                    <label id="m-cmb-unv-wrap" style="font-size:.82rem;font-weight:600;color:#0891b2"><input type="checkbox" id="m-cmb-unv" checked> Desvincular app móvil en Monitoreo (permitir login en el celular nuevo)</label>
+                </div>
+            `;
+            const { bg, cerrar } = abrirModal(
+                'Registrar Cambio de Equipo (Genera Acta de Cambio)', 'fa-right-left', html,
+                `<button type="button" class="em-btn em-m-close">Cancelar</button><button type="button" class="em-btn em-btn-prim" id="m-cmb-ok"><i class="fas fa-check"></i> Ejecutar Cambio</button>`
+            );
+
+            const selOrig = bg.querySelector('#m-cmb-orig');
+            const selEq = bg.querySelector('#m-cmb-eq');
+            const chkAll = bg.querySelector('#m-cmb-alltipos');
+            const inpCdev = bg.querySelector('#m-cmb-cdev');
+            const linWrap = bg.querySelector('#m-cmb-lin-wrap');
+            const linTxt = bg.querySelector('#m-cmb-lin-txt');
+            const chkLin = bg.querySelector('#m-cmb-lin');
+            const unvWrap = bg.querySelector('#m-cmb-unv-wrap');
+            const chkUnv = bg.querySelector('#m-cmb-unv');
+
+            const getOrig = () => activasColab.find(a => a.id === Number(selOrig.value)) || asig;
+
+            const actualizarPorOrigen = (tocarCond) => {
+                const orig = getOrig();
+                const esCel = orig.equipo_tipo === 'CELULAR' || orig.equipo_tipo === 'TABLET';
+                const listaDisp = chkAll.checked
+                    ? dispTodos
+                    : dispTodos.filter(e => e.tipo === orig.equipo_tipo);
+
+                selEq.innerHTML = `<option value="">-- Seleccionar ${esc((TIPOS_EQUIPO[orig.equipo_tipo] || 'equipo').toLowerCase())} disponible (${listaDisp.length}) --</option>` +
+                    listaDisp.map(e => `<option value="${e.id}">[${esc(TIPOS_EQUIPO[e.tipo] || e.tipo)}] ${esc(e.codigo_interno)} — ${esc(e.marca_modelo)} · ${esc(e.imei1 || e.numero_serie || '')} (${esc(e.condicion)})</option>`).join('');
+
+                if (tocarCond) {
+                    inpCdev.value = esCel ? 'PANTALLA / AVERÍA EN CAMPO' : 'FALLA DE CARGA / DESGASTE';
+                }
+                if (orig.linea_numero) {
+                    linWrap.style.display = 'inline-flex';
+                    linTxt.textContent = `Mantener la misma línea empresarial (${orig.linea_numero})`;
+                    chkLin.checked = true;
+                } else {
+                    linWrap.style.display = esCel ? 'inline-flex' : 'none';
+                    linTxt.textContent = 'Mantener la misma línea empresarial (sin línea)';
+                    chkLin.checked = false;
+                }
+                unvWrap.style.display = esCel ? 'inline-flex' : 'none';
+                chkUnv.checked = esCel;
+            };
+
+            selOrig.onchange = () => actualizarPorOrigen(true);
+            chkAll.onchange = () => actualizarPorOrigen(false);
+            actualizarPorOrigen(true);
+
+            bg.querySelector('#m-cmb-ok').onclick = async () => {
+                const orig = getOrig();
+                const nid = selEq.value;
+                if (!nid) return toast('Seleccione el equipo de reemplazo', 'mal');
+                try {
+                    const r = await api(`/api/equipos_moviles/asignaciones/${orig.id}/cambiar`, {
+                        method: 'POST', headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({
+                            nuevo_equipo_id: Number(nid),
+                            fecha_cambio: bg.querySelector('#m-cmb-fec').value,
+                            estado_anterior_destino: bg.querySelector('#m-cmb-estant').value,
+                            condicion_devolucion: inpCdev.value,
+                            condicion_entrega: bg.querySelector('#m-cmb-cent').value,
+                            motivo: bg.querySelector('#m-cmb-mot').value,
+                            mantener_linea: chkLin.checked,
+                            desvincular_app: chkUnv.checked,
+                        }),
+                    });
+                    toast(`Cambio ejecutado (${r.codigo_acta})` + (r.app_desvinculada ? ' y app desvinculada para el nuevo celular.' : '. Descarga el Acta de Cambio PDF.'), 'ok');
+                    cerrar();
+                    this.cargarTab(this.tab);
+                } catch (e) { toast(e.message, 'mal'); }
+            };
+        },
+
+        modalVacaciones(asig) {
+            if (!asig) return;
+            const html = `
+                <div class="em-grid-2">
+                    <div class="em-campo"><label>Inicio de Vacaciones</label><input type="date" class="em-inp" id="m-vac-ini" value="${hoyIso()}"></div>
+                    <div class="em-campo"><label>Fin de Vacaciones</label><input type="date" class="em-inp" id="m-vac-fin"></div>
+                    <div class="em-campo em-span-2"><label>Observaciones técnicas al recibir en custodia</label><textarea class="em-ta" id="m-vac-obs" placeholder="Buen estado, entrega cargador y chip..."></textarea></div>
+                    <label class="em-span-2" style="font-size:.82rem;font-weight:600;color:#0891b2"><input type="checkbox" id="m-vac-unv" checked> Desvincular app móvil en Monitoreo mientras el equipo está en custodia</label>
+                </div>
+            `;
+            const { bg, cerrar } = abrirModal(
+                `Custodia Temporal por Vacaciones — ${esc(asig.colaborador)}`, 'fa-umbrella-beach', html,
+                `<button type="button" class="em-btn em-m-close">Cancelar</button><button type="button" class="em-btn em-btn-prim" id="m-vac-ok"><i class="fas fa-check"></i> Pasar a Custodia</button>`
+            );
+            bg.querySelector('#m-vac-ok').onclick = async () => {
+                try {
+                    const r = await api(`/api/equipos_moviles/asignaciones/${asig.id}/vacaciones`, {
+                        method: 'POST', headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({
+                            fecha_vac_inicio: bg.querySelector('#m-vac-ini').value,
+                            fecha_vac_fin: bg.querySelector('#m-vac-fin').value,
+                            observaciones: bg.querySelector('#m-vac-obs').value,
+                            desvincular_app: bg.querySelector('#m-vac-unv').checked,
+                        }),
+                    });
+                    toast('Equipo registrado en custodia por vacaciones' + (r.app_desvinculada ? ' y app desvinculada.' : '. Ya puedes generar la Ficha PDF.'), 'ok');
+                    cerrar();
+                    this.cargarTab(this.tab);
+                } catch (e) { toast(e.message, 'mal'); }
+            };
+        },
+
+        modalPdfsAsignacion(a) {
+            if (!a) return;
+            const base = `/api/equipos_moviles/pdf/asignacion/${a.id}`;
+            const cards = [
+                { url: `${base}/entrega_celular`, tit: 'Acta de Entrega de Celular', sub: 'Carta compromiso + Cuadro oficial (2 págs.)' },
+                { url: `${base}/entrega_cargador`, tit: 'Acta de Entrega de Cargador Portátil', sub: 'Carta compromiso + Cuadro Power Bank(s)' },
+                { url: `${base}/declaracion_jurada`, tit: 'Declaración Jurada + Anexos I y II', sub: 'Compromiso, Flujograma 7 Pasos y POL-TI-001' },
+                { url: `${base}/cambio`, tit: 'Acta de Cambio de Equipo', sub: 'Tabla equipo devuelto + equipo entregado' },
+                { url: `${base}/devolucion`, tit: 'Acta de Devolución de Equipo', sub: 'Constancia de devolución a Sistemas/Almacén' },
+                { url: `${base}/vacaciones`, tit: 'Ficha de Custodia por Vacaciones', sub: 'Entrega y devolución temporal por vacaciones' },
+            ];
+            const html = `
+                <div style="font-size:.83rem;color:#475569">Selecciona el formato oficial de <b>Consorcio ECMAN - RADIAN</b> a generar en PDF para <b>${esc(a.colaborador)}</b> (${esc(a.equipo_marca_modelo)}):</div>
+                <div class="em-pdf-grid">
+                    ${cards.map(c => `<a class="em-pdf-card" href="${c.url}" target="_blank" rel="noopener"><i class="fas fa-file-pdf"></i><div><b>${esc(c.tit)}</b><span>${esc(c.sub)}</span></div></a>`).join('')}
+                </div>
+            `;
+            abrirModal(`Actas Oficiales PDF — ${esc(a.codigo_acta)}`, 'fa-file-pdf', html);
+        },
+
+        async modalNuevaIncidencia(preEquipoId, preCtx) {
+            const ctx = preCtx || {};
+            const eqResp = await api('/api/equipos_moviles/equipos');
+            const eqs = eqResp.equipos || [];
+            const tipoPre = ctx.tipo || 'DANO_CAMPO';
+            const subPre = ctx.subtipo_dano || (tipoPre === 'ROBO' ? 'ROBO_VIA_PUBLICA' : (tipoPre === 'PERDIDA' ? 'EXTRAVIO' : 'PANTALLA_ROTA'));
+            const fecPre = ctx.fecha_incidente || hoyIso();
+            const denPre = (tipoPre === 'ROBO' || tipoPre === 'PERDIDA') ? 'EN_TRAMITE' : 'NO_APLICA';
+            const html = `
+                ${ctx.titular_nombre ? `
+                    <div class="em-alert-banner amber" style="margin-bottom:4px">
+                        <i class="fas fa-link"></i>
+                        <div><b>Vinculado al historial de ${esc(ctx.titular_nombre)}</b> · Este expediente quedará enlazado automáticamente a la tarjeta del historial y actualizará el estado en Inventario.</div>
+                    </div>
+                ` : ''}
+                <div class="em-sec-tit"><i class="fas fa-mobile-screen"></i> 1. Equipo y Tipo de Incidencia</div>
+                <div class="em-grid-3">
+                    <div class="em-campo em-span-2"><label>Equipo Afectado *</label>
+                        <select class="em-sel" id="m-inc-eq">
+                            <option value="">-- Seleccionar equipo --</option>
+                            ${eqs.map(e => `<option value="${e.id}" ${Number(preEquipoId) === e.id ? 'selected' : ''}>${esc(e.codigo_interno)} · ${esc(e.marca_modelo)} (${esc(e.imei1 || e.numero_serie || '')}) ${e.titular ? '— ' + esc(e.titular) : ''}</option>`).join('')}
+                        </select>
+                    </div>
+                    <div class="em-campo"><label>Tipo de Incidencia *</label>
+                        <select class="em-sel" id="m-inc-tipo">
+                            ${Object.entries(TIPOS_INC).map(([k, v]) => `<option value="${k}" ${tipoPre === k ? 'selected' : ''}>${v.txt}</option>`).join('')}
+                        </select>
+                    </div>
+                    <div class="em-campo"><label>Daño / Motivo específico</label>
+                        <select class="em-sel" id="m-inc-sub">
+                            ${SUBTIPOS_DANO.map(([k, v]) => `<option value="${k}" ${subPre === k ? 'selected' : ''}>${v}</option>`).join('')}
+                        </select>
+                    </div>
+                    <div class="em-campo"><label>Fecha del Incidente *</label><input type="date" class="em-inp" id="m-inc-fec" value="${esc(fecPre)}"></div>
+                    <div class="em-campo"><label>Hora aproximada</label><input class="em-inp" id="m-inc-hor" placeholder="Ej: 10:30 am"></div>
+                </div>
+                <div id="m-inc-rec-box"></div>
+
+                <div class="em-sec-tit"><i class="fas fa-location-dot"></i> 2. Declaración del Hecho (Campo)</div>
+                <div class="em-grid-3">
+                    <div class="em-campo"><label>Supervisor Inmediato</label><input class="em-inp" id="m-inc-sup" placeholder="Nombre del supervisor"></div>
+                    <div class="em-campo"><label>Lugar / Dirección</label><input class="em-inp" id="m-inc-lug" placeholder="Calle / Urb. donde ocurrió"></div>
+                    <div class="em-campo"><label>Distrito</label><input class="em-inp" id="m-inc-dis" placeholder="Ej: Trujillo, La Esperanza"></div>
+                    <div class="em-campo"><label>Ruta Asignada</label><input class="em-inp" id="m-inc-rut"></div>
+                    <div class="em-campo"><label>Zona Asignada</label><input class="em-inp" id="m-inc-zon"></div>
+                    <div class="em-campo"><label>¿Equipo Operativo?</label>
+                        <select class="em-sel" id="m-inc-op"><option value="NO">No</option><option value="SI">Sí</option></select>
+                    </div>
+                    <div class="em-campo em-span-3"><label>Descripción detallada de los hechos *</label><textarea class="em-ta" id="m-inc-desc" placeholder="Indique cómo, cuándo y dónde ocurrió el accidente, robo o pérdida...">${esc(ctx.descripcion || '')}</textarea></div>
+                    <div class="em-campo em-span-3"><label>Acciones realizadas después del incidente</label><textarea class="em-ta" id="m-inc-acc" placeholder="Comunicación al supervisor, búsqueda, denuncia policial..."></textarea></div>
+                </div>
+
+                <div class="em-sec-tit"><i class="fas fa-shield-halved"></i> 3. Denuncia, Bloqueos TI, Soporte y Descuento Inicial</div>
+                <div class="em-grid-3">
+                    <div class="em-campo"><label>Denuncia Policial</label>
+                        <select class="em-sel" id="m-inc-den">
+                            <option value="NO_APLICA" ${denPre === 'NO_APLICA' ? 'selected' : ''}>No aplica</option>
+                            <option value="EN_TRAMITE" ${denPre === 'EN_TRAMITE' ? 'selected' : ''}>En trámite</option>
+                            <option value="SI" ${denPre === 'SI' ? 'selected' : ''}>Sí presentada</option>
+                            <option value="NO" ${denPre === 'NO' ? 'selected' : ''}>No presentada</option>
+                        </select>
+                    </div>
+                    <div class="em-campo em-span-2"><label>N° Denuncia / Comisaría</label><input class="em-inp" id="m-inc-nden" placeholder="Ej: Comisaría Ayacucho - N° 12345"></div>
+                    <div class="em-campo"><label>Bloqueo de Línea</label><select class="em-sel" id="m-inc-bl"><option value="N/A">N/A</option><option value="SI">Sí bloqueada</option><option value="NO">No</option></select></div>
+                    <div class="em-campo"><label>Bloqueo IMEI</label><select class="em-sel" id="m-inc-bi"><option value="N/A">N/A</option><option value="SI">Sí bloqueado</option><option value="NO">No</option></select></div>
+                    <div class="em-campo"><label>Costo Estimado / Rep. (S/)</label><input type="number" step="0.01" class="em-inp" id="m-inc-costo" placeholder="0.00"></div>
+                    <div class="em-campo"><label>¿Propone Descuento?</label><select class="em-sel" id="m-inc-apdesc"><option value="0">Por evaluar</option><option value="1">Sí (enviar a bandeja RRHH)</option></select></div>
+                    <div class="em-campo"><label>Monto Descuento Sugerido (S/)</label><input type="number" step="0.01" class="em-inp" id="m-inc-mdesc" placeholder="0.00"></div>
+                    <div class="em-campo"><label>Cuotas</label><input type="number" min="1" class="em-inp" id="m-inc-cuo" value="1"></div>
+                </div>
+                <div style="display:flex;flex-direction:column;gap:6px">
+                    <label style="font-size:.82rem;font-weight:600;color:#0891b2"><input type="checkbox" id="m-inc-env-sop" ${tipoPre === 'REPARACION' || ctx.enviar_a_soporte ? 'checked' : ''}> Marcar equipo en estado "En Soporte Técnico" inmediatamente</label>
+                    <label id="m-inc-mr-wrap" style="display:none;font-size:.82rem;font-weight:600;color:#dc2626;background:#fef2f2;padding:8px 10px;border-radius:8px;border:1px solid #fecaca">
+                        <input type="checkbox" id="m-inc-mr" checked> <i class="fas fa-satellite-dish"></i> Activar <b>Modo Robo</b> en Monitoreo (GPS cada 20s) y capturar última ubicación en el Informe TI y PDF
+                    </label>
+                </div>
+            `;
+            const { bg, cerrar } = abrirModal(
+                'Reportar Incidencia de Equipo Móvil', 'fa-triangle-exclamation', html,
+                `<button type="button" class="em-btn em-m-close">Cancelar</button><button type="button" class="em-btn em-btn-warn" id="m-inc-save"><i class="fas fa-save"></i> Registrar Incidencia</button>`,
+                true
+            );
+            const selEqInc = bg.querySelector('#m-inc-eq');
+            const recBox = bg.querySelector('#m-inc-rec-box');
+            const pintarRecursosEq = () => {
+                const eqSel = eqs.find(x => x.id === Number(selEqInc.value));
+                const cors = (eqSel && eqSel.correos_activos) || [];
+                if (!eqSel || (!eqSel.linea_id && !cors.length)) {
+                    recBox.innerHTML = '';
+                    return;
+                }
+                recBox.innerHTML = `
+                    <div class="em-alert-banner amber" style="margin:0;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px">
+                        <div style="display:flex;align-items:center;gap:8px;flex:1;min-width:220px">
+                            <i class="fas fa-sim-card"></i>
+                            <div>
+                                <b>Recursos activos en este equipo:</b>
+                                ${eqSel.linea_numero ? `<span style="margin-left:6px">📱 Línea <b>${esc(eqSel.linea_numero)}</b></span>` : ''}
+                                ${cors.length ? `<span style="margin-left:8px">✉️ Correo(s): <b>${cors.map(c => esc(c.correo)).join(', ')}</b></span>` : ''}
+                                <div class="em-sub" style="margin:0">Si este celular entra a reparación o fue robado, puedes mover su línea o correo a otro celular ahora mismo.</div>
+                            </div>
+                        </div>
+                        <div class="em-acc-row">
+                            ${eqSel.linea_id ? `<button type="button" class="em-btn em-btn-sm em-btn-prim" id="m-inc-mov-lin"><i class="fas fa-right-left"></i> Mover Línea</button>` : ''}
+                            ${cors.map((c, idx) => `<button type="button" class="em-btn em-btn-sm em-inc-mov-cor" data-idx="${idx}"><i class="fas fa-envelope"></i> Mover ${esc(c.correo.split('@')[0])}</button>`).join('')}
+                        </div>
+                    </div>
+                `;
+                const bMl = recBox.querySelector('#m-inc-mov-lin');
+                if (bMl) bMl.onclick = () => this.modalMoverLinea({
+                    id: eqSel.linea_id, numero: eqSel.linea_numero, operador: '', estado: 'ASIGNADA',
+                    equipo_id: eqSel.id, equipo_codigo: eqSel.codigo_interno, equipo: eqSel.marca_modelo, titular: eqSel.titular,
+                });
+                recBox.querySelectorAll('.em-inc-mov-cor').forEach(bc => {
+                    bc.onclick = () => {
+                        const c = cors[Number(bc.dataset.idx)];
+                        if (c) this.modalMoverCorreo({
+                            id: c.id, correo: c.correo, estado: c.estado,
+                            equipo_id: eqSel.id, equipo_codigo: eqSel.codigo_interno, equipo: eqSel.marca_modelo, titular: eqSel.titular,
+                        });
+                    };
+                });
+            };
+            selEqInc.onchange = pintarRecursosEq;
+            pintarRecursosEq();
+
+            const selTipo = bg.querySelector('#m-inc-tipo');
+            const mrWrap = bg.querySelector('#m-inc-mr-wrap');
+            const toggleMr = () => {
+                const esRoboPerd = selTipo.value === 'ROBO' || selTipo.value === 'PERDIDA';
+                mrWrap.style.display = esRoboPerd ? 'block' : 'none';
+            };
+            selTipo.onchange = toggleMr;
+            toggleMr();
+            bg.querySelector('#m-inc-save').onclick = async () => {
+                const eid = bg.querySelector('#m-inc-eq').value;
+                if (!eid) return toast('Seleccione el equipo afectado', 'mal');
+                try {
+                    const r = await api('/api/equipos_moviles/incidencias', {
+                        method: 'POST', headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({
+                            equipo_id: Number(eid),
+                            asignacion_id: ctx.asignacion_id || null,
+                            empleado_id: ctx.empleado_id || null,
+                            titular_nombre: ctx.titular_nombre || null,
+                            titular_dni: ctx.titular_dni || null,
+                            titular_area: ctx.titular_area || null,
+                            tipo: bg.querySelector('#m-inc-tipo').value,
+                            subtipo_dano: bg.querySelector('#m-inc-sub').value,
+                            fecha_incidente: bg.querySelector('#m-inc-fec').value,
+                            hora_incidente: bg.querySelector('#m-inc-hor').value,
+                            supervisor_nombre: bg.querySelector('#m-inc-sup').value,
+                            lugar_hechos: bg.querySelector('#m-inc-lug').value,
+                            distrito: bg.querySelector('#m-inc-dis').value,
+                            ruta_asignada: bg.querySelector('#m-inc-rut').value,
+                            zona_asignada: bg.querySelector('#m-inc-zon').value,
+                            equipo_operativo: bg.querySelector('#m-inc-op').value,
+                            descripcion_hechos: bg.querySelector('#m-inc-desc').value,
+                            acciones_colaborador: bg.querySelector('#m-inc-acc').value,
+                            denuncia_policial: bg.querySelector('#m-inc-den').value,
+                            nro_denuncia_comisaria: bg.querySelector('#m-inc-nden').value,
+                            bloqueo_linea: bg.querySelector('#m-inc-bl').value,
+                            bloqueo_imei: bg.querySelector('#m-inc-bi').value,
+                            soporte_costo: bg.querySelector('#m-inc-costo').value,
+                            aplica_descuento: bg.querySelector('#m-inc-apdesc').value === '1',
+                            monto_descuento: bg.querySelector('#m-inc-mdesc').value,
+                            cuotas_descuento: bg.querySelector('#m-inc-cuo').value,
+                            enviar_a_soporte: bg.querySelector('#m-inc-env-sop').checked,
+                            activar_modo_robo: bg.querySelector('#m-inc-mr').checked,
+                        }),
+                    });
+                    toast(`Incidencia ${r.codigo_incidencia} registrada` + (r.modo_robo_activado ? ' y Modo Robo activado en Monitoreo (GPS 20s).' : ' correctamente'), 'ok');
+                    cerrar();
+                    if (typeof ctx.onGuardado === 'function') {
+                        await ctx.onGuardado(r);
+                    } else {
+                        this.cambiarTab('incidencias');
+                    }
+                } catch (e) { toast(e.message, 'mal'); }
+            };
+        },
+
+        modalGestionarIncidencia(inc) {
+            if (!inc) return;
+            let pasoSel = inc.paso_actual || 1;
+            const html = `
+                <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px">
+                    <div><b>${esc(inc.colaborador)}</b> (${esc(inc.dni)}) · <b>${esc(inc.equipo_marca_modelo)}</b> <span class="em-mono">${esc(inc.equipo_imei || inc.equipo_serie)}</span></div>
+                    <div>${badge(TIPOS_INC, inc.tipo)} ${badge(ESTADOS_DESC, inc.estado_descuento)}</div>
+                </div>
+
+                <div class="em-sec-tit"><i class="fas fa-diagram-project"></i> Avance en Flujo Oficial de 7 Pasos (clic para actualizar paso)</div>
+                <div class="em-steps-full" id="m-gi-steps">
+                    ${PASOS_ANEXO.map(p => `
+                        <div class="em-step-box ${p.n < pasoSel ? 'done' : (p.n === pasoSel ? 'curr' : '')}" data-paso="${p.n}">
+                            <strong>PASO ${p.n}</strong><span>${esc(p.tit)}</span>
+                        </div>
+                    `).join('')}
+                </div>
+
+                <div class="em-grid-3">
+                    <div class="em-campo"><label>Estado del Caso</label>
+                        <select class="em-sel" id="m-gi-est">
+                            ${['REPORTADO', 'EN_EVALUACION_TI', 'EN_SOPORTE', 'EN_EVALUACION_RRHH', 'CERRADO'].map(x => `<option value="${x}" ${inc.estado === x ? 'selected' : ''}>${x.replace(/_/g, ' ')}</option>`).join('')}
+                        </select>
+                    </div>
+                    <div class="em-campo"><label>¿Correo formal enviado? (Paso 5)</label>
+                        <select class="em-sel" id="m-gi-cor"><option value="0" ${!inc.correo_formal_enviado ? 'selected' : ''}>Pendiente</option><option value="1" ${inc.correo_formal_enviado ? 'selected' : ''}>Sí enviado</option></select>
+                    </div>
+                    <div class="em-campo"><label>Actualizar estado del equipo</label>
+                        <select class="em-sel" id="m-gi-eqest">
+                            <option value="">(No cambiar estado actual)</option>
+                            ${Object.entries(ESTADOS_EQUIPO).map(([k, v]) => `<option value="${k}">${v.txt}</option>`).join('')}
+                        </select>
+                    </div>
+                </div>
+
+                <div class="em-sec-tit"><i class="fas fa-screwdriver-wrench"></i> Ficha de Soporte Técnico / Reparación</div>
+                <div class="em-grid-3">
+                    <div class="em-campo"><label>Recep. Pantalla</label><select class="em-sel" id="m-gi-rp"><option value="">—</option><option value="OK" ${inc.recepcion_pantalla === 'OK' ? 'selected' : ''}>OK</option><option value="DANADA" ${inc.recepcion_pantalla === 'DANADA' ? 'selected' : ''}>Dañada</option></select></div>
+                    <div class="em-campo"><label>Recep. Táctil</label><select class="em-sel" id="m-gi-rt"><option value="">—</option><option value="OK" ${inc.recepcion_tactil === 'OK' ? 'selected' : ''}>OK</option><option value="FALLA" ${inc.recepcion_tactil === 'FALLA' ? 'selected' : ''}>Falla</option></select></div>
+                    <div class="em-campo"><label>Recep. Enciende / Batería</label>
+                        <div style="display:flex;gap:6px">
+                            <select class="em-sel" id="m-gi-re"><option value="">Enc.</option><option value="SI" ${inc.recepcion_enciende === 'SI' ? 'selected' : ''}>Sí</option><option value="NO" ${inc.recepcion_enciende === 'NO' ? 'selected' : ''}>No</option></select>
+                            <select class="em-sel" id="m-gi-rb"><option value="">Bat.</option><option value="OK" ${inc.recepcion_bateria === 'OK' ? 'selected' : ''}>OK</option><option value="FALLA" ${inc.recepcion_bateria === 'FALLA' ? 'selected' : ''}>Falla</option></select>
+                        </div>
+                    </div>
+                    <div class="em-campo"><label>Fecha Envío Soporte</label><input type="date" class="em-inp" id="m-gi-sfe" value="${esc(inc.soporte_fecha_envio || '')}"></div>
+                    <div class="em-campo"><label>Proveedor / Técnico</label><input class="em-inp" id="m-gi-spr" value="${esc(inc.soporte_proveedor || '')}" placeholder="Ej: Servicio Técnico Externo"></div>
+                    <div class="em-campo"><label>Costo Reparación (S/)</label><input type="number" step="0.01" class="em-inp" id="m-gi-sco" value="${esc(inc.soporte_costo ?? '')}"></div>
+                    <div class="em-campo"><label>Diagnóstico Técnico</label><input class="em-inp" id="m-gi-sdi" value="${esc(inc.soporte_diagnostico || '')}"></div>
+                    <div class="em-campo"><label>Reparación Realizada</label><input class="em-inp" id="m-gi-sre" value="${esc(inc.soporte_reparacion || '')}"></div>
+                    <div class="em-campo"><label>Repuestos Utilizados</label><input class="em-inp" id="m-gi-srp" value="${esc(inc.soporte_repuestos || '')}"></div>
+                    <div class="em-campo"><label>Fecha Retorno</label><input type="date" class="em-inp" id="m-gi-sfr" value="${esc(inc.soporte_fecha_retorno || '')}"></div>
+                    <div class="em-campo"><label>Estado Final Soporte</label>
+                        <select class="em-sel" id="m-gi-sef">
+                            ${['PENDIENTE', 'CONFORME', 'OBSERVADO'].map(x => `<option value="${x}" ${inc.soporte_estado_final === x ? 'selected' : ''}>${x}</option>`).join('')}
+                        </select>
+                    </div>
+                    <div class="em-campo"><label>Fecha Entrega Conforme</label><input type="date" class="em-inp" id="m-gi-sfent" value="${esc(inc.soporte_fecha_entrega || '')}"></div>
+                </div>
+
+                <div class="em-sec-tit"><i class="fas fa-shield-halved"></i> Denuncia Policial, Bloqueos TI e Intervención</div>
+                <div class="em-grid-3">
+                    <div class="em-campo"><label>Denuncia Policial</label>
+                        <select class="em-sel" id="m-gi-den">
+                            ${['NO_APLICA', 'EN_TRAMITE', 'SI', 'NO'].map(x => `<option value="${x}" ${inc.denuncia_policial === x ? 'selected' : ''}>${x}</option>`).join('')}
+                        </select>
+                    </div>
+                    <div class="em-campo em-span-2"><label>N° Denuncia / Comisaría</label><input class="em-inp" id="m-gi-nden" value="${esc(inc.nro_denuncia_comisaria || '')}"></div>
+                    <div class="em-campo"><label>Bloqueo Línea</label><select class="em-sel" id="m-gi-bl">${['N/A', 'SI', 'NO'].map(x => `<option value="${x}" ${inc.bloqueo_linea === x ? 'selected' : ''}>${x}</option>`).join('')}</select></div>
+                    <div class="em-campo"><label>Fecha/Hora Bloqueo Línea</label><input class="em-inp" id="m-gi-blf" value="${esc(inc.bloqueo_linea_fecha || '')}"></div>
+                    <div class="em-campo"><label>Responsable TI (Línea)</label><input class="em-inp" id="m-gi-blr" value="${esc(inc.bloqueo_linea_resp || '')}"></div>
+                    <div class="em-campo"><label>Bloqueo IMEI</label><select class="em-sel" id="m-gi-bi">${['N/A', 'SI', 'NO'].map(x => `<option value="${x}" ${inc.bloqueo_imei === x ? 'selected' : ''}>${x}</option>`).join('')}</select></div>
+                    <div class="em-campo"><label>Fecha/Hora Bloqueo IMEI</label><input class="em-inp" id="m-gi-bif" value="${esc(inc.bloqueo_imei_fecha || '')}"></div>
+                    <div class="em-campo"><label>Responsable TI (IMEI)</label><input class="em-inp" id="m-gi-bir" value="${esc(inc.bloqueo_imei_resp || '')}"></div>
+                    <div class="em-campo"><label>Tipo Intervención No Aut.</label><input class="em-inp" id="m-gi-itipo" value="${esc(inc.intervencion_tipo || '')}" placeholder="Solo si aplica"></div>
+                    <div class="em-campo"><label>Lugar de Intervención</label><input class="em-inp" id="m-gi-ilug" value="${esc(inc.intervencion_lugar || '')}"></div>
+                    <div class="em-campo"><label>Modo Robo (Monitoreo GPS)</label>
+                        <select class="em-sel" id="m-gi-mr">
+                            <option value="">(No cambiar)</option>
+                            <option value="activar">Activar Modo Robo (GPS 20s)</option>
+                            <option value="desactivar">Desactivar Modo Robo (caso resuelto)</option>
+                        </select>
+                    </div>
+                </div>
+
+                <div class="em-sec-tit"><i class="fas fa-route"></i> Contraste con Recorrido GPS de Monitoreo (Evidencia TI)</div>
+                <div class="em-gps-panel">
+                    <div style="display:flex;align-items:flex-end;gap:10px;flex-wrap:wrap">
+                        <div class="em-campo" style="max-width:170px">
+                            <label>Fecha a contrastar</label>
+                            <input type="date" class="em-inp" id="m-gi-gps-fec" value="${esc(inc.fecha_incidente || hoyIso())}">
+                        </div>
+                        <button type="button" class="em-btn em-btn-prim" id="m-gi-gps-btn"><i class="fas fa-satellite-dish"></i> Consultar Recorrido GPS</button>
+                        <button type="button" class="em-btn em-btn-ok" id="m-gi-gps-ins" style="display:none"><i class="fas fa-paste"></i> Insertar evidencia en Informe TI</button>
+                        <span class="em-sub" style="margin:0 0 6px 0">Hora declarada: <b>${esc(inc.hora_incidente || 'No indicada')}</b> · Lugar: <b>${esc(inc.lugar_hechos || '—')}</b></span>
+                    </div>
+                    <div id="m-gi-gps-res"></div>
+                </div>
+
+                <div class="em-sec-tit"><i class="fas fa-file-contract"></i> Informe Técnico TI (Paso 6) y Evaluación para Descuento</div>
+                <div class="em-grid-3">
+                    <div class="em-campo em-span-3"><label>Informe Técnico de Investigación TI</label><textarea class="em-ta" id="m-gi-inf">${esc(inc.informe_tecnico_ti || '')}</textarea></div>
+                    <div class="em-campo"><label>¿Existió Negligencia?</label>
+                        <select class="em-sel" id="m-gi-neg">
+                            ${['PENDIENTE', 'SI', 'NO'].map(x => `<option value="${x}" ${inc.hubo_negligencia === x ? 'selected' : ''}>${x}</option>`).join('')}
+                        </select>
+                    </div>
+                    <div class="em-campo"><label>¿Aplica Descuento?</label>
+                        <select class="em-sel" id="m-gi-apd"><option value="0" ${!inc.aplica_descuento ? 'selected' : ''}>No</option><option value="1" ${inc.aplica_descuento ? 'selected' : ''}>Sí</option></select>
+                    </div>
+                    <div class="em-campo"><label>Monto Descuento (S/)</label><input type="number" step="0.01" class="em-inp" id="m-gi-md" value="${esc(inc.monto_descuento ?? inc.soporte_costo ?? '')}"></div>
+                </div>
+            `;
+
+            const { bg, cerrar } = abrirModal(
+                `Expediente de Incidencia ${esc(inc.codigo_incidencia)}`, 'fa-sliders', html,
+                `<button type="button" class="em-btn em-m-close">Cancelar</button>
+                 ${this.puedeGestionar() ? `<button type="button" class="em-btn em-btn-prim" id="m-gi-save"><i class="fas fa-save"></i> Guardar Cambios</button>` : ''}`,
+                true
+            );
+
+            bg.querySelectorAll('#m-gi-steps .em-step-box').forEach(box => {
+                box.onclick = () => {
+                    pasoSel = Number(box.dataset.paso);
+                    bg.querySelectorAll('#m-gi-steps .em-step-box').forEach(b => {
+                        const n = Number(b.dataset.paso);
+                        b.classList.toggle('done', n < pasoSel);
+                        b.classList.toggle('curr', n === pasoSel);
+                    });
+                };
+            });
+
+            // Integración 5: Contraste de Recorrido GPS en el modal de gestión de incidencia
+            let ultimoTextoGps = '';
+            const btnGps = bg.querySelector('#m-gi-gps-btn');
+            const btnIns = bg.querySelector('#m-gi-gps-ins');
+            const resGps = bg.querySelector('#m-gi-gps-res');
+            if (btnGps) btnGps.onclick = async () => {
+                const fec = bg.querySelector('#m-gi-gps-fec').value || inc.fecha_incidente || '';
+                btnGps.disabled = true;
+                resGps.innerHTML = '<span class="em-sub"><i class="fas fa-circle-notch fa-spin"></i> Consultando recorrido GPS en Monitoreo...</span>';
+                try {
+                    const ev = await api(`/api/equipos_moviles/incidencias/${inc.id}/evidencia_gps?fecha=${encodeURIComponent(fec)}`);
+                    ultimoTextoGps = ev.texto_informe || '';
+                    if (btnIns) btnIns.style.display = ultimoTextoGps ? 'inline-flex' : 'none';
+                    if (!ev.tiene_datos) {
+                        resGps.innerHTML = `<div class="em-alert-banner amber" style="margin:0"><i class="fas fa-location-crosshairs"></i><div>${esc(ev.mensaje || ev.texto_informe || 'Sin puntos GPS registrados en esta fecha.')}</div></div>`;
+                    } else {
+                        const r = ev.resumen || {};
+                        const pc = ev.punto_cercano;
+                        const mapId = 'em-inc-map-' + Date.now();
+                        resGps.innerHTML = `
+                            <div class="em-emp-resumen" style="margin-bottom:8px">
+                                <div class="em-emp-tile"><span>Ventana GPS</span><b>${esc(r.inicio || '—')} – ${esc(r.fin || '—')}</b></div>
+                                <div class="em-emp-tile"><span>Distancia / Puntos</span><b>${esc(r.distancia_km ?? 0)} km · ${esc(r.puntos ?? 0)} pts</b></div>
+                                <div class="em-emp-tile"><span>Paradas / Batería</span><b>${(r.paradas || []).length} par. · ${r.bateria_min ?? '-'}%–${r.bateria_max ?? '-'}%</b></div>
+                                <div class="em-emp-tile"><span>Punto más cercano</span><b>${pc ? esc(pc.hora) + (pc.diferencia_min != null ? ` (±${pc.diferencia_min}m)` : '') : '—'}</b></div>
+                            </div>
+                            <div id="${mapId}" class="em-gps-map"></div>
+                            ${pc ? `<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-top:6px;font-size:.76rem">
+                                <span class="em-mono">Coord. cercana: ${pc.lat.toFixed(6)}, ${pc.lon.toFixed(6)} · Bat: ${pc.bateria ?? '-'}%</span>
+                                <a href="${esc(pc.maps_url)}" target="_blank" rel="noopener" class="em-btn em-btn-sm"><i class="fas fa-map-pin" style="color:#dc2626"></i> Ver punto en Google Maps</a>
+                            </div>` : ''}
+                        `;
+                        setTimeout(() => {
+                            const el = document.getElementById(mapId);
+                            if (!el || typeof window.L === 'undefined' || !(ev.puntos || []).length) return;
+                            const map = window.L.map(el);
+                            window.L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 19 }).addTo(map);
+                            const latlngs = ev.puntos.map(p => [p.lat, p.lon]);
+                            const poly = window.L.polyline(latlngs, { color: '#2563eb', weight: 3.5, opacity: 0.85 }).addTo(map);
+                            window.L.circleMarker(latlngs[0], { radius: 6, color: '#059669', fillColor: '#10b981', fillOpacity: 1 })
+                                .addTo(map).bindPopup(`Inicio recorrido: ${esc(ev.puntos[0].h)}`);
+                            window.L.circleMarker(latlngs[latlngs.length - 1], { radius: 6, color: '#475569', fillColor: '#64748b', fillOpacity: 1 })
+                                .addTo(map).bindPopup(`Fin recorrido: ${esc(ev.puntos[ev.puntos.length - 1].h)}`);
+                            (r.paradas || []).forEach(p => {
+                                if (p.lat != null && p.lon != null) {
+                                    window.L.circleMarker([p.lat, p.lon], { radius: 6, color: '#d97706', fillColor: '#fbbf24', fillOpacity: 0.9 })
+                                        .addTo(map).bindPopup(`Parada: ${esc(p.desde)} – ${esc(p.hasta)} (${p.minutos} min)`);
+                                }
+                            });
+                            if (pc) {
+                                window.L.marker([pc.lat, pc.lon]).addTo(map)
+                                    .bindPopup(`<b>Punto más cercano al incidente</b><br>Hora GPS: ${esc(pc.hora)}<br>Batería: ${pc.bateria ?? '-'}%`)
+                                    .openPopup();
+                            }
+                            map.fitBounds(poly.getBounds(), { padding: [22, 22], maxZoom: 16 });
+                        }, 60);
+                    }
+                } catch (e) {
+                    resGps.innerHTML = `<div class="em-alert-banner" style="margin:0"><i class="fas fa-circle-exclamation"></i><div>${esc(e.message)}</div></div>`;
+                }
+                btnGps.disabled = false;
+            };
+            if (btnIns) btnIns.onclick = () => {
+                if (!ultimoTextoGps) return;
+                const ta = bg.querySelector('#m-gi-inf');
+                ta.value = ((ta.value || '').trim() ? ta.value.trim() + '\n\n' : '') + ultimoTextoGps;
+                ta.focus();
+                toast('Evidencia GPS insertada en el Informe Técnico TI', 'ok');
+            };
+
+            const bSave = bg.querySelector('#m-gi-save');
+            if (bSave) bSave.onclick = async () => {
+                try {
+                    await api(`/api/equipos_moviles/incidencias/${inc.id}`, {
+                        method: 'PUT', headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({
+                            paso_actual: pasoSel,
+                            estado: bg.querySelector('#m-gi-est').value,
+                            correo_formal_enviado: bg.querySelector('#m-gi-cor').value === '1',
+                            actualizar_estado_equipo: bg.querySelector('#m-gi-eqest').value || null,
+                            modo_robo_accion: bg.querySelector('#m-gi-mr').value || null,
+                            recepcion_pantalla: bg.querySelector('#m-gi-rp').value,
+                            recepcion_tactil: bg.querySelector('#m-gi-rt').value,
+                            recepcion_enciende: bg.querySelector('#m-gi-re').value,
+                            recepcion_bateria: bg.querySelector('#m-gi-rb').value,
+                            soporte_fecha_envio: bg.querySelector('#m-gi-sfe').value,
+                            soporte_proveedor: bg.querySelector('#m-gi-spr').value,
+                            soporte_costo: bg.querySelector('#m-gi-sco').value,
+                            soporte_diagnostico: bg.querySelector('#m-gi-sdi').value,
+                            soporte_reparacion: bg.querySelector('#m-gi-sre').value,
+                            soporte_repuestos: bg.querySelector('#m-gi-srp').value,
+                            soporte_fecha_retorno: bg.querySelector('#m-gi-sfr').value,
+                            soporte_estado_final: bg.querySelector('#m-gi-sef').value,
+                            soporte_fecha_entrega: bg.querySelector('#m-gi-sfent').value,
+                            denuncia_policial: bg.querySelector('#m-gi-den').value,
+                            nro_denuncia_comisaria: bg.querySelector('#m-gi-nden').value,
+                            bloqueo_linea: bg.querySelector('#m-gi-bl').value,
+                            bloqueo_linea_fecha: bg.querySelector('#m-gi-blf').value,
+                            bloqueo_linea_resp: bg.querySelector('#m-gi-blr').value,
+                            bloqueo_imei: bg.querySelector('#m-gi-bi').value,
+                            bloqueo_imei_fecha: bg.querySelector('#m-gi-bif').value,
+                            bloqueo_imei_resp: bg.querySelector('#m-gi-bir').value,
+                            intervencion_tipo: bg.querySelector('#m-gi-itipo').value,
+                            intervencion_lugar: bg.querySelector('#m-gi-ilug').value,
+                            informe_tecnico_ti: bg.querySelector('#m-gi-inf').value,
+                            hubo_negligencia: bg.querySelector('#m-gi-neg').value,
+                            aplica_descuento: bg.querySelector('#m-gi-apd').value === '1',
+                            monto_descuento: bg.querySelector('#m-gi-md').value,
+                        }),
+                    });
+                    toast('Expediente actualizado', 'ok');
+                    cerrar();
+                    this.cargarTab(this.tab);
+                } catch (e) { toast(e.message, 'mal'); }
+            };
+        },
+
+        modalPdfsIncidencia(inc) {
+            if (!inc) return;
+            const base = `/api/equipos_moviles/pdf/incidencia/${inc.id}`;
+            const cards = [
+                { url: `${base}/declaracion_incidente`, tit: 'Declaración de Incidente – Celular', sub: 'Formato oficial del colaborador y supervisor' },
+                { url: `${base}/ficha_soporte`, tit: 'Ficha Técnica – Soporte Técnico', sub: 'Recepción, reparación, costo S/, conformidad + fotos' },
+                { url: `${base}/ficha_perdida_robo`, tit: 'Ficha Técnica – Pérdida o Robo', sub: 'Denuncia policial + Bloqueo línea e IMEI' },
+                { url: `${base}/ficha_intervencion`, tit: 'Ficha Técnica – Intervención No Autorizada', sub: 'Observaciones, impactos, riesgos y recomendaciones' },
+            ];
+            const html = `
+                <div style="font-size:.83rem;color:#475569">Genera las fichas técnicas oficiales de <b>Consorcio ECMAN - RADIAN</b> para <b>${esc(inc.codigo_incidencia)}</b> (${esc(inc.colaborador)}):</div>
+                <div class="em-pdf-grid">
+                    ${cards.map(c => `<a class="em-pdf-card" href="${c.url}" target="_blank" rel="noopener"><i class="fas fa-file-pdf"></i><div><b>${esc(c.tit)}</b><span>${esc(c.sub)}</span></div></a>`).join('')}
+                </div>
+            `;
+            abrirModal(`Fichas Técnicas PDF — ${esc(inc.codigo_incidencia)}`, 'fa-file-pdf', html);
+        },
+
+        modalResolverDescuento(inc) {
+            if (!inc) return;
+            const html = `
+                <div class="em-alert-banner amber">
+                    <i class="fas fa-link"></i>
+                    <div><b>Sincronización automática con Gestión de Empleados:</b><br>
+                    Al aprobar "Enviar a Planilla" o "Marcar Descontado", el sistema registrará automáticamente el descuento en la ficha del empleado <b>${esc(inc.colaborador)}</b> (tabla <code>descuentos</code>).</div>
+                </div>
+                <div class="em-grid-2">
+                    <div class="em-campo"><label>Resolución RRHH / Administración *</label>
+                        <select class="em-sel" id="m-rd-acc">
+                            <option value="EN_PLANILLA" ${inc.estado_descuento === 'EN_PLANILLA' ? 'selected' : ''}>Aprobar y Enviar a Descuento en Planilla</option>
+                            <option value="DESCONTADO" ${inc.estado_descuento === 'DESCONTADO' ? 'selected' : ''}>Marcar como Ya Descontado</option>
+                            <option value="EXONERADO" ${inc.estado_descuento === 'EXONERADO' ? 'selected' : ''}>Exonerar (Sin Descuento)</option>
+                        </select>
+                    </div>
+                    <div class="em-campo"><label>Monto a Descontar (S/)</label><input type="number" step="0.01" class="em-inp" id="m-rd-mon" value="${esc(inc.monto_descuento ?? inc.soporte_costo ?? '')}"></div>
+                    <div class="em-campo"><label>Número de Cuotas</label><input type="number" min="1" class="em-inp" id="m-rd-cuo" value="${esc(inc.cuotas_descuento || 1)}"></div>
+                    <div class="em-campo"><label>Medida Disciplinaria (RIT)</label>
+                        <select class="em-sel" id="m-rd-med">
+                            ${['NINGUNA', 'LLAMADA_ATENCION_VERBAL', 'AMONESTACION_ESCRITA', 'MEMORANDUM', 'SUSPENSION', 'OTRO'].map(m => `<option value="${m}" ${inc.medida_disciplinaria === m ? 'selected' : ''}>${m.replace(/_/g, ' ')}</option>`).join('')}
+                        </select>
+                    </div>
+                    <div class="em-campo em-span-2"><label>Observación de RRHH / Administración</label><textarea class="em-ta" id="m-rd-obs">${esc(inc.observacion_rrhh || '')}</textarea></div>
+                    <label style="font-size:.82rem;font-weight:600"><input type="checkbox" id="m-rd-cer" checked> Cerrar expediente de incidencia (Paso 7 completado)</label>
+                </div>
+            `;
+            const { bg, cerrar } = abrirModal(
+                `Resolución de Descuento — ${esc(inc.codigo_incidencia)}`, 'fa-gavel', html,
+                `<button type="button" class="em-btn em-m-close">Cancelar</button><button type="button" class="em-btn em-btn-ok" id="m-rd-ok"><i class="fas fa-check"></i> Aplicar Resolución</button>`
+            );
+            bg.querySelector('#m-rd-ok').onclick = async () => {
+                try {
+                    const r = await api(`/api/equipos_moviles/incidencias/${inc.id}/aplicar_descuento`, {
+                        method: 'POST', headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({
+                            accion: bg.querySelector('#m-rd-acc').value,
+                            monto_descuento: bg.querySelector('#m-rd-mon').value,
+                            cuotas_descuento: bg.querySelector('#m-rd-cuo').value,
+                            medida_disciplinaria: bg.querySelector('#m-rd-med').value,
+                            observacion_rrhh: bg.querySelector('#m-rd-obs').value,
+                            cerrar_incidencia: bg.querySelector('#m-rd-cer').checked,
+                        }),
+                    });
+                    toast(r.registrado_en_empleados ? 'Descuento aprobado y registrado en el legajo del empleado' : 'Resolución aplicada correctamente', 'ok');
+                    cerrar();
+                    this.cargarTab(this.tab);
+                } catch (e) { toast(e.message, 'mal'); }
+            };
+        },
+
+        async modalDocumentos(filtro) {
+            const qs = new URLSearchParams();
+            Object.entries(filtro || {}).forEach(([k, v]) => { if (v) qs.set(k, v); });
+            const cargar = async (wrap) => {
+                const d = await api(`/api/equipos_moviles/documentos?${qs.toString()}`);
+                const docs = d.documentos || [];
+                wrap.innerHTML = docs.length ? docs.map(doc => `
+                    <div class="em-emp-card">
+                        <div>
+                            <b>${esc(doc.tipo_documento.replace(/_/g, ' '))}</b> — ${esc(doc.nombre_original)}
+                            <span class="em-sub">${esc(doc.descripcion || '')} · Subido por ${esc(doc.subido_por)} (${esc(doc.creado_en)})</span>
+                        </div>
+                        <div class="em-acc-row">
+                            <a href="${esc(doc.url)}" target="_blank" rel="noopener" class="em-btn em-btn-sm em-btn-prim"><i class="fas fa-eye"></i> Ver</a>
+                            ${this.puedeGestionar() ? `<button type="button" class="em-btn em-btn-sm em-btn-bad em-doc-del" data-id="${doc.id}"><i class="fas fa-trash"></i></button>` : ''}
+                        </div>
+                    </div>
+                `).join('') : '<div class="em-vacio" style="padding:18px"><i class="fas fa-folder-open"></i><b>Sin documentos adjuntos todavía</b></div>';
+                wrap.querySelectorAll('.em-doc-del').forEach(b => b.onclick = async () => {
+                    if (!confirm('¿Eliminar este documento adjunto?')) return;
+                    await api(`/api/equipos_moviles/documentos/${b.dataset.id}`, { method: 'DELETE' });
+                    toast('Documento eliminado', 'ok');
+                    cargar(wrap);
+                });
+            };
+
+            const html = `
+                ${this.puedeGestionar() ? `
+                    <div class="em-sec-tit"><i class="fas fa-cloud-arrow-up"></i> Subir Acta Firmada, Denuncia Policial o Foto de Daño (PDF / JPG / PNG)</div>
+                    <div class="em-grid-3">
+                        <div class="em-campo"><label>Tipo de Documento</label>
+                            <select class="em-sel" id="m-doc-tipo">
+                                ${TIPOS_DOC_ADJ.map(([k, v]) => `<option value="${k}">${v}</option>`).join('')}
+                            </select>
+                        </div>
+                        <div class="em-campo"><label>Archivo (máx. 12 MB)</label><input type="file" class="em-inp" id="m-doc-file" accept=".pdf,.jpg,.jpeg,.png,.webp" style="padding-top:6px"></div>
+                        <div class="em-campo"><label>Descripción breve</label><input class="em-inp" id="m-doc-desc" placeholder="Ej: Foto pantalla rota / Denuncia..."></div>
+                    </div>
+                    <div><button type="button" class="em-btn em-btn-prim" id="m-doc-up"><i class="fas fa-upload"></i> Subir Archivo</button></div>
+                ` : ''}
+                <div class="em-sec-tit"><i class="fas fa-folder-tree"></i> Expediente Documental Adjunto</div>
+                <div id="m-doc-lista" style="display:flex;flex-direction:column;gap:8px"></div>
+            `;
+            const { bg } = abrirModal('Documentos y Evidencias Adjuntas', 'fa-paperclip', html, '<button type="button" class="em-btn em-m-close">Cerrar</button>', true);
+            const listaEl = bg.querySelector('#m-doc-lista');
+            await cargar(listaEl);
+
+            const bUp = bg.querySelector('#m-doc-up');
+            if (bUp) bUp.onclick = async () => {
+                const file = bg.querySelector('#m-doc-file').files[0];
+                if (!file) return toast('Seleccione un archivo primero', 'mal');
+                const fd = new FormData();
+                fd.append('archivo', file);
+                fd.append('tipo_documento', bg.querySelector('#m-doc-tipo').value);
+                fd.append('descripcion', bg.querySelector('#m-doc-desc').value);
+                Object.entries(filtro || {}).forEach(([k, v]) => { if (v) fd.append(k, v); });
+                bUp.disabled = true;
+                try {
+                    await api('/api/equipos_moviles/documentos/subir', { method: 'POST', body: fd });
+                    toast('Documento subido al expediente', 'ok');
+                    bg.querySelector('#m-doc-file').value = '';
+                    bg.querySelector('#m-doc-desc').value = '';
+                    await cargar(listaEl);
+                    this.cargarTab(this.tab);
+                } catch (e) { toast(e.message, 'mal'); }
+                bUp.disabled = false;
+            };
+        },
+
+        async modalHistorialEquipo(eqId) {
+            const d = await api(`/api/equipos_moviles/equipos/${eqId}/historial`);
+            const eq = d.equipo;
+            const html = `
+                <div class="em-emp-resumen">
+                    <div class="em-emp-tile"><span>Equipo</span><b>${esc(eq.marca_modelo)}</b></div>
+                    <div class="em-emp-tile"><span>IMEI / Serie</span><b class="em-mono">${esc(eq.imei1 || eq.numero_serie || '—')}</b></div>
+                    <div class="em-emp-tile"><span>Estado Actual</span><b>${esc(eq.estado)}</b></div>
+                    <div class="em-emp-tile"><span>Línea / Correos</span><b>${esc(eq.linea_numero || 'Sin línea')}</b>${(eq.correos_activos && eq.correos_activos.length) ? `<span style="color:#0369a1;font-weight:600">${eq.correos_activos.map(c => esc(c.correo)).join(', ')}</span>` : ''}</div>
+                </div>
+                ${(d.movimientos_recursos || []).length ? `
+                    <div class="em-sec-tit"><i class="fas fa-sim-card"></i> Movimientos de Líneas y Correos en este Equipo</div>
+                    <div class="em-timeline">
+                        ${d.movimientos_recursos.map(m => `
+                            <div class="em-tl-item" style="border-left-color:${m.direccion === 'INGRESÓ' ? '#0891b2' : '#94a3b8'}">
+                                <b><i class="fas ${m.tipo_recurso === 'CORREO' ? 'fa-envelope' : 'fa-sim-card'}" style="color:#0891b2"></i> ${esc(m.recurso_label)}</b>
+                                <span class="em-badge ${m.direccion === 'INGRESÓ' ? 'em-b-ok' : 'em-b-amber'}">${esc(m.direccion)} (${esc(m.accion)})</span>
+                                <span class="em-sub">${fmtFecha(m.fecha)} ${m.motivo ? '· ' + esc(m.motivo) : ''} ${m.usuario ? '· Reg: ' + esc(m.usuario) : ''}</span>
+                            </div>
+                        `).join('')}
+                    </div>
+                ` : ''}
+                <div class="em-sec-tit"><i class="fas fa-users"></i> Historial de Titulares y Movimientos</div>
+                <div class="em-timeline">
+                    ${(d.asignaciones || []).length ? d.asignaciones.map(a => `
+                        <div class="em-tl-item">
+                            <b>${esc(a.codigo_acta)} (${esc(a.tipo_movimiento)})</b> · ${esc(a.colaborador)} (${esc(a.dni)})
+                            <span class="em-sub">Entrega: ${fmtFecha(a.fecha_entrega)} ${a.fecha_devolucion ? '· Devolución: ' + fmtFecha(a.fecha_devolucion) : '· VIGENTE'} · Estado: ${esc(a.estado)} ${a.linea_numero ? '· Línea: ' + esc(a.linea_numero) : ''}</span>
+                            ${a.condicion_devolucion ? `<span class="em-sub">Condición devolución: <b>${esc(a.condicion_devolucion)}</b></span>` : ''}
+                        </div>
+                    `).join('') : '<span class="em-sub">Sin asignaciones registradas.</span>'}
+                </div>
+                <div class="em-sec-tit"><i class="fas fa-triangle-exclamation"></i> Historial de Incidencias, Reparaciones y Descuentos</div>
+                <div class="em-timeline">
+                    ${(d.incidencias || []).length ? d.incidencias.map(i => `
+                        <div class="em-tl-item inc">
+                            <b>${esc(i.codigo_incidencia)}</b> · ${badge(TIPOS_INC, i.tipo)} · ${esc(i.colaborador)}
+                            <span class="em-sub">Fecha: ${fmtFecha(i.fecha_incidente)} · Paso ${i.paso_actual}/7 · Costo rep.: ${fmtSoles(i.soporte_costo)} · Descuento: ${fmtSoles(i.monto_descuento)} (${esc(i.estado_descuento)})</span>
+                            ${i.descripcion_hechos ? `<span class="em-sub">${esc(i.descripcion_hechos)}</span>` : ''}
+                        </div>
+                    `).join('') : '<span class="em-sub">Sin incidencias registradas.</span>'}
+                </div>
+                ${(d.documentos || []).length ? `
+                    <div class="em-sec-tit"><i class="fas fa-paperclip"></i> Documentos del Equipo</div>
+                    <div style="display:flex;flex-direction:column;gap:6px">
+                        ${d.documentos.map(doc => `<a href="${esc(doc.url)}" target="_blank" rel="noopener" class="em-emp-card" style="text-decoration:none;color:inherit"><span><b>${esc(doc.tipo_documento.replace(/_/g, ' '))}</b> — ${esc(doc.nombre_original)}</span><i class="fas fa-arrow-up-right-from-square" style="color:#2563eb"></i></a>`).join('')}
+                    </div>
+                ` : ''}
+            `;
+            abrirModal(`Trazabilidad 360° — ${esc(eq.codigo_interno)}`, 'fa-clock-rotate-left', html, '<button type="button" class="em-btn em-m-close">Cerrar</button>', true);
+        },
+
+        modalLinea(lin) {
+            const l = lin || {};
+            const html = `
+                <div class="em-grid-2">
+                    <div class="em-campo"><label>Número Celular (9 dígitos) *</label><input class="em-inp" id="m-l-num" value="${esc(l.numero || '')}" placeholder="908946..."></div>
+                    <div class="em-campo"><label>Operador</label>
+                        <select class="em-sel" id="m-l-op">
+                            ${['ENTEL', 'CLARO', 'MOVISTAR', 'BITEL', 'OTRO'].map(x => `<option value="${x}" ${(l.operador || 'ENTEL') === x ? 'selected' : ''}>${x}</option>`).join('')}
+                        </select>
+                    </div>
+                    <div class="em-campo"><label>ICCID (Chip SIM - 20 dígitos)</label><input class="em-inp" id="m-l-icc" value="${esc(l.iccid || '')}" placeholder="89511710..."></div>
+                    <div class="em-campo"><label>Estado</label>
+                        <select class="em-sel" id="m-l-est">
+                            ${['DISPONIBLE', 'ASIGNADA', 'BLOQUEADA', 'SUSPENDIDA', 'DE_BAJA'].map(x => `<option value="${x}" ${(l.estado || 'DISPONIBLE') === x ? 'selected' : ''}>${x}</option>`).join('')}
+                        </select>
+                    </div>
+                    <div class="em-campo"><label>Correo Corporativo Asociado</label><input class="em-inp" id="m-l-cor" value="${esc(l.correo_corporativo || '')}" placeholder="sistemas.radian...@gmail.com"></div>
+                    <div class="em-campo"><label>Plan</label><input class="em-inp" id="m-l-pln" value="${esc(l.plan || '')}" placeholder="Ej: Corporativo Ilimitado"></div>
+                    <div class="em-campo em-span-2"><label>Observaciones (no guardar contraseñas en texto plano)</label><textarea class="em-ta" id="m-l-obs">${esc(l.observaciones || '')}</textarea></div>
+                </div>
+            `;
+            const { bg, cerrar } = abrirModal(
+                lin ? `Editar Línea ${esc(lin.numero)}` : 'Registrar Nueva Línea / Chip', 'fa-sim-card', html,
+                `<button type="button" class="em-btn em-m-close">Cancelar</button><button type="button" class="em-btn em-btn-prim" id="m-l-save"><i class="fas fa-save"></i> Guardar</button>`
+            );
+            bg.querySelector('#m-l-save').onclick = async () => {
+                const payload = {
+                    numero: bg.querySelector('#m-l-num').value,
+                    operador: bg.querySelector('#m-l-op').value,
+                    iccid: bg.querySelector('#m-l-icc').value,
+                    estado: bg.querySelector('#m-l-est').value,
+                    correo_corporativo: bg.querySelector('#m-l-cor').value,
+                    plan: bg.querySelector('#m-l-pln').value,
+                    observaciones: bg.querySelector('#m-l-obs').value,
+                };
+                try {
+                    if (lin) await api(`/api/equipos_moviles/lineas/${lin.id}`, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) });
+                    else await api('/api/equipos_moviles/lineas', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) });
+                    toast('Línea guardada', 'ok');
+                    cerrar();
+                    this.cargarTab('lineas');
+                } catch (e) { toast(e.message, 'mal'); }
+            };
+        },
+
+        async modalMoverLinea(lin) {
+            if (!lin) return;
+            const eqResp = await api('/api/equipos_moviles/equipos?tipo=CELULAR');
+            const cels = (eqResp.equipos || []).filter(e => e.asignacion_activa_id && e.id !== lin.equipo_id);
+            const html = `
+                <div class="em-alert-banner amber">
+                    <i class="fas fa-sim-card"></i>
+                    <div>
+                        <b>Línea ${esc(lin.numero)} (${esc(lin.operador)})</b><br>
+                        Ubicación actual: <b>${lin.equipo ? esc((lin.equipo_codigo ? lin.equipo_codigo + ' · ' : '') + lin.equipo + (lin.titular ? ' — ' + lin.titular : '')) : 'Sin celular asignado (' + esc(lin.estado) + ')'}</b>
+                    </div>
+                </div>
+                <div class="em-grid-2">
+                    <div class="em-campo em-span-2">
+                        <label>Acción a realizar *</label>
+                        <select class="em-sel" id="m-ml-acc">
+                            <option value="MOVER_A_EQUIPO">Trasladar chip/línea a otro celular activo</option>
+                            <option value="LIBERAR">Retirar chip del celular y dejar línea Disponible</option>
+                            <option value="BLOQUEAR">Bloquear línea (por robo / pérdida)</option>
+                        </select>
+                    </div>
+                    <div class="em-campo em-span-2" id="m-ml-dest-wrap">
+                        <label>Celular Destino (con titular activo) *</label>
+                        <select class="em-sel" id="m-ml-dest">
+                            <option value="">-- Buscar y seleccionar celular destino --</option>
+                            ${cels.map(e => `<option value="${e.id}">${esc(e.codigo_interno)} · ${esc(e.marca_modelo)} (${esc(e.imei1 || e.numero_serie || '')}) — ${esc(e.titular || 'Sin titular')}${e.linea_numero ? ' [hoy tiene ' + esc(e.linea_numero) + ']' : ''}</option>`).join('')}
+                        </select>
+                    </div>
+                    <div class="em-campo"><label>Fecha del Movimiento</label><input type="date" class="em-inp" id="m-ml-fec" value="${hoyIso()}"></div>
+                    <div class="em-campo"><label>Motivo</label><input class="em-inp" id="m-ml-mot" value="Traslado por reparación / cambio de equipo" placeholder="Ej: Celular ingresó por ruptura de pantalla"></div>
+                </div>
+            `;
+            const { bg, cerrar } = abrirModal(
+                `Mover Línea ${esc(lin.numero)}`, 'fa-right-left', html,
+                `<button type="button" class="em-btn em-m-close">Cancelar</button><button type="button" class="em-btn em-btn-prim" id="m-ml-ok"><i class="fas fa-check"></i> Aplicar Movimiento</button>`
+            );
+            const selAcc = bg.querySelector('#m-ml-acc');
+            const destWrap = bg.querySelector('#m-ml-dest-wrap');
+            const toggleDest = () => { destWrap.style.display = selAcc.value === 'MOVER_A_EQUIPO' ? 'flex' : 'none'; };
+            selAcc.onchange = toggleDest;
+            toggleDest();
+
+            bg.querySelector('#m-ml-ok').onclick = async () => {
+                const accion = selAcc.value;
+                const eqDest = bg.querySelector('#m-ml-dest').value;
+                if (accion === 'MOVER_A_EQUIPO' && !eqDest) return toast('Seleccione el celular destino', 'mal');
+                try {
+                    await api(`/api/equipos_moviles/lineas/${lin.id}/mover`, {
+                        method: 'POST', headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({
+                            accion,
+                            equipo_destino_id: eqDest ? Number(eqDest) : null,
+                            fecha_movimiento: bg.querySelector('#m-ml-fec').value,
+                            motivo: bg.querySelector('#m-ml-mot').value,
+                        }),
+                    });
+                    toast('Movimiento de línea registrado en el historial', 'ok');
+                    cerrar();
+                    this.cargarTab(this.tab);
+                } catch (e) { toast(e.message, 'mal'); }
+            };
+        },
+
+        async modalCorreo(cor) {
+            const c = cor || {};
+            let cels = [];
+            if (!cor) {
+                const eqResp = await api('/api/equipos_moviles/equipos?tipo=CELULAR');
+                cels = eqResp.equipos || [];
+            }
+            const html = `
+                <div class="em-grid-2">
+                    <div class="em-campo em-span-2"><label>Correo Corporativo *</label><input class="em-inp" id="m-c-mail" value="${esc(c.correo || '')}" placeholder="sistemas.radian...@gmail.com"></div>
+                    ${!cor ? `
+                        <div class="em-campo em-span-2">
+                            <label>Celular donde está abierto actualmente (opcional)</label>
+                            <select class="em-sel" id="m-c-eq">
+                                <option value="">-- Sin asignar a celular todavía (Disponible) --</option>
+                                ${cels.map(e => `<option value="${e.id}">${esc(e.codigo_interno)} · ${esc(e.marca_modelo)} (${esc(e.imei1 || e.numero_serie || '')}) ${e.titular ? '— ' + esc(e.titular) : '[' + esc(e.estado) + ']'}</option>`).join('')}
+                            </select>
+                        </div>
+                    ` : `
+                        <div class="em-campo em-span-2">
+                            <label>Estado</label>
+                            <select class="em-sel" id="m-c-est">
+                                ${['EN_USO', 'DISPONIBLE', 'BLOQUEADO', 'DE_BAJA'].map(x => `<option value="${x}" ${(c.estado || 'DISPONIBLE') === x ? 'selected' : ''}>${x.replace(/_/g, ' ')}</option>`).join('')}
+                            </select>
+                        </div>
+                    `}
+                    <div class="em-campo em-span-2"><label>Observaciones (no guardar contraseñas en texto plano)</label><textarea class="em-ta" id="m-c-obs">${esc(c.observaciones || '')}</textarea></div>
+                </div>
+            `;
+            const { bg, cerrar } = abrirModal(
+                cor ? `Editar Correo ${esc(cor.correo)}` : 'Registrar Correo Corporativo', 'fa-envelope', html,
+                `<button type="button" class="em-btn em-m-close">Cancelar</button><button type="button" class="em-btn em-btn-prim" id="m-c-save"><i class="fas fa-save"></i> Guardar</button>`
+            );
+            bg.querySelector('#m-c-save').onclick = async () => {
+                const payload = {
+                    correo: bg.querySelector('#m-c-mail').value,
+                    observaciones: bg.querySelector('#m-c-obs').value,
+                };
+                if (!cor) payload.equipo_id = bg.querySelector('#m-c-eq').value || null;
+                else payload.estado = bg.querySelector('#m-c-est').value;
+                try {
+                    if (cor) await api(`/api/equipos_moviles/correos/${cor.id}`, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) });
+                    else await api('/api/equipos_moviles/correos', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) });
+                    toast('Correo corporativo guardado', 'ok');
+                    cerrar();
+                    this.subTabLin = 'correos';
+                    this.cargarTab('lineas');
+                } catch (e) { toast(e.message, 'mal'); }
+            };
+        },
+
+        async modalMoverCorreo(cor) {
+            if (!cor) return;
+            const eqResp = await api('/api/equipos_moviles/equipos?tipo=CELULAR');
+            const cels = (eqResp.equipos || []).filter(e => e.id !== cor.equipo_id && !['ROBADO', 'PERDIDO', 'DE_BAJA'].includes(e.estado));
+            const html = `
+                <div class="em-alert-banner amber">
+                    <i class="fas fa-envelope-open-text"></i>
+                    <div>
+                        <b>${esc(cor.correo)}</b><br>
+                        Celular actual: <b>${cor.equipo ? esc((cor.equipo_codigo ? cor.equipo_codigo + ' · ' : '') + cor.equipo + (cor.titular ? ' — ' + cor.titular : '')) : 'Sin sesión activa (' + esc(cor.estado) + ')'}</b>
+                    </div>
+                </div>
+                <div class="em-grid-2">
+                    <div class="em-campo em-span-2">
+                        <label>Acción a realizar *</label>
+                        <select class="em-sel" id="m-mc-acc">
+                            <option value="MOVER_A_EQUIPO">Cerrar en celular anterior e ingresar en nuevo celular</option>
+                            <option value="CERRAR_SESION">Cerrar sesión y dejar correo Disponible</option>
+                            <option value="BLOQUEAR">Bloquear / suspender correo</option>
+                        </select>
+                    </div>
+                    <div class="em-campo em-span-2" id="m-mc-dest-wrap">
+                        <label>Celular Destino donde ingresa el correo *</label>
+                        <select class="em-sel" id="m-mc-dest">
+                            <option value="">-- Buscar y seleccionar celular destino --</option>
+                            ${cels.map(e => `<option value="${e.id}">${esc(e.codigo_interno)} · ${esc(e.marca_modelo)} (${esc(e.imei1 || e.numero_serie || '')}) — ${esc(e.titular || e.estado)}</option>`).join('')}
+                        </select>
+                    </div>
+                    <div class="em-campo"><label>Fecha del Cambio</label><input type="date" class="em-inp" id="m-mc-fec" value="${hoyIso()}"></div>
+                    <div class="em-campo"><label>Motivo</label><input class="em-inp" id="m-mc-mot" value="Cambio de equipo / traslado de sesión" placeholder="Ej: Ingresó a celular temporal mientras se repara"></div>
+                </div>
+            `;
+            const { bg, cerrar } = abrirModal(
+                `Mover Correo Corporativo`, 'fa-envelope', html,
+                `<button type="button" class="em-btn em-m-close">Cancelar</button><button type="button" class="em-btn em-btn-prim" id="m-mc-ok"><i class="fas fa-check"></i> Aplicar Cambio</button>`
+            );
+            const selAcc = bg.querySelector('#m-mc-acc');
+            const destWrap = bg.querySelector('#m-mc-dest-wrap');
+            const toggleDest = () => { destWrap.style.display = selAcc.value === 'MOVER_A_EQUIPO' ? 'flex' : 'none'; };
+            selAcc.onchange = toggleDest;
+            toggleDest();
+
+            bg.querySelector('#m-mc-ok').onclick = async () => {
+                const accion = selAcc.value;
+                const eqDest = bg.querySelector('#m-mc-dest').value;
+                if (accion === 'MOVER_A_EQUIPO' && !eqDest) return toast('Seleccione el celular destino', 'mal');
+                try {
+                    await api(`/api/equipos_moviles/correos/${cor.id}/mover`, {
+                        method: 'POST', headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({
+                            accion,
+                            equipo_destino_id: eqDest ? Number(eqDest) : null,
+                            fecha_movimiento: bg.querySelector('#m-mc-fec').value,
+                            motivo: bg.querySelector('#m-mc-mot').value,
+                        }),
+                    });
+                    toast('Cambio de celular del correo registrado en el historial', 'ok');
+                    cerrar();
+                    this.cargarTab(this.tab);
+                } catch (e) { toast(e.message, 'mal'); }
+            };
+        },
+
+        async modalHistorialRecurso(tipo, id) {
+            const url = tipo === 'CORREO'
+                ? `/api/equipos_moviles/correos/${id}/historial`
+                : `/api/equipos_moviles/lineas/${id}/historial`;
+            const d = await api(url);
+            const rec = d.recurso || {};
+            const movs = d.movimientos || [];
+            const asigs = d.asignaciones || [];
+            const html = `
+                <div class="em-emp-resumen">
+                    <div class="em-emp-tile"><span>${tipo === 'CORREO' ? 'Correo Corporativo' : 'Línea Móvil'}</span><b>${esc(rec.titulo || '')}</b></div>
+                    <div class="em-emp-tile"><span>Detalle</span><b>${esc(rec.subtitulo || '—')}</b></div>
+                    <div class="em-emp-tile"><span>Estado</span><b>${esc(rec.estado || '—')}</b></div>
+                    <div class="em-emp-tile"><span>Movimientos</span><b style="color:#0891b2">${movs.length}</b></div>
+                </div>
+                <div class="em-sec-tit"><i class="fas fa-timeline"></i> Trazabilidad de Celulares (del más reciente al más antiguo)</div>
+                <div class="em-timeline">
+                    ${movs.length ? movs.map(m => `
+                        <div class="em-tl-item" style="border-left-color:${m.accion === 'BLOQUEADO' ? '#ef4444' : (m.accion === 'TRASLADO' ? '#2563eb' : '#0891b2')}">
+                            <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
+                                <b><span class="em-badge ${m.accion === 'BLOQUEADO' ? 'em-b-red' : 'em-b-blue'}">${esc(m.accion.replace(/_/g, ' '))}</span> · ${fmtFecha(m.fecha)}</b>
+                                <span class="em-sub" style="margin:0">${esc(m.usuario || '')}</span>
+                            </div>
+                            ${m.equipo_origen ? `<span class="em-sub"><b>Salió de:</b> ${esc(m.equipo_origen)} ${m.titular_origen ? '— ' + esc(m.titular_origen) : ''}</span>` : ''}
+                            ${m.equipo_destino ? `<span class="em-sub" style="color:#0e7490"><b>Ingresó a:</b> ${esc(m.equipo_destino)} ${m.titular_destino ? '— ' + esc(m.titular_destino) : ''}</span>` : ''}
+                            ${m.motivo ? `<span class="em-sub">${esc(m.motivo)}</span>` : ''}
+                        </div>
+                    `).join('') : '<span class="em-sub">Aún no se registran traslados manuales para este recurso.</span>'}
+                </div>
+                ${asigs.length ? `
+                    <div class="em-sec-tit"><i class="fas fa-file-signature"></i> Actas donde estuvo vinculada esta línea</div>
+                    <div class="em-timeline">
+                        ${asigs.map(a => `
+                            <div class="em-tl-item">
+                                <b>${esc(a.codigo_acta)}</b> · ${esc(a.equipo)} <span class="em-badge em-b-gray">${esc(a.estado)}</span>
+                                <span class="em-sub">${esc(a.titular)} · Entrega: ${fmtFecha(a.fecha_entrega)}${a.fecha_devolucion ? ' · Fin: ' + fmtFecha(a.fecha_devolucion) : ''}</span>
+                            </div>
+                        `).join('')}
+                    </div>
+                ` : ''}
+            `;
+            abrirModal(`Historial — ${esc(rec.titulo || tipo)}`, 'fa-clock-rotate-left', html, '<button type="button" class="em-btn em-m-close">Cerrar</button>', true);
+        },
+
+        async modalHistorialTitular(asig) {
+            if (!asig) return;
+            const qs = new URLSearchParams();
+            if (asig.empleado_id) qs.set('empleado_id', asig.empleado_id);
+            else if (asig.dni) qs.set('dni', asig.dni);
+            else qs.set('nombre', asig.colaborador || '');
+
+            const d = await api(`/api/equipos_moviles/historial_titular?${qs.toString()}`);
+            const tit = d.titular || {};
+            const incs = d.incidencias || [];
+            const DEST_INC_OPT = [
+                ['ROBADO', 'Robado'],
+                ['PERDIDO', 'Perdido / Extraviado'],
+                ['EN_SOPORTE', 'En Soporte Técnico'],
+                ['DE_BAJA', 'De Baja'],
+            ];
+            const DEST_INC_SET = new Set(DEST_INC_OPT.map(x => x[0]));
+            let items = (d.asignaciones || []).map(x => {
+                const destIni = DEST_INC_SET.has(x.equipo_estado) ? x.equipo_estado : 'ROBADO';
+                return Object.assign({}, x, {
+                    documentos: (x.documentos || []).slice(),
+                    equipo_estado_destino: destIni,
+                });
+            });
+            const puedeEdit = this.puedeGestionar();
+            let filtroTipo = 'TODOS';
+            let hayCambios = false;
+            let upAbiertoId = null;
+            let dragSrcId = null;
+
+            const EST_OPT = [
+                ['ACTIVA', 'Equipo Actual (Activa)'],
+                ['CAMBIADA', 'Cambiada'],
+                ['DEVUELTA', 'Devuelta'],
+                ['EN_VACACIONES', 'Custodia Vacaciones'],
+                ['CERRADA_INCIDENTE', 'Cerrada x Incidente'],
+            ];
+
+            const EST_BADGE = {
+                ACTIVA: { txt: 'EQUIPO ACTUAL', cls: 'em-b-ok', card: 'is-activa' },
+                CAMBIADA: { txt: 'CAMBIADA', cls: 'em-b-blue', card: 'is-cambiada' },
+                DEVUELTA: { txt: 'DEVUELTA', cls: 'em-b-gray', card: '' },
+                EN_VACACIONES: { txt: 'VACACIONES', cls: 'em-b-purple', card: 'is-vacaciones' },
+                CERRADA_INCIDENTE: { txt: 'CERRADA x INCIDENTE', cls: 'em-b-red', card: 'is-incidente' },
+            };
+
+            const totalCel = items.filter(x => x.equipo_tipo === 'CELULAR').length;
+            const totalPb = items.filter(x => x.equipo_tipo === 'CARGADOR_PORTATIL').length;
+
+            const html = `
+                <div class="em-emp-resumen">
+                    <div class="em-emp-tile"><span>Colaborador</span><b>${esc(tit.nombre || asig.colaborador)}</b></div>
+                    <div class="em-emp-tile"><span>DNI / Área</span><b>${esc(tit.dni || '—')} · ${esc(tit.area || '—')}</b></div>
+                    <div class="em-emp-tile"><span>Equipos en Historial</span><b style="color:#0891b2">${items.length} <small style="font-weight:500;color:#64748b">(${totalCel} cel · ${totalPb} PB)</small></b></div>
+                    <div class="em-emp-tile"><span>Incidencias</span><b style="color:${incs.length ? '#dc2626' : '#059669'}">${incs.length}</b></div>
+                </div>
+
+                <div class="em-tr-toolbar">
+                    <div class="em-tr-hint">
+                        <i class="fas fa-arrows-up-down-left-right"></i>
+                        <span>${puedeEdit
+                            ? 'Arrastra las tarjetas (o usa ↑ ↓) para definir la trazabilidad real del 1ro al actual. Edita fechas y adjunta los PDF físicos firmados.'
+                            : 'Línea de tiempo cronológica de equipos entregados y actas escaneadas.'}</span>
+                    </div>
+                    <div class="em-tr-pills" id="m-ht-pills">
+                        <button type="button" class="em-tr-pill active" data-f="TODOS">Todos (${items.length})</button>
+                        ${totalCel ? `<button type="button" class="em-tr-pill" data-f="CELULAR">Celulares (${totalCel})</button>` : ''}
+                        ${totalPb ? `<button type="button" class="em-tr-pill" data-f="CARGADOR_PORTATIL">Power Banks (${totalPb})</button>` : ''}
+                    </div>
+                </div>
+
+                <div class="em-tr-list" id="m-ht-lista"></div>
+
+                ${incs.length ? `
+                    <div class="em-sec-tit"><i class="fas fa-triangle-exclamation"></i> Incidencias / Reparaciones / Descuentos</div>
+                    <div class="em-timeline">
+                        ${incs.map(i => `
+                            <div class="em-tl-item inc">
+                                <b>${esc(i.codigo_incidencia)}</b> · ${badge(TIPOS_INC, i.tipo)} · ${badge(ESTADOS_DESC, i.estado_descuento)}
+                                <span class="em-sub">${fmtFecha(i.fecha_incidente)} · ${esc(i.descripcion_hechos || '')}</span>
+                            </div>
+                        `).join('')}
+                    </div>
+                ` : ''}
+            `;
+
+            const ftHtml = `
+                <div class="em-tr-ft">
+                    <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">
+                        ${puedeEdit ? `
+                            <label style="font-size:.76rem;font-weight:600;color:#334155;display:inline-flex;align-items:center;gap:6px;cursor:pointer">
+                                <input type="checkbox" id="m-ht-recalc" checked> Enlazar cadena de cambios automáticamente según el orden
+                            </label>
+                            <span id="m-ht-dirty" class="em-dirty-pill" style="display:none"><i class="fas fa-pen-to-square"></i> Cambios sin guardar</span>
+                        ` : '<span></span>'}
+                    </div>
+                    <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+                        <button type="button" class="em-btn em-m-close">Cerrar</button>
+                        ${puedeEdit ? `<button type="button" class="em-btn em-btn-prim" id="m-ht-guardar"><i class="fas fa-floppy-disk"></i> Guardar Trazabilidad</button>` : ''}
+                    </div>
+                </div>
+            `;
+
+            const { bg } = abrirModal(
+                `Historial y Trazabilidad — ${esc(tit.nombre || asig.colaborador)}`,
+                'fa-timeline', html, ftHtml, true
+            );
+
+            const listaEl = bg.querySelector('#m-ht-lista');
+            const dirtyEl = bg.querySelector('#m-ht-dirty');
+            const btnGuardar = bg.querySelector('#m-ht-guardar');
+
+            const marcarDirty = () => {
+                hayCambios = true;
+                if (dirtyEl) dirtyEl.style.display = 'inline-flex';
+            };
+
+            const visibles = () => filtroTipo === 'TODOS' ? items : items.filter(x => x.equipo_tipo === filtroTipo);
+
+            const tipoDocPorDefecto = (x) => {
+                if (x.equipo_tipo === 'CARGADOR_PORTATIL') return 'ACTA_CARGADOR_FIRMADA';
+                if (x.estado === 'DEVUELTA') return 'ACTA_DEVOLUCION_FIRMADA';
+                if (x.tipo_movimiento === 'CAMBIO') return 'ACTA_CAMBIO_FIRMADA';
+                return 'ACTA_ENTREGA_FIRMADA';
+            };
+
+            const moverItem = (fromId, toId, despues) => {
+                const iFrom = items.findIndex(x => x.id === fromId);
+                const iTo = items.findIndex(x => x.id === toId);
+                if (iFrom < 0 || iTo < 0 || iFrom === iTo) return;
+                const [movido] = items.splice(iFrom, 1);
+                let idxDest = items.findIndex(x => x.id === toId);
+                if (despues) idxDest += 1;
+                items.splice(idxDest, 0, movido);
+                marcarDirty();
+                pintar();
+            };
+
+            const moverPaso = (id, dir) => {
+                const vis = visibles();
+                const pos = vis.findIndex(x => x.id === id);
+                const destPos = pos + dir;
+                if (pos < 0 || destPos < 0 || destPos >= vis.length) return;
+                moverItem(id, vis[destPos].id, dir > 0);
+            };
+
+            const pintar = () => {
+                const vis = visibles();
+                // Calcular vista previa de cadena por tipo de equipo en base al orden actual
+                const prevPorTipo = {};
+                const cadenaPrev = {};
+                items.forEach(it => {
+                    const t = it.equipo_tipo || 'CELULAR';
+                    if (prevPorTipo[t] && prevPorTipo[t].equipo_id !== it.equipo_id) {
+                        cadenaPrev[it.id] = `${prevPorTipo[t].equipo_marca_modelo} (${prevPorTipo[t].equipo_imei || prevPorTipo[t].equipo_serie || '—'})`;
+                    } else {
+                        cadenaPrev[it.id] = '';
+                    }
+                    prevPorTipo[t] = it;
+                });
+
+                if (!vis.length) {
+                    listaEl.innerHTML = '<div class="em-vacio" style="padding:20px"><i class="fas fa-timeline"></i><b>Sin equipos en esta vista</b></div>';
+                    return;
+                }
+
+                listaEl.innerHTML = vis.map((x, idx) => {
+                    const eb = EST_BADGE[x.estado] || { txt: x.estado, cls: 'em-b-gray', card: '' };
+                    const esPb = x.equipo_tipo === 'CARGADOR_PORTATIL';
+                    const prevDesc = cadenaPrev[x.id] || '';
+                    const docs = x.documentos || [];
+                    const upOpen = upAbiertoId === x.id;
+                    const defTipoDoc = tipoDocPorDefecto(x);
+
+                    return `
+                        <div class="em-tr-card ${eb.card}" data-id="${x.id}" ${puedeEdit ? 'draggable="true"' : ''}>
+                            <span class="em-tr-num">${idx + 1}</span>
+                            <div class="em-tr-head">
+                                <div class="em-tr-head-izq">
+                                    ${puedeEdit ? '<span class="em-tr-grip" title="Arrastra para reordenar"><i class="fas fa-grip-vertical"></i></span>' : ''}
+                                    <div class="em-tr-tipo-ico ${esPb ? 'pb' : ''}" title="${esc(TIPOS_EQUIPO[x.equipo_tipo] || x.equipo_tipo)}">
+                                        <i class="fas ${esPb ? 'fa-battery-full' : 'fa-mobile-screen-button'}"></i>
+                                    </div>
+                                    <div style="min-width:0;flex:1">
+                                        <div class="em-tr-title">
+                                            <b>${esc(x.equipo_marca_modelo)}</b>
+                                            <span class="em-badge ${eb.cls}">${esc(eb.txt)}</span>
+                                            <span class="em-badge em-b-gray">${esc(TIPOS_EQUIPO[x.equipo_tipo] || x.equipo_tipo)}</span>
+                                        </div>
+                                        <div class="em-sub em-mono">
+                                            ${esc(x.codigo_acta)} · IMEI/Serie: <b>${esc(x.equipo_imei || x.equipo_serie || '—')}</b>
+                                            ${x.linea_numero ? ` · <i class="fas fa-phone"></i> ${esc(x.linea_numero)}` : ''}
+                                        </div>
+                                    </div>
+                                </div>
+                                <div class="em-tr-head-der">
+                                    <button type="button" class="em-btn em-btn-sm em-tr-actas" data-id="${x.id}" style="height:26px;font-size:.7rem" title="Generar formatos PDF del sistema">
+                                        <i class="fas fa-file-pdf" style="color:#dc2626"></i> Actas
+                                    </button>
+                                    ${puedeEdit ? `
+                                        <button type="button" class="em-tr-move-btn em-tr-up" data-id="${x.id}" ${idx === 0 ? 'disabled' : ''} title="Subir un puesto"><i class="fas fa-arrow-up"></i></button>
+                                        <button type="button" class="em-tr-move-btn em-tr-dn" data-id="${x.id}" ${idx === vis.length - 1 ? 'disabled' : ''} title="Bajar un puesto"><i class="fas fa-arrow-down"></i></button>
+                                        <button type="button" class="em-tr-move-btn em-tr-del" data-id="${x.id}" title="Eliminar esta tarjeta del historial"><i class="fas fa-trash"></i></button>
+                                    ` : ''}
+                                </div>
+                            </div>
+
+                            ${prevDesc ? `<div class="em-tr-chain"><i class="fas fa-arrow-turn-up"></i> Reemplazó a: <b>${esc(prevDesc)}</b></div>` : ''}
+
+                            ${puedeEdit ? `
+                                <div class="em-tr-fields">
+                                    <div class="em-campo">
+                                        <label>Fecha de Entrega</label>
+                                        <input type="date" class="em-inp em-tr-fent" data-id="${x.id}" value="${esc(x.fecha_entrega || '')}">
+                                    </div>
+                                    <div class="em-campo">
+                                        <label>Fecha Cambio / Dev.</label>
+                                        <input type="date" class="em-inp em-tr-fdev" data-id="${x.id}" value="${esc(x.fecha_devolucion || '')}" ${x.estado === 'ACTIVA' ? 'disabled title="Limpia cuando es Equipo Actual"' : ''}>
+                                    </div>
+                                    <div class="em-campo">
+                                        <label>Estado</label>
+                                        <select class="em-sel em-tr-est" data-id="${x.id}">
+                                            ${EST_OPT.map(([k, v]) => `<option value="${k}" ${x.estado === k ? 'selected' : ''}>${v}</option>`).join('')}
+                                        </select>
+                                    </div>
+                                    <div class="em-campo">
+                                        <label>Motivo / Detalle</label>
+                                        <input type="text" class="em-inp em-tr-mot" data-id="${x.id}" value="${esc(x.motivo || '')}" placeholder="Ej: 1ra Entrega, Cambio por pantalla rota...">
+                                    </div>
+                                </div>
+                            ` : `
+                                <div class="em-sub">
+                                    <b>Entrega:</b> ${fmtFecha(x.fecha_entrega)}
+                                    ${x.fecha_devolucion ? ` · <b>Devolución/Cambio:</b> ${fmtFecha(x.fecha_devolucion)}` : ''}
+                                    ${x.motivo ? ` · ${esc(x.motivo)}` : ''}
+                                </div>
+                            `}
+
+                            ${x.estado === 'CERRADA_INCIDENTE' ? (() => {
+                                const incA = x.incidencia_asociada;
+                                const destSel = x.equipo_estado_destino || (DEST_INC_SET.has(x.equipo_estado) ? x.equipo_estado : 'ROBADO');
+                                const desincronizado = !DEST_INC_SET.has(x.equipo_estado);
+                                return `
+                                    <div class="em-tr-inc-bar">
+                                        <div class="em-tr-inc-izq">
+                                            <i class="fas fa-shield-exclamation" style="color:#dc2626"></i>
+                                            <label style="font-size:.71rem;font-weight:700;color:#7f1d1d">Estado en Inventario:</label>
+                                            ${puedeEdit ? `
+                                                <select class="em-sel em-tr-eqdest" data-id="${x.id}" style="height:28px;font-size:.73rem;width:auto;min-width:155px">
+                                                    ${DEST_INC_OPT.map(([k, v]) => `<option value="${k}" ${destSel === k ? 'selected' : ''}>${v}</option>`).join('')}
+                                                </select>
+                                            ` : `<span class="em-badge em-b-red">${esc(x.equipo_estado || destSel)}</span>`}
+                                            ${desincronizado && puedeEdit ? '<span style="font-size:.69rem;color:#b45309;font-weight:600">(Guarda para actualizar en Inventario)</span>' : ''}
+                                        </div>
+                                        <div class="em-tr-inc-der">
+                                            ${incA ? `
+                                                <span class="em-badge em-b-ok" title="Incidencia vinculada"><i class="fas fa-check-circle"></i> ${esc(incA.codigo_incidencia)} · ${esc((TIPOS_INC[incA.tipo] && TIPOS_INC[incA.tipo].txt) || incA.tipo)} (Paso ${incA.paso_actual}/7)</span>
+                                                <button type="button" class="em-btn em-btn-sm em-tr-inc-ver" data-id="${x.id}" style="height:26px;font-size:.7rem"><i class="fas fa-sliders"></i> Gestionar</button>
+                                            ` : `
+                                                <span class="em-badge em-b-amber"><i class="fas fa-exclamation-circle"></i> Sin ficha de incidencia</span>
+                                                ${puedeEdit ? `<button type="button" class="em-btn em-btn-sm em-btn-warn em-tr-inc-crear" data-id="${x.id}" style="height:26px;font-size:.7rem"><i class="fas fa-file-medical"></i> Completar Incidencia</button>` : ''}
+                                            `}
+                                        </div>
+                                    </div>`;
+                            })() : ''}
+
+                            <div class="em-tr-docs-bar">
+                                <div class="em-tr-docs-list">
+                                    <span style="font-size:.7rem;font-weight:700;color:#64748b"><i class="fas fa-paperclip"></i> Evidencia física:</span>
+                                    ${docs.length ? docs.map(doc => `
+                                        <span class="em-doc-chip" title="${esc(doc.tipo_documento.replace(/_/g, ' '))} — ${esc(doc.nombre_original)}">
+                                            <i class="fas ${String(doc.mime_type || '').includes('pdf') ? 'fa-file-pdf' : 'fa-file-image'}"></i>
+                                            <a href="${esc(doc.url)}" target="_blank" rel="noopener">${esc(doc.nombre_original)}</a>
+                                            ${puedeEdit ? `<button type="button" class="em-doc-chip-x em-tr-doc-del" data-asig="${x.id}" data-doc="${doc.id}" title="Eliminar archivo">&times;</button>` : ''}
+                                        </span>
+                                    `).join('') : '<span class="em-sub" style="margin:0">Sin PDF adjunto</span>'}
+                                </div>
+                                ${puedeEdit ? `
+                                    <button type="button" class="em-btn em-btn-sm em-tr-up-tog" data-id="${x.id}" style="height:26px;font-size:.71rem;color:#0891b2;border-color:#bae6fd;background:#f0f9ff">
+                                        <i class="fas fa-file-arrow-up"></i> ${upOpen ? 'Ocultar' : 'Adjuntar PDF'}
+                                    </button>
+                                ` : ''}
+                            </div>
+
+                            ${upOpen && puedeEdit ? `
+                                <div class="em-tr-up-box" data-id="${x.id}">
+                                    <select class="em-sel em-tr-up-tipo" style="min-width:185px">
+                                        ${TIPOS_DOC_ADJ.map(([k, v]) => `<option value="${k}" ${k === defTipoDoc ? 'selected' : ''}>${v}</option>`).join('')}
+                                    </select>
+                                    <input type="file" class="em-inp em-tr-up-file" accept=".pdf,.jpg,.jpeg,.png,.webp" style="flex:1;min-width:190px;padding-top:4px">
+                                    <input type="text" class="em-inp em-tr-up-desc" placeholder="Nota opcional (ej: Acta firmada)" style="min-width:150px">
+                                    <button type="button" class="em-btn em-btn-sm em-btn-prim em-tr-up-go" data-id="${x.id}"><i class="fas fa-upload"></i> Subir</button>
+                                </div>
+                            ` : ''}
+                        </div>
+                    `;
+                }).join('');
+
+                // Eventos Drag & Drop
+                if (puedeEdit) {
+                    listaEl.querySelectorAll('.em-tr-card').forEach(card => {
+                        const cid = Number(card.dataset.id);
+                        card.addEventListener('dragstart', ev => {
+                            if (ev.target && ev.target.closest('input, select, textarea, button, a')) {
+                                ev.preventDefault();
+                                return;
+                            }
+                            dragSrcId = cid;
+                            card.classList.add('is-dragging');
+                            try { ev.dataTransfer.effectAllowed = 'move'; ev.dataTransfer.setData('text/plain', String(cid)); } catch (_) {}
+                        });
+                        card.addEventListener('dragend', () => {
+                            dragSrcId = null;
+                            listaEl.querySelectorAll('.em-tr-card').forEach(c => c.classList.remove('is-dragging', 'over-top', 'over-bot'));
+                        });
+                        card.addEventListener('dragover', ev => {
+                            if (!dragSrcId || dragSrcId === cid) return;
+                            ev.preventDefault();
+                            const rect = card.getBoundingClientRect();
+                            const mitad = rect.top + rect.height / 2;
+                            card.classList.toggle('over-top', ev.clientY < mitad);
+                            card.classList.toggle('over-bot', ev.clientY >= mitad);
+                        });
+                        card.addEventListener('dragleave', () => {
+                            card.classList.remove('over-top', 'over-bot');
+                        });
+                        card.addEventListener('drop', ev => {
+                            ev.preventDefault();
+                            const rect = card.getBoundingClientRect();
+                            const despues = ev.clientY >= (rect.top + rect.height / 2);
+                            const origen = dragSrcId;
+                            dragSrcId = null;
+                            card.classList.remove('over-top', 'over-bot');
+                            if (origen && origen !== cid) moverItem(origen, cid, despues);
+                        });
+                    });
+
+                    listaEl.querySelectorAll('.em-tr-up').forEach(b => b.onclick = () => moverPaso(Number(b.dataset.id), -1));
+                    listaEl.querySelectorAll('.em-tr-dn').forEach(b => b.onclick = () => moverPaso(Number(b.dataset.id), 1));
+                    listaEl.querySelectorAll('.em-tr-del').forEach(b => {
+                        b.onclick = async () => {
+                            const id = Number(b.dataset.id);
+                            const it = items.find(x => x.id === id);
+                            if (!it) return;
+                            const msg = `¿Eliminar la tarjeta "${it.equipo_marca_modelo}" (${it.codigo_acta}) del historial?\n\nSi estaba activa, el equipo y la línea quedarán disponibles en inventario.`;
+                            if (!confirm(msg)) return;
+                            b.disabled = true;
+                            try {
+                                await api(`/api/equipos_moviles/asignaciones/${id}`, { method: 'DELETE' });
+                                items = items.filter(x => x.id !== id);
+                                const cCel = items.filter(x => x.equipo_tipo === 'CELULAR').length;
+                                const cPb = items.filter(x => x.equipo_tipo === 'CARGADOR_PORTATIL').length;
+                                const pills = bg.querySelector('#m-ht-pills');
+                                if (pills) {
+                                    pills.innerHTML = `
+                                        <button type="button" class="em-tr-pill ${filtroTipo === 'TODOS' ? 'active' : ''}" data-f="TODOS">Todos (${items.length})</button>
+                                        ${cCel ? `<button type="button" class="em-tr-pill ${filtroTipo === 'CELULAR' ? 'active' : ''}" data-f="CELULAR">Celulares (${cCel})</button>` : ''}
+                                        ${cPb ? `<button type="button" class="em-tr-pill ${filtroTipo === 'CARGADOR_PORTATIL' ? 'active' : ''}" data-f="CARGADOR_PORTATIL">Power Banks (${cPb})</button>` : ''}
+                                    `;
+                                    pills.querySelectorAll('.em-tr-pill').forEach(btn => {
+                                        btn.onclick = () => {
+                                            filtroTipo = btn.dataset.f;
+                                            pills.querySelectorAll('.em-tr-pill').forEach(p => p.classList.toggle('active', p === btn));
+                                            pintar();
+                                        };
+                                    });
+                                }
+                                toast('Tarjeta eliminada del historial', 'ok');
+                                pintar();
+                                this.cargarTab(this.tab);
+                            } catch (e) {
+                                toast(e.message, 'mal');
+                                b.disabled = false;
+                            }
+                        };
+                    });
+
+                    listaEl.querySelectorAll('.em-tr-fent').forEach(inp => {
+                        inp.onchange = () => {
+                            const it = items.find(x => x.id === Number(inp.dataset.id));
+                            if (it) { it.fecha_entrega = inp.value; marcarDirty(); }
+                        };
+                    });
+                    listaEl.querySelectorAll('.em-tr-fdev').forEach(inp => {
+                        inp.onchange = () => {
+                            const it = items.find(x => x.id === Number(inp.dataset.id));
+                            if (it) { it.fecha_devolucion = inp.value; marcarDirty(); }
+                        };
+                    });
+                    listaEl.querySelectorAll('.em-tr-est').forEach(sel => {
+                        sel.onchange = () => {
+                            const it = items.find(x => x.id === Number(sel.dataset.id));
+                            if (!it) return;
+                            it.estado = sel.value;
+                            if (it.estado === 'ACTIVA') it.fecha_devolucion = '';
+                            if (it.estado === 'CERRADA_INCIDENTE' && !DEST_INC_SET.has(it.equipo_estado_destino)) {
+                                it.equipo_estado_destino = 'ROBADO';
+                            }
+                            marcarDirty();
+                            pintar();
+                        };
+                    });
+                    listaEl.querySelectorAll('.em-tr-eqdest').forEach(sel => {
+                        sel.onchange = () => {
+                            const it = items.find(x => x.id === Number(sel.dataset.id));
+                            if (!it) return;
+                            it.equipo_estado_destino = sel.value;
+                            marcarDirty();
+                        };
+                    });
+                    listaEl.querySelectorAll('.em-tr-inc-crear').forEach(b => {
+                        b.onclick = () => {
+                            const it = items.find(x => x.id === Number(b.dataset.id));
+                            if (!it) return;
+                            const dest = it.equipo_estado_destino || 'ROBADO';
+                            const tipoSug = dest === 'PERDIDO' ? 'PERDIDA' : (dest === 'EN_SOPORTE' ? 'REPARACION' : (dest === 'DE_BAJA' ? 'DANO_CAMPO' : 'ROBO'));
+                            this.modalNuevaIncidencia(it.equipo_id, {
+                                asignacion_id: it.id,
+                                empleado_id: tit.empleado_id || it.empleado_id || null,
+                                titular_nombre: tit.nombre || it.colaborador || '',
+                                titular_dni: tit.dni || it.dni || '',
+                                titular_area: tit.area || it.area || '',
+                                tipo: tipoSug,
+                                fecha_incidente: it.fecha_devolucion || hoyIso(),
+                                descripcion: it.motivo || '',
+                                enviar_a_soporte: dest === 'EN_SOPORTE',
+                                onGuardado: async () => {
+                                    const fresh = await api(`/api/equipos_moviles/historial_titular?${qs.toString()}`);
+                                    const byId = {};
+                                    (fresh.asignaciones || []).forEach(a => { byId[a.id] = a; });
+                                    items.forEach(x => {
+                                        if (byId[x.id]) {
+                                            x.equipo_estado = byId[x.id].equipo_estado;
+                                            x.incidencia_asociada = byId[x.id].incidencia_asociada;
+                                            if (DEST_INC_SET.has(x.equipo_estado)) x.equipo_estado_destino = x.equipo_estado;
+                                        }
+                                    });
+                                    pintar();
+                                    this.cargarTab(this.tab);
+                                },
+                            });
+                        };
+                    });
+                    listaEl.querySelectorAll('.em-tr-mot').forEach(inp => {
+                        inp.oninput = () => {
+                            const it = items.find(x => x.id === Number(inp.dataset.id));
+                            if (it) { it.motivo = inp.value; marcarDirty(); }
+                        };
+                    });
+
+                    listaEl.querySelectorAll('.em-tr-up-tog').forEach(b => {
+                        b.onclick = () => {
+                            const id = Number(b.dataset.id);
+                            upAbiertoId = (upAbiertoId === id) ? null : id;
+                            pintar();
+                        };
+                    });
+
+                    listaEl.querySelectorAll('.em-tr-up-go').forEach(b => {
+                        b.onclick = async () => {
+                            const id = Number(b.dataset.id);
+                            const box = b.closest('.em-tr-up-box');
+                            const file = box.querySelector('.em-tr-up-file').files[0];
+                            if (!file) return toast('Seleccione un archivo PDF o imagen escaneada', 'mal');
+                            const tipoDoc = box.querySelector('.em-tr-up-tipo').value;
+                            const desc = box.querySelector('.em-tr-up-desc').value;
+                            const it = items.find(x => x.id === id);
+                            const fd = new FormData();
+                            fd.append('archivo', file);
+                            fd.append('asignacion_id', id);
+                            if (it && it.equipo_id) fd.append('equipo_id', it.equipo_id);
+                            if (tit.empleado_id) fd.append('empleado_id', tit.empleado_id);
+                            fd.append('tipo_documento', tipoDoc);
+                            fd.append('descripcion', desc);
+                            b.disabled = true;
+                            try {
+                                const r = await api('/api/equipos_moviles/documentos/subir', { method: 'POST', body: fd });
+                                if (it) {
+                                    it.documentos = it.documentos || [];
+                                    it.documentos.unshift({
+                                        id: r.id,
+                                        tipo_documento: tipoDoc,
+                                        nombre_original: r.nombre_original || file.name,
+                                        mime_type: file.type || (file.name.toLowerCase().endsWith('.pdf') ? 'application/pdf' : 'image/jpeg'),
+                                        url: r.url,
+                                    });
+                                    it.docs_count = it.documentos.length;
+                                }
+                                upAbiertoId = null;
+                                toast('Evidencia PDF adjuntada correctamente', 'ok');
+                                pintar();
+                                this.cargarTab(this.tab);
+                            } catch (e) {
+                                toast(e.message, 'mal');
+                                b.disabled = false;
+                            }
+                        };
+                    });
+
+                    listaEl.querySelectorAll('.em-tr-doc-del').forEach(b => {
+                        b.onclick = async () => {
+                            if (!confirm('¿Eliminar este PDF/evidencia adjunta?')) return;
+                            const aid = Number(b.dataset.asig);
+                            const did = Number(b.dataset.doc);
+                            try {
+                                await api(`/api/equipos_moviles/documentos/${did}`, { method: 'DELETE' });
+                                const it = items.find(x => x.id === aid);
+                                if (it) {
+                                    it.documentos = (it.documentos || []).filter(doc => doc.id !== did);
+                                    it.docs_count = it.documentos.length;
+                                }
+                                toast('Documento eliminado', 'ok');
+                                pintar();
+                                this.cargarTab(this.tab);
+                            } catch (e) { toast(e.message, 'mal'); }
+                        };
+                    });
+                }
+
+                listaEl.querySelectorAll('.em-tr-actas').forEach(b => {
+                    b.onclick = () => this.modalPdfsAsignacion(items.find(x => x.id === Number(b.dataset.id)));
+                });
+                listaEl.querySelectorAll('.em-tr-inc-ver').forEach(b => {
+                    b.onclick = () => {
+                        const it = items.find(x => x.id === Number(b.dataset.id));
+                        if (it && it.incidencia_asociada) this.modalGestionarIncidencia(it.incidencia_asociada);
+                    };
+                });
+            };
+
+            // Filtros de vista (Todos / Celulares / Power Banks)
+            bg.querySelectorAll('#m-ht-pills .em-tr-pill').forEach(btn => {
+                btn.onclick = () => {
+                    filtroTipo = btn.dataset.f;
+                    bg.querySelectorAll('#m-ht-pills .em-tr-pill').forEach(p => p.classList.toggle('active', p === btn));
+                    pintar();
+                };
+            });
+
+            if (btnGuardar) {
+                btnGuardar.onclick = async () => {
+                    btnGuardar.disabled = true;
+                    try {
+                        const recalc = bg.querySelector('#m-ht-recalc')?.checked ?? true;
+                        const payload = {
+                            recalcular_cadena: recalc,
+                            items: items.map((x, idx) => ({
+                                asignacion_id: x.id,
+                                orden: idx + 1,
+                                fecha_entrega: x.fecha_entrega || '',
+                                fecha_devolucion: x.fecha_devolucion || '',
+                                estado: x.estado,
+                                equipo_estado_destino: x.estado === 'CERRADA_INCIDENTE' ? (x.equipo_estado_destino || 'ROBADO') : null,
+                                motivo: x.motivo || '',
+                            })),
+                        };
+                        await api('/api/equipos_moviles/historial_titular/guardar_trazabilidad', {
+                            method: 'POST',
+                            headers: { 'Content-Type': 'application/json' },
+                            body: JSON.stringify(payload),
+                        });
+                        hayCambios = false;
+                        if (dirtyEl) dirtyEl.style.display = 'none';
+                        items.forEach(x => {
+                            if (x.estado === 'CERRADA_INCIDENTE') x.equipo_estado = x.equipo_estado_destino || 'ROBADO';
+                            else if (x.estado === 'ACTIVA') x.equipo_estado = 'ASIGNADO';
+                        });
+                        pintar();
+                        toast('Trazabilidad, fechas y estado en Inventario actualizados', 'ok');
+                        this.cargarTab(this.tab);
+                    } catch (e) {
+                        toast(e.message, 'mal');
+                    }
+                    btnGuardar.disabled = false;
+                };
+            }
+
+            pintar();
+        },
+
+        modalImportarExcel() {
+            const html = `
+                <div class="em-alert-banner amber">
+                    <i class="fas fa-file-excel"></i>
+                    <div><b>Importador con Trazabilidad Histórica Completa (<code>LSTADO_CELULARES_COMPLETO.xlsx</code>):</b><br>
+                    • Ignora automáticamente <b>TEMPORA</b>, <b>Hoja1</b> y <b>CHIPS</b>.<br>
+                    • Lee <b>TODOS los bloques históricos</b> de cada fila (<code>1ra Entrega -> 2da Entrega -> Cambio 1..4</code>), dejando el <b>último equipo como ACTIVO</b> y los anteriores en el historial enlazados con su cadena de cambios.<br>
+                    • Si ya importaste antes, <b>completa automáticamente el historial faltante sin duplicar</b> las asignaciones activas.</div>
+                </div>
+                <div class="em-grid-2">
+                    <div class="em-campo em-span-2"><label>Seleccionar archivo Excel (.xlsx)</label><input type="file" class="em-inp" id="m-imp-file" accept=".xlsx" style="padding-top:6px"></div>
+                    <label style="font-size:.81rem;font-weight:600"><input type="checkbox" id="m-imp-rojos" checked> Incluir historial de personal cesado (filas rojas -> estado Devuelto)</label>
+                    <label style="font-size:.81rem;font-weight:600"><input type="checkbox" id="m-imp-incs" checked> Importar reparaciones, pérdidas y descuentos (cols. AN–AR)</label>
+                </div>
+                <div id="m-imp-prev"></div>
+            `;
+            const { bg, cerrar } = abrirModal(
+                'Importar Inventario e Historial desde Excel', 'fa-file-import', html,
+                `<button type="button" class="em-btn em-m-close">Cancelar</button>
+                 <button type="button" class="em-btn" id="m-imp-bprev"><i class="fas fa-eye"></i> 1. Previsualizar</button>
+                 <button type="button" class="em-btn em-btn-prim" id="m-imp-bconf" disabled><i class="fas fa-check"></i> 2. Confirmar Importación</button>`,
+                true
+            );
+            const enviar = async (modo) => {
+                const file = bg.querySelector('#m-imp-file').files[0];
+                if (!file) return toast('Seleccione un archivo .xlsx', 'mal');
+                const fd = new FormData();
+                fd.append('archivo', file);
+                fd.append('modo', modo);
+                fd.append('incluir_rojos', bg.querySelector('#m-imp-rojos').checked ? '1' : '0');
+                fd.append('importar_incidencias', bg.querySelector('#m-imp-incs').checked ? '1' : '0');
+                try {
+                    const r = await api('/api/equipos_moviles/importar_excel', { method: 'POST', body: fd });
+                    if (modo === 'previsualizar') {
+                        bg.querySelector('#m-imp-prev').innerHTML = `
+                            <div class="em-emp-resumen">
+                                <div class="em-emp-tile"><span>Equipos físicos únicos</span><b>${r.total_equipos_detectados}</b><span style="font-weight:400">${r.celulares} cel. · ${r.cargadores_portatiles} PB</span></div>
+                                <div class="em-emp-tile"><span>Asignaciones vigentes</span><b style="color:#059669">${r.asignaciones_vigentes}</b></div>
+                                <div class="em-emp-tile"><span>Historial (cambios previos)</span><b style="color:#0891b2">${r.asignaciones_historicas}</b></div>
+                                <div class="em-emp-tile"><span>Incidencias AN–AR</span><b style="color:#d97706">${r.incidencias_detectadas || 0}</b></div>
+                                <div class="em-emp-tile"><span>Empleados enlazados</span><b>${r.enlazados_con_empleados}</b></div>
+                            </div>
+                            <div style="font-size:.78rem;color:#475569">
+                                <b>Hojas procesadas:</b> ${(r.hojas_leidas || []).join(', ')} · <b>Rotaciones entre titulares detectadas:</b> ${r.duplicados_resueltos}
+                            </div>
+                        `;
+                        bg.querySelector('#m-imp-bconf').disabled = false;
+                        toast('Previsualización lista. Revisa equipos + historial y confirma.', 'ok');
+                    } else {
+                        toast(`Importación completa: +${r.equipos_creados} equipos, +${r.asignaciones_historicas_creadas} registros históricos, +${r.asignaciones_vigentes_creadas} vigentes, ${r.asignaciones_actualizadas} actualizadas y +${r.incidencias_creadas} incidencias.`, 'ok');
+                        cerrar();
+                        this.cargarTab('resumen');
+                    }
+                } catch (e) { toast(e.message, 'mal'); }
+            };
+            bg.querySelector('#m-imp-bprev').onclick = () => enviar('previsualizar');
+            bg.querySelector('#m-imp-bconf').onclick = () => enviar('confirmar');
+        },
+    };
+
+    window.emApp = EM;
+
+    // Integración 4: Salto directo desde Monitoreo GPS -> Reportar Incidencia de un equipo
+    window.emAbrirIncidenciaDesdeMonitoreo = async function (equipoId) {
+        if (typeof window.mostrarSeccion === 'function') {
+            window.mostrarSeccion('equipos_moviles');
+        } else {
+            const link = document.querySelector('[onclick*="equipos_moviles"]');
+            if (link) link.click();
+        }
+        if (!EM.listo) await EM.iniciar();
+        EM.tab = 'incidencias';
+        document.querySelectorAll('#em-tabs .em-tab').forEach(b => {
+            b.classList.toggle('active', b.dataset.tab === 'incidencias');
+        });
+        await EM.cargarTab('incidencias');
+        await EM.modalNuevaIncidencia(equipoId ? Number(equipoId) : null);
+    };
+
+    // =========================================================================
+    // INTEGRACIÓN CON GESTIÓN DE EMPLEADOS (Perfil del Empleado)
+    // =========================================================================
+    window.emCargarEnPerfilEmpleado = async function (empleadoId) {
+        const box = document.getElementById('perfil-equipos-box');
+        if (!box || !empleadoId) return;
+        box.innerHTML = '<span class="ge-vacio-mini">Consultando equipos móviles asignados...</span>';
+        try {
+            const d = await api(`/api/equipos_moviles/por_empleado/${empleadoId}`);
+            const r = d.resumen || {};
+            const act = d.activas || [];
+            const hist = d.historial || [];
+            const incs = d.incidencias || [];
+            box.innerHTML = `
+                <div class="em-emp-resumen">
+                    <div class="em-emp-tile"><span>Equipos Activos</span><b style="color:#0891b2">${r.equipos_activos || 0}</b></div>
+                    <div class="em-emp-tile"><span>Equipos Anteriores</span><b>${r.equipos_anteriores || hist.length}</b></div>
+                    <div class="em-emp-tile"><span>Incidencias</span><b style="color:${r.total_incidencias ? '#d97706' : '#0f172a'}">${r.total_incidencias || 0}</b></div>
+                    <div class="em-emp-tile"><span>Descuento Planilla</span><b style="color:${r.descuentos_aplicados > 0 ? '#dc2626' : '#059669'}">${fmtSoles(r.descuentos_aplicados)}</b></div>
+                </div>
+                ${act.length ? `
+                    <div style="display:flex;flex-direction:column;gap:6px;margin-bottom:8px">
+                        ${act.map(a => `
+                            <div class="em-emp-card" style="border-left:3px solid #10b981">
+                                <div>
+                                    <b><i class="fas ${a.equipo_tipo === 'CARGADOR_PORTATIL' ? 'fa-battery-full' : 'fa-mobile-screen-button'}" style="color:#0891b2"></i> ${esc(a.equipo_marca_modelo)}</b>
+                                    <span class="em-badge em-b-ok" style="margin-left:5px">ACTUAL</span>
+                                    <span class="em-sub em-mono">${esc(a.equipo_imei || a.equipo_serie)} ${a.linea_numero ? '· 📱 ' + esc(a.linea_numero) : ''} · Entrega: ${fmtFecha(a.fecha_entrega)}</span>
+                                </div>
+                                <a href="/api/equipos_moviles/pdf/asignacion/${a.id}/${a.equipo_tipo === 'CARGADOR_PORTATIL' ? 'entrega_cargador' : 'entrega_celular'}" target="_blank" rel="noopener" class="em-btn em-btn-sm">
+                                    <i class="fas fa-file-pdf" style="color:#dc2626"></i> Acta PDF
+                                </a>
+                            </div>
+                        `).join('')}
+                    </div>
+                ` : '<div class="ge-vacio-mini" style="margin-bottom:6px">Sin celulares ni cargadores portátiles asignados actualmente.</div>'}
+                ${hist.length ? `
+                    <details style="margin:6px 0 8px">
+                        <summary style="cursor:pointer;font-size:.76rem;font-weight:700;color:#0891b2;user-select:none">
+                            <i class="fas fa-clock-rotate-left"></i> Historial de equipos anteriores (${hist.length})
+                        </summary>
+                        <div style="display:flex;flex-direction:column;gap:5px;margin-top:6px">
+                            ${hist.map(h => `
+                                <div class="em-emp-card" style="background:#f8fafc;border-left:3px solid #94a3b8">
+                                    <div>
+                                        <b>${esc(h.equipo_marca_modelo)}</b> <span class="em-badge em-b-gray">${esc(h.estado)}</span>
+                                        <span class="em-sub em-mono">${esc(h.equipo_imei || h.equipo_serie || '—')} ${h.linea_numero ? '· 📱 ' + esc(h.linea_numero) : ''}</span>
+                                        ${h.motivo ? `<span class="em-sub">${esc(h.motivo)}</span>` : ''}
+                                    </div>
+                                </div>
+                            `).join('')}
+                        </div>
+                    </details>
+                ` : ''}
+                ${incs.length ? `
+                    <div style="font-size:.74rem;font-weight:700;color:#64748b;margin:6px 0 4px">Últimas incidencias de equipo:</div>
+                    <div style="display:flex;flex-direction:column;gap:5px">
+                        ${incs.slice(0, 4).map(i => `
+                            <div class="em-emp-card" style="border-left:3px solid #f59e0b">
+                                <div>
+                                    <b>${esc(i.codigo_incidencia)}</b> · ${esc((TIPOS_INC[i.tipo] && TIPOS_INC[i.tipo].txt) || i.tipo)} (${fmtFecha(i.fecha_incidente)})
+                                    <span class="em-sub">${esc(i.equipo_marca_modelo)} ${i.monto_descuento ? '· Descuento: ' + fmtSoles(i.monto_descuento) + ' (' + esc(i.estado_descuento) + ')' : ''}</span>
+                                </div>
+                                <a href="/api/equipos_moviles/pdf/incidencia/${i.id}/${i.tipo === 'ROBO' || i.tipo === 'PERDIDA' ? 'ficha_perdida_robo' : 'ficha_soporte'}" target="_blank" rel="noopener" class="em-btn em-btn-sm">
+                                    <i class="fas fa-file-pdf" style="color:#dc2626"></i> Ficha
+                                </a>
+                            </div>
+                        `).join('')}
+                    </div>
+                ` : ''}
+            `;
+        } catch (_) {
+            box.innerHTML = '<span class="ge-vacio-mini">Sin datos de equipos móviles disponibles.</span>';
+        }
+    };
+
+    // Inicialización automática al abrir la sección #equipos_moviles
+    function vigilar() {
+        const sec = document.getElementById('equipos_moviles');
+        if (!sec) return;
+        const revisar = () => {
+            const visible = sec.style.display === 'block' || sec.classList.contains('active');
+            if (!visible) return;
+            if (!EM.listo) EM.iniciar();
+            else EM.cargarTab(EM.tab);
+        };
+        new MutationObserver(revisar).observe(sec, { attributes: true, attributeFilter: ['style', 'class'] });
+        revisar();
+    }
+
+    if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', vigilar);
+    else vigilar();
+})();

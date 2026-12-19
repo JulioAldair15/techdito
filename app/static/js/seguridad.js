@@ -15,8 +15,22 @@
     'use strict';
 
     const COLORES_ROL = [
-        '#2563eb', '#7c3aed', '#0891b2', '#059669',
-        '#d97706', '#dc2626', '#4f46e5', '#475569'
+        '#dc2626', // Rojo carmesí
+        '#ea580c', // Naranja vivo
+        '#d97706', // Ámbar dorado
+        '#ca8a04', // Mostaza
+        '#65a30d', // Verde lima
+        '#059669', // Verde esmeralda
+        '#0d9488', // Turquesa / Teal
+        '#0891b2', // Cian
+        '#2563eb', // Azul real
+        '#1e3a8a', // Azul marino
+        '#4f46e5', // Índigo
+        '#7c3aed', // Violeta
+        '#c026d3', // Fucsia / Magenta
+        '#db2777', // Rosa fuerte
+        '#92400e', // Terracota / Marrón
+        '#334155'  // Grafito
     ];
 
     // --------------------------------------------------------------- estilos
@@ -25,22 +39,22 @@
 .seg-wrap{display:flex;flex-direction:column;gap:14px;min-height:calc(100vh - 105px)}
 .seg-cab{display:flex;align-items:center;gap:16px;flex-wrap:wrap;background:#fff;border:1px solid #e2e8f0;border-radius:12px;padding:16px 18px;box-shadow:0 1px 3px rgba(15,23,42,.04)}
 .seg-cab-tit{display:flex;align-items:center;gap:12px;min-width:240px;flex:1}
-.seg-logo{width:46px;height:46px;border-radius:12px;background:linear-gradient(135deg,#2563eb,#1d4ed8);color:#fff;display:flex;align-items:center;justify-content:center;font-size:1.2rem;flex-shrink:0;box-shadow:0 6px 16px rgba(37,99,235,.26)}
-.seg-cab h2{margin:0;font-size:1.3rem;font-weight:700;color:#0f172a}
-.seg-cab p{margin:3px 0 0;font-size:.82rem;color:#64748b}
+.seg-logo{width:46px;height:46px;border-radius:12px;background:linear-gradient(135deg,#0891b2,#2563eb);color:#fff;display:flex;align-items:center;justify-content:center;font-size:1.2rem;flex-shrink:0;box-shadow:0 6px 16px rgba(8,145,178,.25)}
+.seg-cab h2{margin:0;font-size:1.32rem;font-weight:700;line-height:1.2;color:#0f172a;border-left:3px solid #2563eb;padding-left:10px}
+.seg-cab p{margin:3px 0 0 13px;font-size:.82rem;color:#64748b}
 .seg-cab-der{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
 .seg-tabs{display:flex;background:#f1f5f9;border-radius:10px;padding:4px;gap:4px;flex-wrap:wrap}
 .seg-tab{border:none;background:transparent;color:#475569;font:inherit;font-size:.82rem;font-weight:600;padding:8px 14px;border-radius:8px;cursor:pointer;display:inline-flex;align-items:center;gap:7px;transition:all .15s;white-space:nowrap}
 .seg-tab:hover{color:#0f172a}
-.seg-tab.seg-activo{background:#fff;color:#2563eb;box-shadow:0 1px 4px rgba(15,23,42,.1)}
+.seg-tab.seg-activo{background:#fff;color:#0891b2;box-shadow:0 1px 4px rgba(15,23,42,.1)}
 .seg-tab b{background:#e2e8f0;color:#334155;border-radius:999px;font-size:.66rem;padding:1px 7px;min-width:18px;text-align:center}
-.seg-tab.seg-activo b{background:#dbeafe;color:#1d4ed8}
+.seg-tab.seg-activo b{background:#ecfeff;color:#0891b2}
 
 .seg-btn{height:38px;border-radius:9px;border:1px solid #cbd5e1;background:#fff;color:#1e293b;font:inherit;font-size:.82rem;font-weight:600;cursor:pointer;display:inline-flex;align-items:center;justify-content:center;gap:7px;padding:0 14px;transition:all .15s;white-space:nowrap}
 .seg-btn:hover{background:#f8fafc;border-color:#94a3b8}
 .seg-btn:disabled{opacity:.55;cursor:default}
-.seg-btn.seg-prim{background:#2563eb;border-color:#2563eb;color:#fff;box-shadow:0 2px 6px rgba(37,99,235,.22)}
-.seg-btn.seg-prim:hover{background:#1d4ed8;border-color:#1d4ed8}
+.seg-btn.seg-prim{background:linear-gradient(135deg,#0891b2,#2563eb);border-color:transparent;color:#fff;box-shadow:0 4px 12px rgba(37,99,235,.22)}
+.seg-btn.seg-prim:hover{background:linear-gradient(135deg,#0e7490,#1d4ed8);border-color:transparent}
 .seg-btn.seg-ok{background:#16a34a;border-color:#16a34a;color:#fff}
 .seg-btn.seg-ok:hover{background:#15803d}
 .seg-btn.seg-peligro{background:#fff;border-color:#fecaca;color:#dc2626}
@@ -110,10 +124,13 @@
 .seg-form-row{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:12px}
 .seg-campo{display:flex;flex-direction:column;gap:5px}
 .seg-campo label{font-size:.68rem;font-weight:800;color:#64748b;letter-spacing:.05em;text-transform:uppercase}
-.seg-colores{display:flex;gap:7px;flex-wrap:wrap;align-items:center;height:38px}
-.seg-color-btn{width:26px;height:26px;border-radius:8px;border:2px solid transparent;cursor:pointer;transition:transform .12s}
-.seg-color-btn:hover{transform:scale(1.1)}
+.seg-colores{display:flex;gap:6px;flex-wrap:wrap;align-items:center;min-height:38px}
+.seg-color-btn{width:24px;height:24px;border-radius:7px;border:2px solid transparent;cursor:pointer;transition:transform .12s;flex-shrink:0}
+.seg-color-btn:hover{transform:scale(1.12)}
 .seg-color-btn.seg-sel-c{border-color:#0f172a;box-shadow:0 0 0 2px #fff inset}
+.seg-color-custom{display:inline-flex;align-items:center;gap:5px;height:26px;padding:0 7px;border-radius:7px;border:1px dashed #94a3b8;background:#f8fafc;font-size:.7rem;font-weight:700;color:#475569;cursor:pointer}
+.seg-color-custom:hover{border-color:#0891b2;color:#0891b2}
+.seg-color-custom input[type="color"]{width:18px;height:18px;border:none;padding:0;background:transparent;cursor:pointer}
 
 /* Matriz de módulos y permisos */
 .seg-cat{border:1px solid #e2e8f0;border-radius:11px;overflow:hidden;background:#fff}
@@ -997,23 +1014,30 @@
 
             const panel = el('div', { class: 'seg-panel' });
             const contMatriz = el('div', { style: 'display:flex;flex-direction:column;gap:12px;' });
-            const lblCont = el('span', { style: 'font-size:.78rem;font-weight:700;color:#2563eb;' });
+            const lblCont = el('span', { style: 'font-size:.78rem;font-weight:700;color:#0891b2;' });
+            let filtroModTxt = '';
 
             function pintarMatrizRol() {
                 contMatriz.innerHTML = '';
                 lblCont.textContent = rolSel.es_superadmin
                     ? 'Todos los permisos activos'
-                    : (borrador.permisos.size + ' permisos seleccionados');
+                    : (borrador.permisos.size + ' de ' + (self.catalogo.total_permisos || 0) + ' permisos');
 
                 if (rolSel.es_superadmin) {
                     contMatriz.appendChild(el('div', { class: 'seg-info-banner' }, [
                         icono('fa-crown'),
-                        el('span', { text: 'El rol Super Administrador siempre conserva acceso completo a todos los módulos y no puede quedar restringido.' })
+                        el('span', { text: 'El rol Super Administrador siempre conserva acceso completo a todos los módulos vigentes y no puede quedar restringido.' })
                     ]));
                 }
 
+                const qMod = filtroModTxt.trim().toLowerCase();
                 const porCat = {};
                 self.catalogo.modulos.forEach(function (m) {
+                    if (qMod) {
+                        const hay = (m.nombre + ' ' + m.descripcion + ' ' + m.categoria + ' ' +
+                            m.permisos.map(function (p) { return p.etiqueta + ' ' + p.descripcion + ' ' + p.codigo; }).join(' ')).toLowerCase();
+                        if (hay.indexOf(qMod) === -1) return;
+                    }
                     (porCat[m.categoria] = porCat[m.categoria] || []).push(m);
                 });
 
@@ -1025,6 +1049,7 @@
                     const grid = el('div', { class: 'seg-mods-grid' });
                     mods.forEach(function (m) {
                         const modOn = m.permisos.some(function (p) { return rolSel.es_superadmin || borrador.permisos.has(p.codigo); });
+                        const permBase = m.permisos.find(function (x) { return x.es_acceso_modulo; }) || m.permisos[0];
                         const filas = m.permisos.map(function (p) {
                             const checked = rolSel.es_superadmin || borrador.permisos.has(p.codigo);
                             const chk = el('input', {
@@ -1032,8 +1057,17 @@
                                 checked: checked,
                                 disabled: rolSel.es_superadmin,
                                 onchange: function () {
-                                    if (this.checked) borrador.permisos.add(p.codigo);
-                                    else borrador.permisos.delete(p.codigo);
+                                    if (this.checked) {
+                                        borrador.permisos.add(p.codigo);
+                                        if (permBase && p.codigo !== permBase.codigo) {
+                                            borrador.permisos.add(permBase.codigo);
+                                        }
+                                    } else {
+                                        borrador.permisos.delete(p.codigo);
+                                        if (permBase && p.codigo === permBase.codigo) {
+                                            m.permisos.forEach(function (x) { borrador.permisos.delete(x.codigo); });
+                                        }
+                                    }
                                     pintarMatrizRol();
                                 }
                             });
@@ -1079,14 +1113,25 @@
             const coloresBox = el('div', { class: 'seg-colores' });
             function pintarColores() {
                 coloresBox.innerHTML = '';
+                const actual = String(borrador.color || '#2563eb').toLowerCase();
                 COLORES_ROL.forEach(function (c) {
                     coloresBox.appendChild(el('button', {
                         type: 'button',
-                        class: 'seg-color-btn' + (borrador.color === c ? ' seg-sel-c' : ''),
+                        class: 'seg-color-btn' + (actual === c.toLowerCase() ? ' seg-sel-c' : ''),
                         style: 'background:' + c,
+                        title: c,
                         onclick: function () { borrador.color = c; pintarColores(); }
                     }));
                 });
+                const inpCustom = el('input', {
+                    type: 'color',
+                    value: /^#[0-9a-f]{6}$/i.test(actual) ? actual : '#2563eb',
+                    oninput: function () { borrador.color = this.value; pintarColores(); }
+                });
+                coloresBox.appendChild(el('label', { class: 'seg-color-custom', title: 'Elegir cualquier color personalizado' }, [
+                    inpCustom,
+                    el('span', { text: 'Otro' })
+                ]));
             }
             pintarColores();
 
@@ -1155,6 +1200,15 @@
                 ])
             ]));
 
+            panel.appendChild(el('div', { class: 'seg-buscar', style: 'max-width:380px;' }, [
+                icono('fa-magnifying-glass'),
+                el('input', {
+                    type: 'text',
+                    placeholder: 'Filtrar módulos o permisos (ej. Equipos Móviles, DBF)...',
+                    oninput: function () { filtroModTxt = this.value; pintarMatrizRol(); }
+                })
+            ]));
+
             pintarMatrizRol();
             panel.appendChild(contMatriz);
 
@@ -1167,14 +1221,25 @@
             const coloresBox = el('div', { class: 'seg-colores' });
             function pintarColores() {
                 coloresBox.innerHTML = '';
+                const actual = String(borrador.color || '#2563eb').toLowerCase();
                 COLORES_ROL.forEach(function (c) {
                     coloresBox.appendChild(el('button', {
                         type: 'button',
-                        class: 'seg-color-btn' + (borrador.color === c ? ' seg-sel-c' : ''),
+                        class: 'seg-color-btn' + (actual === c.toLowerCase() ? ' seg-sel-c' : ''),
                         style: 'background:' + c,
+                        title: c,
                         onclick: function () { borrador.color = c; pintarColores(); }
                     }));
                 });
+                const inpCustom = el('input', {
+                    type: 'color',
+                    value: /^#[0-9a-f]{6}$/i.test(actual) ? actual : '#2563eb',
+                    oninput: function () { borrador.color = this.value; pintarColores(); }
+                });
+                coloresBox.appendChild(el('label', { class: 'seg-color-custom', title: 'Elegir cualquier color personalizado' }, [
+                    inpCustom,
+                    el('span', { text: 'Otro' })
+                ]));
             }
             pintarColores();
 
@@ -1203,7 +1268,7 @@
                             nombre: borrador.nombre,
                             descripcion: borrador.descripcion,
                             color: borrador.color,
-                            permisos: ['fotoconsulta.ver']
+                            permisos: []
                         })
                     });
                     self.rolSelId = r.id_rol;

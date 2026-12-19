@@ -24,10 +24,10 @@
 .mo-wrap{display:flex;flex-direction:column;gap:14px;min-height:calc(100vh - 100px)}
 .mo-cab{display:flex;align-items:center;gap:16px;flex-wrap:wrap;background:#fff;border:1px solid #e2e8f0;border-radius:12px;padding:16px 18px}
 .mo-cab-tit{display:flex;align-items:center;gap:12px;min-width:240px;flex:1}
-.mo-logo{width:44px;height:44px;border-radius:12px;background:linear-gradient(135deg,#2563eb,#7c3aed);color:#fff;display:flex;
-  align-items:center;justify-content:center;font-size:1.15rem;flex-shrink:0;box-shadow:0 6px 16px rgba(37,99,235,.25)}
-.mo-cab h2{margin:0;font-size:1.35rem;font-weight:700;color:#1e293b}
-.mo-cab p{margin:2px 0 0;font-size:.82rem;color:#64748b}
+.mo-logo{width:44px;height:44px;border-radius:12px;background:linear-gradient(135deg,#0891b2,#2563eb);color:#fff;display:flex;
+  align-items:center;justify-content:center;font-size:1.15rem;flex-shrink:0;box-shadow:0 6px 16px rgba(8,145,178,.25)}
+.mo-cab h2{margin:0;font-size:1.32rem;font-weight:700;color:#0f172a;border-left:3px solid #2563eb;padding-left:10px;line-height:1.2}
+.mo-cab p{margin:3px 0 0 13px;font-size:.82rem;color:#64748b}
 .mo-tabs{display:flex;background:#f1f5f9;border-radius:10px;padding:4px;gap:4px}
 .mo-tab{border:none;background:transparent;color:#475569;font:inherit;font-size:.82rem;font-weight:600;padding:8px 14px;border-radius:8px;
   cursor:pointer;display:flex;align-items:center;gap:7px;transition:all .15s;white-space:nowrap}
@@ -98,6 +98,18 @@
 .mo-b.mo-peligro{background:#fff;border-color:#fecaca;color:#dc2626}
 .mo-b.mo-peligro:hover{background:#fef2f2}
 .mo-b.mo-peligro.mo-on{background:#dc2626;border-color:#dc2626;color:#fff}
+.mo-b.mo-warn{background:#fffbeb;border-color:#fde68a;color:#b45309}
+.mo-b.mo-warn:hover{background:#fef3c7}
+.mo-inv-box{margin:8px 0 10px;padding:8px 10px;border-radius:9px;background:#f0f9ff;border:1px solid #bae6fd}
+.mo-inv-tit{font-size:.62rem;font-weight:800;letter-spacing:.06em;color:#0369a1;margin-bottom:6px;display:flex;align-items:center;justify-content:space-between;gap:6px}
+.mo-inv-grid{display:grid;grid-template-columns:1fr 1fr;gap:5px}
+.mo-inv-d{background:#fff;border:1px solid #e0f2fe;border-radius:6px;padding:4px 7px}
+.mo-inv-d em{display:block;font-style:normal;font-size:.58rem;font-weight:800;color:#64748b;letter-spacing:.03em}
+.mo-inv-d span{font-size:.73rem;font-weight:600;color:#0f172a;word-break:break-word}
+.mo-inv-alerta{margin-top:6px;padding:5px 7px;border-radius:6px;background:#fffbeb;border:1px solid #fcd34d;color:#92400e;font-size:.69rem;font-weight:600;line-height:1.35}
+.mo-tags-mini{display:flex;flex-wrap:wrap;gap:4px;margin-top:3px}
+.mo-tag-pb{font-size:.6rem;font-weight:700;padding:1px 6px;border-radius:999px;background:#ecfeff;color:#0e7490;border:1px solid #a5f3fc}
+.mo-tag-disc{font-size:.6rem;font-weight:700;padding:1px 6px;border-radius:999px;background:#fef3c7;color:#b45309;border:1px solid #fde68a}
 .mo-form{padding:14px;border-bottom:1px solid #eef2f7;display:flex;flex-direction:column;gap:10px;background:#f8fafc}
 .mo-form label{font-size:.66rem;font-weight:800;color:#64748b;letter-spacing:.06em;display:block;margin-bottom:4px}
 .mo-sel,.mo-fecha{width:100%;box-sizing:border-box;height:38px;border:1px solid #cbd5e1;border-radius:9px;padding:0 10px;font:inherit;
@@ -449,7 +461,9 @@
             const t = this.filtroTexto.trim().toLowerCase();
             const f = this.filtroEstado;
             return this.operarios.filter((o) => {
-                if (t && (o.nombre + ' ' + (o.usuario || '')).toLowerCase().indexOf(t) < 0) return false;
+                const eq = o.equipo_asignado || {};
+                const blob = (o.nombre + ' ' + (o.usuario || '') + ' ' + (eq.marca_modelo || '') + ' ' + (eq.imei || '') + ' ' + (eq.linea || '')).toLowerCase();
+                if (t && blob.indexOf(t) < 0) return false;
                 if (f === 'en_linea') return o.estado === 'en_linea';
                 if (f === 'sin_senal') return o.estado === 'sin_senal' || o.estado === 'sin_datos';
                 if (f === 'bateria') return o.bateria !== null && o.bateria !== undefined && o.bateria <= this.bateriaBaja && !o.cargando;
@@ -483,6 +497,10 @@
                     style: 'background:' + colorDe(o.id) + ';--mo-est:' + est.color });
                 const linea2 = (o.alerta ? '⚠ Modo robo · ' : '') + hace(o.hace_contacto_s) +
                     (o.gps === false ? ' · GPS apagado' : '');
+                const eq = o.equipo_asignado;
+                const tagsMini = [];
+                if (eq && eq.tiene_powerbank) tagsMini.push(el('span', { class: 'mo-tag-pb', text: '⚡ Power Bank' }));
+                if (eq && eq.discrepancia_modelo) tagsMini.push(el('span', { class: 'mo-tag-disc', text: '⚠ Otro equipo' }));
                 const der = el('div', { class: 'mo-fila-der' }, [
                     el('span', { class: 'mo-bat', style: 'color:' + colorBateria(o.bateria, o.cargando) }, [
                         icono(iconoBateria(o.bateria, o.cargando)), (o.bateria === null || o.bateria === undefined) ? '—' : o.bateria + '%']),
@@ -491,7 +509,11 @@
                 self.lista.appendChild(el('div', {
                     class: 'mo-fila' + (self.seleccionado === o.id ? ' mo-activo' : '') + (o.alerta ? ' mo-en-alerta' : ''),
                     onclick: function () { self.enfocar(o.id); }
-                }, [av, el('div', { class: 'mo-fila-txt' }, [el('b', { text: o.nombre }), el('span', { text: linea2 })]), der]));
+                }, [av, el('div', { class: 'mo-fila-txt' }, [
+                    el('b', { text: o.nombre }),
+                    el('span', { text: linea2 }),
+                    tagsMini.length ? el('div', { class: 'mo-tags-mini' }, tagsMini) : null
+                ]), der]));
             });
         },
 
@@ -557,6 +579,26 @@
                     dato('APP', o.version || '—'),
                     dato('CUENTA ATADA A', o.vinculo_modelo ? (o.vinculo_modelo + (o.vinculado_el ? ' · ' + o.vinculado_el.slice(0, 10) : '')) : 'Sin vincular')
                 ]),
+                o.equipo_asignado ? el('div', { class: 'mo-inv-box' }, [
+                    el('div', { class: 'mo-inv-tit' }, [
+                        el('span', { text: 'INVENTARIO CORPORATIVO' }),
+                        o.equipo_asignado.codigo ? el('span', { text: o.equipo_asignado.codigo }) : null
+                    ]),
+                    el('div', { class: 'mo-inv-grid' }, [
+                        el('div', { class: 'mo-inv-d' }, [el('em', { text: 'EQUIPO ASIGNADO' }), el('span', { text: o.equipo_asignado.marca_modelo || '—' })]),
+                        el('div', { class: 'mo-inv-d' }, [el('em', { text: 'IMEI / SERIE' }), el('span', { text: o.equipo_asignado.imei || o.equipo_asignado.serie || '—' })]),
+                        el('div', { class: 'mo-inv-d' }, [el('em', { text: 'LÍNEA CORP.' }), el('span', { text: o.equipo_asignado.linea || '—' })]),
+                        el('div', { class: 'mo-inv-d' }, [el('em', { text: 'POWER BANK' }), el('span', {
+                            text: o.equipo_asignado.tiene_powerbank
+                                ? ('Sí' + (o.equipo_asignado.powerbank_serie ? ' · ' + o.equipo_asignado.powerbank_serie : ''))
+                                : 'No asignado'
+                        })])
+                    ]),
+                    o.equipo_asignado.discrepancia_modelo ? el('div', {
+                        class: 'mo-inv-alerta',
+                        text: '⚠ POL-TI-001: La app reporta "' + (o.modelo || o.vinculo_modelo || '?') + '" pero tiene asignado "' + (o.equipo_asignado.marca_modelo || '?') + '".'
+                    }) : null
+                ]) : null,
                 el('div', { class: 'mo-acc' }, [
                     el('button', { type: 'button', class: 'mo-b mo-prim', onclick: function () { self.mapa.closePopup(); self.verRecorrido(o.id); } },
                         [icono('fa-route'), 'Recorrido de hoy']),
@@ -565,6 +607,10 @@
                     el('button', { type: 'button', class: 'mo-b mo-peligro' + (o.alerta ? ' mo-on' : ''),
                         onclick: function () { self.alternarAlerta(o); } },
                         [icono(o.alerta ? 'fa-shield-alt' : 'fa-exclamation-triangle'), o.alerta ? 'Quitar modo robo' : 'Marcar robado / perdido']),
+                    (o.equipo_asignado && o.equipo_asignado.equipo_id && typeof window.emAbrirIncidenciaDesdeMonitoreo === 'function')
+                        ? el('button', { type: 'button', class: 'mo-b mo-warn',
+                            onclick: function () { self.mapa.closePopup(); window.emAbrirIncidenciaDesdeMonitoreo(o.equipo_asignado.equipo_id); } },
+                            [icono('fa-file-medical'), 'Reportar Incidencia']) : null,
                     o.vinculo_modelo ? el('button', { type: 'button', class: 'mo-b',
                         onclick: function () { self.liberarEquipo(o); } },
                         [icono('fa-unlink'), 'Liberar equipo']) : null

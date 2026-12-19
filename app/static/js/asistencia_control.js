@@ -375,6 +375,16 @@
             raiz.appendChild(el('div', { class: 'as-wrap' }, [cab, this.pend, this.barra, this.stats, this.cuerpo]));
         },
 
+        puedeGestionar: function () {
+            if (this.catalogo && typeof this.catalogo.puede_gestionar === 'boolean') {
+                return this.catalogo.puede_gestionar;
+            }
+            if (typeof window.tienePermiso === 'function') {
+                return !!window.tienePermiso('asistencia_control.gestionar');
+            }
+            return false;
+        },
+
         arrancar: async function () {
             this.cuerpo.innerHTML = '';
             this.cuerpo.appendChild(el('div', { class: 'as-cargando' }, [icono('fa-circle-notch'), 'Cargando…']));
@@ -508,7 +518,8 @@
             this.cuerpo.appendChild(el('div', { class: 'as-cargando' }, [icono('fa-circle-notch'), 'Cargando permisos…']));
             try {
                 const r = await pedir('/api/asistencia/permisos?estado=' +
-                    encodeURIComponent(this.filtroPermiso));
+                    encodeURIComponent(this.filtroPermiso) +
+                    '&area=' + encodeURIComponent(this.area || ''));
                 this.permisos = r.permisos || [];
             } catch (e) {
                 this.permisos = [];
@@ -611,6 +622,7 @@
                     el('th', { text: 'Trabajador' }),
                     el('th', { text: 'Horario' }),
                     el('th', { text: 'Entrada' }),
+                    el('th', { text: 'Refrigerio' }),
                     el('th', { text: 'Salida' }),
                     el('th', { text: 'Trabajado' }),
                     el('th', { text: 'Tardanza' }),
@@ -629,6 +641,52 @@
             const j = f.jornada || {};
             const abierto = this.abierto === f.id_empleado;
             const pendientes = (f.permisos || []).filter(function (p) { return p.estado === 'SOLICITADO'; }).length;
+            const marcasVivas = (f.marcaciones || []).filter(function (m) { return !m.anulada; });
+            const salRef = marcasVivas.find(function (m) { return m.tipo === 'SAL_REFRIG'; });
+            const retRef = marcasVivas.find(function (m) { return m.tipo === 'RET_REFRIG'; });
+            const refMin = j.minutos_refrigerio || 0;
+            const reglasCat = (this.catalogo && this.catalogo.reglas) || {};
+            const refProg = (f.horario && f.horario.refrigerio_min) || reglasCat.refrigerio_min || 60;
+            const refTol = (reglasCat.tolerancia_refrigerio_min !== undefined) ? reglasCat.tolerancia_refrigerio_min : 10;
+            const refExcedido = (salRef && retRef && refProg && refMin > refProg + refTol);
+            const refExcesoMin = refExcedido ? (refMin - refProg) : 0;
+
+            let celdaRef;
+            if (salRef && retRef) {
+                celdaRef = el('td', {
+                    class: 'as-num' + (refExcedido ? ' as-mal' : ''),
+                    title: refExcedido
+                        ? ('Refrigerio excedido en ' + minutosTexto(refExcesoMin) + ' (se suma a tardanza)')
+                        : 'Refrigerio dentro del tiempo permitido'
+                }, [
+                    el('div', { text: minutosTexto(refMin) }),
+                    el('div', {
+                        style: 'font-size:.70rem;color:' + (refExcedido ? '#dc2626' : '#94a3b8'),
+                        text: (salRef.hora || '') + ' – ' + (retRef.hora || '')
+                    })
+                ]);
+            } else if (salRef) {
+                celdaRef = el('td', {
+                    class: 'as-num',
+                    title: 'Salió a refrigerio y todavía no marca su retorno'
+                }, [
+                    el('div', { style: 'font-size:.78rem;color:#d97706;font-weight:600', text: (salRef.hora || '') + ' – …' })
+                ]);
+            } else {
+                celdaRef = el('td', { class: 'as-num', text: '—' });
+            }
+
+            const celdaHorario = (f.horario && f.horario.ingreso)
+                ? el('td', { class: 'as-num', style: 'font-size:.78rem;color:#64748b' }, [
+                    el('div', { text: f.horario.ingreso + ' – ' + (f.horario.salida || '?') }),
+                    f.horario.refrigerio ? el('div', {
+                        style: 'font-size:.69rem;color:#94a3b8',
+                        text: 'Ref. ' + f.horario.refrigerio
+                    }) : null
+                ])
+                : el('td', { class: 'as-num', style: 'font-size:.78rem;color:#64748b' }, [
+                    el('span', { class: 'as-alerta', title: 'La ficha del empleado no tiene horario: sin eso no se puede calcular tardanza ni sobretiempo', text: 'sin horario' })
+                ]);
 
             const tr = el('tr', {
                 class: 'as-emp' + (abierto ? ' as-abierto' : '') + (f.sin_marcar ? ' as-sin' : ''),
@@ -649,17 +707,18 @@
                         text: pendientes + (pendientes === 1 ? ' permiso' : ' permisos')
                     }) : null
                 ])]),
-                el('td', { class: 'as-num', style: 'font-size:.78rem;color:#64748b' }, [
-                    (f.horario && f.horario.ingreso)
-                        ? (f.horario.ingreso + ' – ' + (f.horario.salida || '?'))
-                        : el('span', { class: 'as-alerta', title: 'La ficha del empleado no tiene horario: sin eso no se puede calcular tardanza ni sobretiempo', text: 'sin horario' })
-                ]),
+                celdaHorario,
                 el('td', { class: 'as-num' }, [j.entrada || '—']),
+                celdaRef,
                 el('td', { class: 'as-num' }, [j.salida || '—']),
                 el('td', { class: 'as-num', text: minutosTexto(j.minutos_trabajados) }),
                 el('td', { class: 'as-num' + (j.minutos_tardanza ? ' as-mal' : ''), text: minutosTexto(j.minutos_tardanza) }),
                 el('td', { class: 'as-num' + (j.minutos_sobretiempo ? ' as-bien' : ''), text: minutosTexto(j.minutos_sobretiempo) }),
-                el('td', { class: 'as-num', style: 'font-size:.78rem;color:#64748b', text: f.saldo_minutos ? f.saldo_texto : '—' }),
+                el('td', {
+                    class: 'as-num' + ((f.saldo_minutos || 0) < 0 ? ' as-mal' : ''),
+                    style: (f.saldo_minutos || 0) < 0 ? 'font-size:.78rem' : 'font-size:.78rem;color:#64748b',
+                    text: f.saldo_minutos ? f.saldo_texto : '—'
+                }),
                 el('td', {}, [this.letraSugerida(f)]),
                 el('td', {}, [this.letraPlanilla(f)]),
                 el('td', { style: 'text-align:right;white-space:nowrap' }, [
@@ -671,7 +730,7 @@
                 ])
             ]);
             tbody.appendChild(tr);
-            if (abierto) tbody.appendChild(el('tr', { class: 'as-det' }, [el('td', { colspan: 11 }, [this.detalle(f)])]));
+            if (abierto) tbody.appendChild(el('tr', { class: 'as-det' }, [el('td', { colspan: 12 }, [this.detalle(f)])]));
         },
 
         letraSugerida: function (f) {
@@ -691,10 +750,23 @@
             if (!p || !p.estado) {
                 return el('span', { class: 'as-letra as-letra-no', title: 'Todavía no está en la planilla', text: '—' });
             }
-            return el('span', {
+            const pas = parseFloat(p.pasajes) || 0;
+            const via = parseFloat(p.viaticos) || 0;
+            const nodos = [el('span', {
                 class: 'as-letra as-letra-ok',
                 title: 'En la planilla: ' + this.nombreLetra(p.estado), text: p.estado
-            });
+            })];
+            if (pas > 0 || via > 0) {
+                const det = [];
+                if (pas > 0) det.push('Pas. S/ ' + pas.toFixed(2));
+                if (via > 0) det.push('Viát. S/ ' + via.toFixed(2));
+                nodos.push(el('div', {
+                    style: 'margin-top:3px;font-size:.69rem;font-weight:700;color:#0369a1;white-space:nowrap',
+                    title: det.join(' · ') + (p.ruta ? ' — ' + p.ruta : ''),
+                    text: 'S/ ' + (pas + via).toFixed(2)
+                }));
+            }
+            return el('div', { style: 'display:flex;flex-direction:column;align-items:center' }, nodos);
         },
 
         nombreLetra: function (codigo) {
@@ -736,12 +808,26 @@
                 partes.push(linea);
             }
 
-            partes.push(el('div', { class: 'as-acc' }, [
-                el('button', { type: 'button', class: 'as-b as-prim', onclick: function (ev) { ev.stopPropagation(); self.modalLetra(f); } },
-                    [icono('fa-stamp'), 'Confirmar letra']),
-                el('button', { type: 'button', class: 'as-b', onclick: function (ev) { ev.stopPropagation(); self.modalTercero(f); } },
-                    [icono('fa-user-pen'), 'Marcar por él']),
-            ]));
+            if (f.en_planilla && ((parseFloat(f.en_planilla.pasajes) || 0) > 0 || (parseFloat(f.en_planilla.viaticos) || 0) > 0 || f.en_planilla.ruta)) {
+                const pas = parseFloat(f.en_planilla.pasajes) || 0;
+                const via = parseFloat(f.en_planilla.viaticos) || 0;
+                const rutaTxt = f.en_planilla.ruta ? (' · Motivo/Ruta: ' + f.en_planilla.ruta) : '';
+                partes.push(el('div', { class: 'as-nota', style: 'border-left-color:#0891b2;background:#f0f9ff;color:#0c4a6e' }, [
+                    icono('fa-wallet'),
+                    ' Gastos registrados en planilla: Pasajes S/ ' + pas.toFixed(2) + ' · Viáticos S/ ' + via.toFixed(2) + rutaTxt
+                ]));
+            }
+
+            if (this.puedeGestionar()) {
+                partes.push(el('div', { class: 'as-acc' }, [
+                    el('button', { type: 'button', class: 'as-b as-prim', onclick: function (ev) { ev.stopPropagation(); self.modalLetra(f); } },
+                        [icono('fa-stamp'), 'Confirmar letra']),
+                    el('button', { type: 'button', class: 'as-b', onclick: function (ev) { ev.stopPropagation(); self.modalTercero(f); } },
+                        [icono('fa-user-pen'), 'Marcar por él']),
+                    el('button', { type: 'button', class: 'as-b', style: 'border-color:#0891b2;color:#0369a1;background:#f0f9ff', onclick: function (ev) { ev.stopPropagation(); self.modalGastos(f); } },
+                        [icono('fa-wallet'), 'Pasajes / Viáticos']),
+                ]));
+            }
 
             const caja = el('div', { class: 'as-det-caja', onclick: function (ev) { ev.stopPropagation(); } }, partes);
             return caja;
@@ -760,7 +846,7 @@
             detalles.push(METODOS_NOMBRE[m.metodo] || m.metodo || '');
             if (m.distancia_m !== null && m.distancia_m !== undefined) detalles.push('a ' + m.distancia_m + ' m de la zona');
             if (m.precision_m) detalles.push('precisión ' + Math.round(m.precision_m) + ' m');
-            if (m.registrado_por) detalles.push('la registró otra persona');
+            if (m.registrado_por && m.metodo !== 'KIOSCO') detalles.push('la registró otra persona');
 
             const hijos = [
                 el('div', { class: 'as-marca-cab' }, [
@@ -773,9 +859,10 @@
             if (m.nota) hijos.push(el('div', { class: 'as-marca-d', style: 'color:#334155', text: '“' + m.nota + '”' }));
             hijos.push(avisos);
             if (m.selfie) {
+                const urlFoto = m.selfie_url || ('/api/asistencia/selfie/' + String(m.selfie).replace(/^\/?uploads\/asistencia\//, ''));
                 hijos.push(el('img', {
-                    class: 'as-selfie', src: '/static/' + m.selfie, alt: 'Foto de la marcación', loading: 'lazy',
-                    onclick: function (ev) { ev.stopPropagation(); self.modalImagen('/static/' + m.selfie); }
+                    class: 'as-selfie', src: urlFoto, alt: 'Foto de la marcación', loading: 'lazy',
+                    onclick: function (ev) { ev.stopPropagation(); self.modalImagen(urlFoto); }
                 }));
             }
             if (m.lat && m.lon) {
@@ -787,14 +874,19 @@
                 ]));
             }
             if (!m.anulada) {
-                hijos.push(el('div', { style: 'margin-top:7px' }, [
-                    el('button', {
-                        type: 'button', class: 'as-b as-chico as-peligro',
-                        onclick: function (ev) { ev.stopPropagation(); self.modalAnular(m, f); }
-                    }, [icono('fa-ban'), 'Anular'])
-                ]));
+                if (this.puedeGestionar()) {
+                    hijos.push(el('div', { style: 'margin-top:7px' }, [
+                        el('button', {
+                            type: 'button', class: 'as-b as-chico as-peligro',
+                            onclick: function (ev) { ev.stopPropagation(); self.modalAnular(m, f); }
+                        }, [icono('fa-ban'), 'Anular'])
+                    ]));
+                }
             } else {
-                hijos.push(el('div', { class: 'as-marca-d', style: 'color:#dc2626', text: 'Anulada' + (m.nota ? '' : '') }));
+                hijos.push(el('div', {
+                    class: 'as-marca-d', style: 'color:#dc2626',
+                    text: 'Anulada' + (m.anulada_motivo ? ': ' + m.anulada_motivo : '')
+                }));
             }
 
             return el('div', { class: 'as-marca' + (m.anulada ? ' as-anulada' : '') }, hijos);
@@ -886,42 +978,44 @@
             if (pendiente && !compacta) {
                 if (op.mensaje) hijos.push(el('div', { class: 'as-nota', style: 'border-left-color:#0891b2', text: op.mensaje }));
                 if (op.mensaje_deuda) hijos.push(el('div', { class: 'as-nota', style: 'border-left-color:#dc2626', text: op.mensaje_deuda }));
-                const acc = el('div', { class: 'as-acc' });
-                // Cuatro maneras de aprobar, que no son lo mismo: con su
-                // saldo, a cuenta (queda debiendo), con descuento, o
-                // regalado. Antes solo existian la primera y la ultima.
-                if (op.puede_compensar) {
-                    acc.appendChild(el('button', {
-                        type: 'button', class: 'as-b as-ok',
-                        onclick: function () { self.resolver(p, true, 'compensar'); }
-                    }, [icono('fa-right-left'), 'Compensar ' + minutosTexto(op.minutos_compensables) + ' y aprobar']));
-                }
-                if (op.puede_deber) {
+                if (this.puedeGestionar()) {
+                    const acc = el('div', { class: 'as-acc' });
+                    // Cuatro maneras de aprobar, que no son lo mismo: con su
+                    // saldo, a cuenta (queda debiendo), con descuento, o
+                    // regalado. Antes solo existian la primera y la ultima.
+                    if (op.puede_compensar) {
+                        acc.appendChild(el('button', {
+                            type: 'button', class: 'as-b as-ok',
+                            onclick: function () { self.resolver(p, true, 'compensar'); }
+                        }, [icono('fa-right-left'), 'Compensar ' + minutosTexto(op.minutos_compensables) + ' y aprobar']));
+                    }
+                    if (op.puede_deber) {
+                        acc.appendChild(el('button', {
+                            type: 'button', class: 'as-b as-prim',
+                            title: 'Se va igual, pero queda debiendo ese tiempo y lo repone con horas extras',
+                            onclick: function () { self.resolver(p, true, 'deber'); }
+                        }, [icono('fa-hand-holding-dollar'),
+                            'A cuenta: queda debiendo ' + minutosTexto(op.minutos_a_deber)]));
+                    }
+                    if (op.minutos_a_rrhh > 0) {
+                        acc.appendChild(el('button', {
+                            type: 'button', class: 'as-b',
+                            title: 'Se aprueba, pero ese tiempo se le descuenta de la planilla',
+                            onclick: function () { self.resolver(p, true, 'sin_goce'); }
+                        }, [icono('fa-scissors'),
+                            'Sin goce: descontar ' + minutosTexto(op.minutos_a_rrhh)]));
+                    }
                     acc.appendChild(el('button', {
                         type: 'button', class: 'as-b as-prim',
-                        title: 'Se va igual, pero queda debiendo ese tiempo y lo repone con horas extras',
-                        onclick: function () { self.resolver(p, true, 'deber'); }
-                    }, [icono('fa-hand-holding-dollar'),
-                        'A cuenta: queda debiendo ' + minutosTexto(op.minutos_a_deber)]));
-                }
-                if (op.minutos_a_rrhh > 0) {
+                        title: 'Se aprueba y el tiempo corre por cuenta de la empresa',
+                        onclick: function () { self.resolver(p, true, 'con_goce'); }
+                    }, [icono('fa-check'), 'Con goce']));
                     acc.appendChild(el('button', {
-                        type: 'button', class: 'as-b',
-                        title: 'Se aprueba, pero ese tiempo se le descuenta de la planilla',
-                        onclick: function () { self.resolver(p, true, 'sin_goce'); }
-                    }, [icono('fa-scissors'),
-                        'Sin goce: descontar ' + minutosTexto(op.minutos_a_rrhh)]));
+                        type: 'button', class: 'as-b as-peligro',
+                        onclick: function () { self.resolver(p, false, 'con_goce'); }
+                    }, [icono('fa-xmark'), 'Rechazar']));
+                    hijos.push(acc);
                 }
-                acc.appendChild(el('button', {
-                    type: 'button', class: 'as-b as-prim',
-                    title: 'Se aprueba y el tiempo corre por cuenta de la empresa',
-                    onclick: function () { self.resolver(p, true, 'con_goce'); }
-                }, [icono('fa-check'), 'Con goce']));
-                acc.appendChild(el('button', {
-                    type: 'button', class: 'as-b as-peligro',
-                    onclick: function () { self.resolver(p, false, 'con_goce'); }
-                }, [icono('fa-xmark'), 'Rechazar']));
-                hijos.push(acc);
             }
 
             return el('div', {
@@ -1019,8 +1113,9 @@
                        'pero decidirlo es parte del cierre.')
                     : '. Lo reponen quedándose horas de más; lo que no repongan, se descuenta en el cierre.')
             ]));
+            const gestionar = this.puedeGestionar();
             (d.deudores || []).forEach(function (x) {
-                caja.appendChild(el('div', { class: 'as-deudor' }, [
+                const nodosDeudor = [
                     el('div', { class: 'as-av', style: 'background:' + colorDe(x.id_empleado), text: iniciales(x.nombre) }),
                     el('div', { class: 'as-nom-t' }, [
                         el('b', { text: x.nombre }),
@@ -1034,8 +1129,10 @@
                     el('span', {
                         class: 'as-debe' + (x.vencida ? ' as-tarde' : ''),
                         text: x.debe_texto
-                    }),
-                    el('div', { class: 'as-acc' }, [
+                    })
+                ];
+                if (gestionar) {
+                    nodosDeudor.push(el('div', { class: 'as-acc' }, [
                         el('button', {
                             type: 'button', class: 'as-b as-peligro',
                             title: 'Se le descuenta de la planilla y sale del banco de horas',
@@ -1046,8 +1143,9 @@
                             title: 'Se le condona: sale del banco y no se le descuenta nada',
                             onclick: function () { self.saldar(x, 'perdonar'); }
                         }, [icono('fa-hand-holding-heart'), 'Condonar'])
-                    ])
-                ]));
+                    ]));
+                }
+                caja.appendChild(el('div', { class: 'as-deudor' }, nodosDeudor));
             });
             return caja;
         },
@@ -1110,19 +1208,74 @@
                     'Cambia la fecha arriba para revisar otro día.'));
                 return;
             }
+            const gestionar = this.puedeGestionar();
             const grid = el('div', { class: 'as-tarjetas' });
             lista.forEach(function (b) {
+                const sub = 'Sobretiempo del ' + fechaBonita(self.fecha)
+                    + (b.hora_prog_salida && b.hora_salida
+                        ? ' · Salida ' + b.hora_salida + ' (prog. ' + b.hora_prog_salida + ')'
+                        : '');
+
+                let bloqueDig = null;
+                const d = b.digitacion;
+                if (d && d.es_digitador) {
+                    const esCrit = d.nivel === 'critico';
+                    const esAlert = d.nivel === 'alerta';
+                    const bColor = esCrit ? '#dc2626' : (esAlert ? '#d97706' : '#0284c7');
+                    const bgColor = esCrit ? '#fef2f2' : (esAlert ? '#fffbeb' : '#f0f9ff');
+                    const txtColor = esCrit ? '#991b1b' : (esAlert ? '#92400e' : '#075985');
+
+                    const lineas = [
+                        el('div', { style: 'font-weight:700; display:flex; align-items:center; gap:6px; margin-bottom:3px;' }, [
+                            icono(esCrit ? 'fa-triangle-exclamation' : 'fa-keyboard'),
+                            'Evidencia de Digitación (desde ' + (d.corte_extra || 'salida prog.') + ')'
+                        ])
+                    ];
+
+                    if (d.fichas_extra > 0) {
+                        const rango = (d.primera_extra && d.ultima_extra)
+                            ? ' (' + d.primera_extra + ' – ' + d.ultima_extra + ')' : '';
+                        lineas.push(el('div', {}, [
+                            el('b', { text: d.fichas_extra + ' ficha' + (d.fichas_extra === 1 ? '' : 's') }),
+                            ' en sobretiempo' + rango + ' · total del día: ' + d.fichas_dia
+                        ]));
+                        const partesMet = [];
+                        if (d.ritmo_extra != null) {
+                            partesMet.push('Ritmo: ' + d.ritmo_extra + '/h'
+                                + (d.eficiencia_extra != null ? ' (' + d.eficiencia_extra + '% de su ritmo normal)' : ''));
+                        }
+                        partesMet.push(d.minutos_muertos_extra > 0
+                            ? 'Inactividad: ' + minutosTexto(d.minutos_muertos_extra)
+                            : 'Sin pausas largas en sobretiempo');
+                        lineas.push(el('div', { style: 'opacity:.92; margin-top:2px;', text: partesMet.join(' · ') }));
+                        if (d.alerta) {
+                            lineas.push(el('div', { style: 'font-weight:700; margin-top:3px;', text: '⚠ ' + d.alerta }));
+                        }
+                    } else {
+                        lineas.push(el('div', {
+                            style: 'font-weight:600;',
+                            text: d.alerta || ('0 fichas digitadas después de las ' + (d.corte_extra || 'salida prog.') + ' (día: ' + d.fichas_dia + ').')
+                        }));
+                    }
+
+                    bloqueDig = el('div', {
+                        style: 'margin:8px 0; padding:9px 11px; border-radius:8px; font-size:12.5px; line-height:1.4;'
+                            + ' border-left:3px solid ' + bColor + '; background:' + bgColor + '; color:' + txtColor + ';'
+                    }, lineas);
+                }
+
                 grid.appendChild(el('div', { class: 'as-tarjeta as-pend' }, [
                     el('div', { class: 'as-tarjeta-cab' }, [
                         el('div', { class: 'as-av', style: 'background:' + colorDe(b.id_empleado), text: iniciales(b.nombre) }),
                         el('div', { class: 'as-nom-t' }, [
                             el('b', { text: b.nombre || ('ID ' + b.id_empleado) }),
-                            el('span', { text: 'Sobretiempo del ' + fechaBonita(self.fecha) })
+                            el('span', { text: sub })
                         ]),
                         el('span', { class: 'as-letra as-letra-sug', text: b.texto || minutosTexto(b.minutos) })
                     ]),
                     b.nota ? el('div', { class: 'as-nota', text: b.nota }) : null,
-                    el('div', { class: 'as-acc' }, [
+                    bloqueDig,
+                    gestionar ? el('div', { class: 'as-acc' }, [
                         el('button', {
                             type: 'button', class: 'as-b as-ok',
                             onclick: function () { self.ratificar(b, true); }
@@ -1131,7 +1284,7 @@
                             type: 'button', class: 'as-b as-peligro',
                             onclick: function () { self.ratificar(b, false); }
                         }, [icono('fa-xmark'), 'No ratificar'])
-                    ])
+                    ]) : null
                 ]));
             });
             this.cuerpo.appendChild(grid);
@@ -1159,6 +1312,7 @@
                         body: JSON.stringify({ id: b.id, aprueba: aprueba, nota: campo.value.trim() })
                     });
                     self.aviso(aprueba ? 'Sobretiempo ratificado' : 'Sobretiempo rechazado', 'bien');
+                    self.cargarDeudas();
                     self.cargarDia();
                 });
         },
@@ -1213,6 +1367,71 @@
                     })
                 });
                 self.aviso(r.planilla ? 'Letra confirmada y pasada a la planilla' : 'Letra confirmada', 'bien');
+                self.cargarDia();
+            });
+        },
+
+        modalGastos: function (f) {
+            const self = this;
+            const p = f.en_planilla || {};
+            const pasActual = parseFloat(p.pasajes) || 0;
+            const viaActual = parseFloat(p.viaticos) || 0;
+
+            const inpPas = el('input', {
+                type: 'number', class: 'as-txt', min: '0', step: '0.50',
+                value: pasActual > 0 ? pasActual.toFixed(2) : '',
+                placeholder: '0.00'
+            });
+            const inpVia = el('input', {
+                type: 'number', class: 'as-txt', min: '0', step: '0.50',
+                value: viaActual > 0 ? viaActual.toFixed(2) : '',
+                placeholder: '0.00'
+            });
+            const inpRuta = el('input', {
+                type: 'text', class: 'as-txt',
+                value: p.ruta || '',
+                placeholder: 'Ej: Trámite SUNAT / Banco / Comisión de servicio'
+            });
+
+            const chipsPas = el('div', { style: 'display:flex;gap:6px;flex-wrap:wrap;margin-top:6px' });
+            [0, 5, 10, 15, 20, 30].forEach(function (m) {
+                chipsPas.appendChild(el('button', {
+                    type: 'button', class: 'as-b as-chico',
+                    onclick: function () { inpPas.value = m > 0 ? m.toFixed(2) : '0.00'; },
+                    text: 'S/ ' + m
+                }));
+            });
+
+            const cuerpo = [
+                el('div', { class: 'as-nota', style: 'border-left-color:#0891b2' }, [
+                    icono('fa-wallet'),
+                    ' ' + (f.nombre || '') + ' · ' + fechaBonita(this.fecha) +
+                    '. Los montos se guardan directo en la planilla de asistencia y se consolidan en Reportes y Planilla de Pagos.'
+                ]),
+                el('div', { style: 'display:grid;grid-template-columns:1fr 1fr;gap:12px' }, [
+                    el('div', {}, [el('label', { text: 'Pasajes (S/)' }), inpPas]),
+                    el('div', {}, [el('label', { text: 'Viáticos (S/)' }), inpVia]),
+                ]),
+                el('div', {}, [el('label', { text: 'Acceso rápido pasajes' }), chipsPas]),
+                el('div', {}, [el('label', { text: 'Motivo / Ruta / Destino (opcional)' }), inpRuta]),
+            ];
+
+            this.modal('Registrar Pasajes y Viáticos', cuerpo, 'Guardar gastos', 'as-prim', async function () {
+                const pas = parseFloat(inpPas.value || '0') || 0;
+                const via = parseFloat(inpVia.value || '0') || 0;
+                if (pas < 0 || via < 0) throw new Error('Los montos no pueden ser negativos.');
+                await pedir('/api/asistencia/guardar_gastos', {
+                    method: 'POST',
+                    body: JSON.stringify({
+                        id_empleado: f.id_empleado,
+                        fecha: self.fecha,
+                        area: self.area,
+                        pasajes: pas,
+                        viaticos: via,
+                        ruta: inpRuta.value.trim()
+                    })
+                });
+                self.aviso('Pasajes / Viáticos guardados correctamente', 'bien');
                 self.cargarDia();
             });
         },
@@ -1342,8 +1561,9 @@
                     '(por ejemplo "vigilancia"), y regístrala aquí.'
                 ]));
             }
+            const gestionar = this.puedeGestionar();
             this.kioscos.forEach(function (k) {
-                const fila = el('div', { class: 'as-puesto' }, [
+                const nodosPuesto = [
                     el('div', { class: 'as-av', style: 'background:#ecfeff;color:#0891b2' }, [icono('fa-shield-halved')]),
                     el('div', { class: 'as-puesto-t' }, [
                         el('b', { text: k.nombre }),
@@ -1362,22 +1582,28 @@
                         class: 'as-etq',
                         style: k.device_id ? 'background:#e0f2fe;color:#075985' : 'background:#fffbeb;color:#92400e',
                         text: k.device_id ? ('celular …' + k.device_id) : 'sin celular'
-                    }),
-                    el('button', {
-                        type: 'button', class: 'as-b as-chico',
-                        onclick: function () { self.modalPuesto(k); }
-                    }, [icono('fa-pen'), 'Editar']),
-                    el('button', {
-                        type: 'button', class: 'as-b as-chico as-peligro',
-                        onclick: function () { self.soltarCelular(k); }
-                    }, [icono('fa-mobile-screen'), 'Soltar celular'])
-                ]);
-                pan1.appendChild(fila);
+                    })
+                ];
+                if (gestionar) {
+                    nodosPuesto.push(
+                        el('button', {
+                            type: 'button', class: 'as-b as-chico',
+                            onclick: function () { self.modalPuesto(k); }
+                        }, [icono('fa-pen'), 'Editar']),
+                        el('button', {
+                            type: 'button', class: 'as-b as-chico as-peligro',
+                            onclick: function () { self.soltarCelular(k); }
+                        }, [icono('fa-mobile-screen'), 'Soltar celular'])
+                    );
+                }
+                pan1.appendChild(el('div', { class: 'as-puesto' }, nodosPuesto));
             });
-            pan1.appendChild(el('button', {
-                type: 'button', class: 'as-b as-prim',
-                onclick: function () { self.modalPuesto(null); }
-            }, [icono('fa-plus'), 'Registrar un puesto']));
+            if (gestionar) {
+                pan1.appendChild(el('button', {
+                    type: 'button', class: 'as-b as-prim',
+                    onclick: function () { self.modalPuesto(null); }
+                }, [icono('fa-plus'), 'Registrar un puesto']));
+            }
             envoltura.appendChild(pan1);
 
             // ---- los PIN -----------------------------------------------
@@ -1422,23 +1648,29 @@
             this.pines.forEach(function (p) {
                 const etq = ETIQUETAS[p.pin] || ETIQUETAS.sin_pin;
                 const acciones = el('td', { style: 'text-align:right;white-space:nowrap' });
-                acciones.appendChild(el('button', {
-                    type: 'button', class: 'as-b as-chico' + (p.pin === 'sin_pin' ? ' as-prim' : ''),
-                    onclick: function () { self.generarPin(p); }
-                }, [icono('fa-key'), p.pin === 'sin_pin' ? 'Dar PIN' : 'Reponer']));
-                if (p.pin === 'bloqueado') {
-                    acciones.appendChild(document.createTextNode(' '));
+                if (gestionar) {
                     acciones.appendChild(el('button', {
-                        type: 'button', class: 'as-b as-chico as-prim',
-                        onclick: function () { self.accionPin(p, 'desbloquear', 'PIN desbloqueado'); }
-                    }, [icono('fa-lock-open'), 'Desbloquear']));
-                }
-                if (p.pin !== 'sin_pin') {
-                    acciones.appendChild(document.createTextNode(' '));
-                    acciones.appendChild(el('button', {
-                        type: 'button', class: 'as-b as-chico as-peligro',
-                        onclick: function () { self.quitarPin(p); }
-                    }, [icono('fa-trash')]));
+                        type: 'button', class: 'as-b as-chico' + (p.pin === 'sin_pin' ? ' as-prim' : ''),
+                        onclick: function () { self.generarPin(p); }
+                    }, [icono('fa-key'), p.pin === 'sin_pin' ? 'Dar PIN' : 'Reponer']));
+                    if (p.pin === 'bloqueado') {
+                        acciones.appendChild(document.createTextNode(' '));
+                        acciones.appendChild(el('button', {
+                            type: 'button', class: 'as-b as-chico as-prim',
+                            onclick: function () {
+                                self.accionPin(p, 'desbloquear', 'PIN desbloqueado').catch(function (e) {
+                                    self.aviso(e.message || 'No se pudo desbloquear', 'mal');
+                                });
+                            }
+                        }, [icono('fa-lock-open'), 'Desbloquear']));
+                    }
+                    if (p.pin !== 'sin_pin') {
+                        acciones.appendChild(document.createTextNode(' '));
+                        acciones.appendChild(el('button', {
+                            type: 'button', class: 'as-b as-chico as-peligro',
+                            onclick: function () { self.quitarPin(p); }
+                        }, [icono('fa-trash')]));
+                    }
                 }
                 cuerpoTabla.appendChild(el('tr', {}, [
                     el('td', {}, [el('div', { class: 'as-nom' }, [
