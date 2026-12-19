@@ -883,8 +883,128 @@ def generar_declaracion_jurada(datos, logo_path=None):
         ]:
             s.append(Paragraph(r_txt, ParagraphStyle("R1", parent=st["p"], leftIndent=5 * mm, spaceAfter=3)))
         s.append(Spacer(1, 4 * mm))
-        s.append(Paragraph("ÁREA DE SISTEMAS Y TECNOLOGÍA DE LA INFORMACIÓN — CONSORCIO ECMAN - RADIAN (POL-TI-001)", st["pie"]))
+        s.append(Paragraph(f"ÁREA DE SISTEMAS Y TECNOLOGÍA DE LA INFORMACIÓN — {_esc(RAZON_SOCIAL)} (POL-TI-001)", st["pie"]))
+
+        # --- Página 3+: Anexo II completo (Política POL-TI-001, numerales 1 al 6) ---
+        s.append(PageBreak())
+        s.extend(_elementos_politica_pol_ti_001(st, incluir_anexo=True))
         return s
+
+    return _build_pdf(build)
+
+
+def _elementos_politica_pol_ti_001(st, incluir_anexo=False):
+    """Contenido íntegro del documento 8_POLITICAS_DE_SEGURIDAD_DE_LA_INFORMACION_RIT (POL-TI-001)."""
+    p_sub = ParagraphStyle("PolSub", parent=st["p"], leftIndent=4 * mm, spaceAfter=4)
+    p_bul = ParagraphStyle("PolBul", parent=st["p"], leftIndent=7 * mm, spaceAfter=3)
+    s = []
+
+    s.append(Paragraph(_esc(RAZON_SOCIAL), st["titulo_corp"]))
+    s.append(Paragraph(
+        "POLÍTICA DE SEGURIDAD DE LA INFORMACIÓN Y USO ADECUADO DE EQUIPOS TECNOLÓGICOS CORPORATIVOS",
+        st["titulo_acta"],
+    ))
+    sub_cod = "CÓDIGO: POL-TI-001 | ÁREA DE SISTEMAS Y TECNOLOGÍA DE LA INFORMACIÓN"
+    if incluir_anexo:
+        sub_cod = "ANEXO II — " + sub_cod
+    s.append(Paragraph(f"<b>{sub_cod}</b>", st["cell_c"]))
+    s.append(Spacer(1, 4 * mm))
+
+    s.append(Paragraph("1. OBJETIVO", st["sec_azul"]))
+    s.append(Paragraph(
+        "Establecer las normas, directivas y estándares de seguridad de la información que regulan el uso adecuado, "
+        "custodia, administración y confidencialidad de los equipos tecnológicos corporativos (computadoras de escritorio, "
+        f"laptops, tablets, teléfonos celulares e impresoras) y sistemas informáticos asignados por el <b>{_esc(RAZON_SOCIAL)}</b> "
+        "para el desarrollo de las actividades operativas y administrativas.",
+        st["p"],
+    ))
+
+    s.append(Paragraph("2. ALCANCE Y BASE LEGAL", st["sec_azul"]))
+    s.append(Paragraph(
+        "La presente política es de cumplimiento obligatorio e incondicional para todo el personal (operarios, inspectores, "
+        f"técnicos, supervisores, coordinadores, personal administrativo y de jefatura) del <b>{_esc(RAZON_SOCIAL)}</b>.",
+        st["p"],
+    ))
+    s.append(Paragraph("<b>Base Legal Interna:</b>", st["p_left"]))
+    s.append(Paragraph(
+        f"• Reglamento Interno de Trabajo (RIT 2025) del {_esc(RAZON_SOCIAL)} (Capítulo IV: Normas sobre Manejo y Uso de "
+        "Bienes Informáticos; Normas sobre Protección y Divulgación de Información Confidencial; Capítulo XXII: Medidas Disciplinarias).",
+        p_bul,
+    ))
+    s.append(Paragraph(
+        "• Contrato de Servicio Integral de Apoyo a las Actividades Operativas Comercial con Sedalib S.A.",
+        p_bul,
+    ))
+
+    s.append(Paragraph("3. POLÍTICA DE CONFIDENCIALIDAD Y PROHIBICIÓN DE FUGA DE DATOS", st["sec_azul"]))
+    s.append(Paragraph("De acuerdo con las Normas de Protección de Información Confidencial del RIT:", st["p_left"]))
+    for txt in [
+        f"<b>3.1 Prohibición Absoluta de Divulgación:</b> Queda estrictamente prohibido utilizar los equipos tecnológicos corporativos "
+        "para enviar, compartir, difundir, fotografiar, extraer o transmitir información confidencial, bases de datos, padrones de usuarios, "
+        "registros de lectura/cortes, fotos de campo, mapas, sistemas de recaudación o correos institucionales a personas, números telefónicos, "
+        f"redes sociales o entidades ajenas al {_esc(RAZON_SOCIAL)}.",
+        "<b>3.2 Canales Exclusivos de Comunicación:</b> El envío de archivos y reportes debe realizarse únicamente por los aplicativos oficiales "
+        "autorizados por el Área de Sistemas y Tecnología de la Información y las cuentas de correo corporativo institucionales.",
+        "<b>3.3 Propiedad Intelectual e Informativa:</b> Toda la información generada, procesada o almacenada en los equipos tecnológicos "
+        f"corporativos es de propiedad exclusiva del {_esc(RAZON_SOCIAL)}.",
+    ]:
+        s.append(Paragraph(txt, p_sub))
+
+    s.append(Paragraph("4. CONDICIONES DE USO Y CUSTODIA DE LOS EQUIPOS TECNOLÓGICOS CORPORATIVOS", st["sec_azul"]))
+    s.append(Paragraph("Conforme al Capítulo IV de Normas sobre Bienes Informáticos del RIT:", st["p_left"]))
+    for txt in [
+        "<b>4.1 Uso Exclusivo Laboral:</b> Los equipos informáticos y tecnológicos (laptops, computadoras, monitores, impresoras, celulares y "
+        "periféricos) son herramientas de trabajo otorgadas únicamente para el cumplimiento de las funciones asignadas. Queda prohibido el uso "
+        "personal o préstamo a familiares o terceros.",
+        "<b>4.2 Prohibición de Software no Autorizado e Instalaciones:</b> Queda totalmente prohibido instalar programas no autorizados por TI, "
+        "juegos, ejecutables o archivos de procedencia dudosa (APKs/EXE), conectar USBs o memorias externas no verificadas, o realizar "
+        "modificaciones a los sistemas operativos (desactivar antivirus, alterar configuraciones, Root o Jailbreak).",
+        "<b>4.3 Protección de Credenciales y Accesos:</b> Las claves de acceso a las computadoras, correos corporativos y aplicaciones de campo "
+        "o administración son personales e intransferibles. Revelar o compartir contraseñas con otros trabajadores o terceros constituye falta laboral grave.",
+        "<b>4.4 Cuidado y Mantenimiento:</b> El trabajador es responsable de mantener en buen estado de conservación, limpieza y seguridad los "
+        "equipos asignados. En dispositivos móviles, mantener la batería cargada para la jornada; en computadoras y laptops, mantenerlas apagadas "
+        "y desconectadas adecuadamente al término de la jornada y evitar consumir alimentos o líquidos cerca de los equipos.",
+    ]:
+        s.append(Paragraph(txt, p_sub))
+
+    s.append(Paragraph("5. PROCEDIMIENTO ANTE ROBO, PÉRDIDA O DAÑO FÍSICO", st["sec_azul"]))
+    for txt in [
+        "<b>5.1 Reporte Inmediato el Mismo Día:</b> Ante cualquier evento (pantallas rotas, averías de hardware, pérdida o robo), el colaborador "
+        "comunicará inmediatamente a su supervisor o jefe directo y se enviará el correo formal a Sistemas con copia a Administración "
+        "(administracion@ecrad.com.pe), Finanzas (s.paternina@ecrad.com.pe) y Recursos Humanos (recursoshumanos@ecrad.com.pe).",
+        "<b>5.2 Declaración de Incidente y Denuncia Policial:</b> El trabajador completará la 'Declaración de Incidente para Equipos' y "
+        "gestionará la denuncia policial en caso de robo o pérdida en la vía pública o instalaciones.",
+        "<b>5.3 Informe Técnico de Investigación de TI:</b> El Área de Sistemas y TI evaluará las causas del evento y redactará un Informe "
+        "Técnico de Investigación indicando si existió negligencia, imprudencia o mal uso.",
+    ]:
+        s.append(Paragraph(txt, p_sub))
+
+    s.append(Paragraph("6. APLICACIÓN DE DESCUENTOS Y SANCIONES DISCIPLINARIAS", st["sec_azul"]))
+    s.append(Paragraph("Conforme a lo dispuesto en el Capítulo IV y Capítulo XXII del RIT:", st["p_left"]))
+    for txt in [
+        "<b>6.1 Descuento por Planilla:</b> Si el Informe Técnico de TI concluye que la pérdida, robo o daño (pantalla rota, daño físico o avería "
+        "por negligencia) se debió a descuido, impericia o incumplimiento del procedimiento, Administración aplicará el descuento correspondiente "
+        "en la nómina del trabajador por el valor del equipo, reparación o deducible.",
+        "<b>6.2 Sanciones Laborales:</b> La fuga de información confidencial, el uso no autorizado de computadoras/móviles, o la negativa a "
+        "reportar un incidente serán sancionados por Recursos Humanos con Amonestación Escrita, Amonestación Severa, Suspensión sin goce de haber "
+        "o Despido por Falta Grave conforme al Reglamento Interno de Trabajo.",
+    ]:
+        s.append(Paragraph(txt, p_sub))
+
+    s.append(Spacer(1, 8 * mm))
+    s.append(Paragraph(
+        f"<b>ÁREA DE SISTEMAS Y TECNOLOGÍA DE LA INFORMACIÓN</b><br/>{_esc(RAZON_SOCIAL)}",
+        st["cell_c"],
+    ))
+    return s
+
+
+def generar_politica_seguridad_ti(datos=None, logo_path=None):
+    """PDF independiente de la Política de Seguridad de la Información (POL-TI-001 / RIT)."""
+    st = _estilos()
+
+    def build():
+        return _elementos_politica_pol_ti_001(st, incluir_anexo=False)
 
     return _build_pdf(build)
 
