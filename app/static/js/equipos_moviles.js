@@ -1863,7 +1863,8 @@
             const cards = [
                 { url: `${base}/entrega_celular`, tit: 'Acta de Entrega de Celular', sub: 'Carta compromiso + Cuadro oficial (2 págs.)' },
                 { url: `${base}/entrega_cargador`, tit: 'Acta de Entrega de Cargador Portátil', sub: 'Carta compromiso + Cuadro Power Bank(s)' },
-                { url: `${base}/declaracion_jurada`, tit: 'Declaración Jurada + Anexos I y II', sub: 'Compromiso, Flujograma 7 Pasos y POL-TI-001' },
+                { url: `${base}/declaracion_jurada`, tit: 'Declaración Jurada + Anexos I y II', sub: 'Compromiso, Flujograma 7 Pasos y Política POL-TI-001 completa' },
+                { url: `${base}/politica_ti`, tit: 'Política de Seguridad TI (POL-TI-001)', sub: 'Normas de confidencialidad, custodia y sanciones RIT (solo política)' },
                 { url: `${base}/cambio`, tit: 'Acta de Cambio de Equipo', sub: 'Tabla equipo devuelto + equipo entregado' },
                 { url: `${base}/devolucion`, tit: 'Acta de Devolución de Equipo', sub: 'Constancia de devolución a Sistemas/Almacén' },
                 { url: `${base}/vacaciones`, tit: 'Ficha de Custodia por Vacaciones', sub: 'Entrega y devolución temporal por vacaciones' },
