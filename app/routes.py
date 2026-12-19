@@ -1,6 +1,6 @@
 import os
 from flask import Flask, after_this_request, render_template, request, redirect, url_for, flash, session, jsonify, send_file, current_app, send_from_directory, render_template, make_response
-from .models import Usuario, Empleado, DataCatastroV2, RegistroTrabajo, EmpleadoLectura, EmpleadoDistribucion, EmpleadoInspecciones, EmpleadoCatastro, EmpleadoPersuasivas, EmpleadoMedidores, EmpleadoRecaudacion, EmpleadoAdministrativo, EmpleadoNorte, ReporteLectura, AuditoriaAcceso ,CargaDia, MaterialAsignado, CargaEjecutada, MaterialDevuelto,Remuneracion, DatosBancarios, BeneficioSocial, DocumentoEmpleado, Imagen, Categoria, Producto, Proveedor, Entrada, Salida, MovimientoDetalle, InventarioAuditoria, UnidadMedida, MatrizValidacion, Carta, Produccion, CoordenadasCatastro, CargaDiaria, BitacoraAlmacen, Digitacion, OperadorAlias, CoordenadaManual, CoordenadaGisSedalib, FotoFecha
+from .models import Usuario, Empleado, expr_nombre_empleado, separar_apellidos_nombres_peru, DataCatastroV2, RegistroTrabajo, EmpleadoLectura, EmpleadoDistribucion, EmpleadoInspecciones, EmpleadoCatastro, EmpleadoPersuasivas, EmpleadoMedidores, EmpleadoRecaudacion, EmpleadoAdministrativo, EmpleadoNorte, ReporteLectura, AuditoriaAcceso ,CargaDia, MaterialAsignado, CargaEjecutada, MaterialDevuelto,Remuneracion, DatosBancarios, BeneficioSocial, DocumentoEmpleado, Imagen, Categoria, Producto, Proveedor, Entrada, Salida, MovimientoDetalle, InventarioAuditoria, UnidadMedida, MatrizValidacion, Carta, Produccion, CoordenadasCatastro, CargaDiaria, BitacoraAlmacen, Digitacion, OperadorAlias, CoordenadaManual, CoordenadaGisSedalib, FotoFecha
 from flask_bcrypt import check_password_hash 
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy import func, case
@@ -334,9 +334,7 @@ def login():
             if perfil:
                 session['nombre_completo'] = perfil["nombre"]
             elif usuario.empleado:
-                nombres = usuario.empleado.nombres or ""
-                apellidos = usuario.empleado.apellidos or ""
-                nombre_display = f"{nombres} {apellidos}".strip()
+                nombre_display = usuario.empleado.nombre_completo
                 session['nombre_completo'] = nombre_display if nombre_display else usuario.user
             else:
                 session['nombre_completo'] = usuario.user
@@ -430,7 +428,7 @@ def auditar_cambio_pasajes():
             return jsonify({'success': False, 'message': 'ID de empleado faltante'}), 400
 
         empleado = Empleado.query.get(id_empleado)
-        nombre_empleado = empleado.nombres if empleado else f'ID {id_empleado}'
+        nombre_empleado = empleado.nombre_completo if empleado else f'ID {id_empleado}'
 
         if 'user_id' in session:
             detalle = (
@@ -472,7 +470,7 @@ def auditar_agregar_empleado():
             return jsonify({'success': False, 'message': 'ID de empleado faltante'}), 400
 
         empleado = Empleado.query.get(id_empleado)
-        nombre_empleado = empleado.nombres if empleado else f'ID {id_empleado}'
+        nombre_empleado = empleado.nombre_completo if empleado else f'ID {id_empleado}'
 
         if 'user_id' in session:
             registrar_evento(
@@ -654,7 +652,7 @@ for _cfg in ASISTENCIA_AREAS.values():
 # HELPERS
 # ----------------------------------------------------------------------------
 def _empleado_basico(e):
-    return {"id_empleado": e.id_empleado, "dni": e.dni, "nombres": e.nombres,
+    return {"id_empleado": e.id_empleado, "dni": e.dni, "nombres": e.nombre_completo,
             "cargo": e.cargo, "cod_ope": e.cod_ope}
  
  
@@ -686,16 +684,18 @@ def _puntaje_registro(r):
     return _puntaje(r.estado and str(r.estado).strip(), r.pasajes, r.ruta, r.viaticos)
  
  
-def _registro_a_dict(r, cfg):
+def _registro_a_dict(r, cfg, emp_map=None):
     if cfg.get('pasajes_num'):
         pasajes = float(r.pasajes) if r.pasajes else 0.0
     else:
         pasajes = r.pasajes if r.pasajes is not None else ""
+    emp_ref = emp_map.get(r.id_empleado) if emp_map else None
+    nombre_mostrar = emp_ref.nombre_completo if emp_ref else r.nombres
     return {
         cfg['pk']: getattr(r, cfg['pk']),
         "id_empleado": r.id_empleado,
         "dni": r.dni,
-        "nombres": r.nombres,
+        "nombres": nombre_mostrar,
         "cargo": r.cargo,
         "area": r.area,
         "mes": r.mes,
@@ -717,7 +717,7 @@ def _filtrar_empleados(cfg):
         empleados = Empleado.query.filter(
             Empleado.area == cfg['area_filtro'],
             Empleado.estado != 'CESADO'
-        ).all()
+        ).order_by(Empleado.expr_nombre_completo().asc()).all()
         if not empleados:
             return jsonify({"mensaje": f"No se encontraron empleados en {cfg['area_filtro']}"}), 404
         return jsonify([_empleado_basico(e) for e in empleados])
@@ -752,14 +752,45 @@ def _cargar_asistencia(cfg):
             if len(mejores) < len(registros):
                 print(f"⚠️ [{cfg['nombre']}] {fecha}: {len(registros) - len(mejores)} registros duplicados en BD "
                       f"(ejecuta: flask limpiar-duplicados-asistencia)")
-            return jsonify({"tipo": "modificacion",
-                            "datos": [_registro_a_dict(r, cfg) for r in mejores.values()]})
+
+            ids_m = [eid for eid in mejores.keys() if eid]
+            emp_map = {e.id_empleado: e for e in Empleado.query.filter(Empleado.id_empleado.in_(ids_m)).all()} if ids_m else {}
+
+            # Si todas las filas existentes del día son pre-marcas automáticas de RRHH
+            # (Vacaciones / DM / Licencias), mezclamos la nómina completa del área para que
+            # el supervisor vea a todo su personal y al trabajador ya marcado con V/DM/LP/etc.
+            solo_rrhh = all(
+                (getattr(r, 'justificacion', None) or '').strip().startswith('[')
+                for r in mejores.values()
+            )
+            if solo_rrhh:
+                empleados = Empleado.query.filter(
+                    Empleado.area.in_(cfg['areas']),
+                    Empleado.estado != 'CESADO'
+                ).order_by(Empleado.expr_nombre_completo().asc()).all()
+                datos_mix = []
+                incluidos = set()
+                for e in empleados:
+                    incluidos.add(e.id_empleado)
+                    if e.id_empleado in mejores:
+                        datos_mix.append(_registro_a_dict(mejores[e.id_empleado], cfg, emp_map))
+                    else:
+                        datos_mix.append(_empleado_basico(e))
+                for emp_id_m, reg_m in mejores.items():
+                    if emp_id_m not in incluidos:
+                        datos_mix.append(_registro_a_dict(reg_m, cfg, emp_map))
+                datos_mix.sort(key=lambda x: (x.get("nombres") or "").upper())
+                return jsonify({"tipo": "nueva_asistencia", "datos": datos_mix})
+
+            datos_mod = [_registro_a_dict(r, cfg, emp_map) for r in mejores.values()]
+            datos_mod.sort(key=lambda x: (x.get("nombres") or "").upper())
+            return jsonify({"tipo": "modificacion", "datos": datos_mod})
  
         # Hoja nueva: personal activo del área
         empleados = Empleado.query.filter(
             Empleado.area.in_(cfg['areas']),
             Empleado.estado != 'CESADO'
-        ).all()
+        ).order_by(Empleado.expr_nombre_completo().asc()).all()
         if not empleados:
             return jsonify({"mensaje": "No hay personal activo en esta área"}), 404
         return jsonify({"tipo": "nueva_asistencia", "datos": [_empleado_basico(e) for e in empleados]})
@@ -838,7 +869,7 @@ def _guardar_asistencia(cfg):
                 detalles = []
                 for emp_id, fec, tabla in sorted(conflictos, key=lambda x: (x[1], x[0])):
                     emp = dict_empleados.get(emp_id)
-                    detalles.append(f"{emp.nombres if emp else f'ID {emp_id}'} ({fec}) en {tabla}")
+                    detalles.append(f"{emp.nombre_completo if emp else f'ID {emp_id}'} ({fec}) en {tabla}")
                 msg = "Los siguientes empleados ya cuentan con asistencia en otras áreas: " + ", ".join(detalles)
                 print(f"🚨 [{cfg['nombre']}] {msg}")
                 return jsonify({'success': False, 'message': msg}), 400
@@ -862,7 +893,7 @@ def _guardar_asistencia(cfg):
                 db.session.rollback()
                 return jsonify({'success': False, 'message': f"Empleado {r['id_empleado']} no encontrado en la base maestra"}), 400
             campos = dict(
-                id_empleado=emp.id_empleado, nombres=emp.nombres, dni=emp.dni,
+                id_empleado=emp.id_empleado, nombres=emp.nombre_completo, dni=emp.dni,
                 cargo=emp.cargo, area=emp.area, mes=r['mes'], fec_asist=r['fecha'],
                 estado=r['estado'], pasajes=r['pasajes'], ruta=r['ruta'], viaticos=r['viaticos'],
             )
@@ -913,7 +944,7 @@ def _eliminar_asistencia(cfg):
             return jsonify({'success': False, 'message': 'No se encontró el registro de asistencia'}), 404
  
         empleado = Empleado.query.get(id_empleado)
-        nombre = empleado.nombres if empleado else f'ID {id_empleado}'
+        nombre = empleado.nombre_completo if empleado else f'ID {id_empleado}'
  
         for r in registros:
             db.session.delete(r)
@@ -1232,17 +1263,50 @@ TABLAS_ASISTENCIA = {
     "INSPECCIONES": EmpleadoInspecciones,
     "PERSUASIVAS": EmpleadoPersuasivas,
     "NORTE": EmpleadoNorte,
+    "ADMINISTRATIVO": EmpleadoAdministrativo,
     "ADMINSTRATIVO": EmpleadoAdministrativo,
 }
+
+MESES_ES_NOMBRES = {
+    1: "ENERO", 2: "FEBRERO", 3: "MARZO", 4: "ABRIL",
+    5: "MAYO", 6: "JUNIO", 7: "JULIO", 8: "AGOSTO",
+    9: "SEPTIEMBRE", 10: "OCTUBRE", 11: "NOVIEMBRE", 12: "DICIEMBRE",
+}
+
+
+def _mapa_origen_quiosco(ids_empleados, fecha_inicio_dt, fecha_fin_dt):
+    """Devuelve {id_empleado: {'YYYY-MM-DD': {'entrada','salida','tardanza_min'}}} para días con marcación real en Quiosco/App."""
+    if not ids_empleados or not ASISTENCIA:
+        return {}
+    try:
+        d1 = fecha_inicio_dt.date() if isinstance(fecha_inicio_dt, datetime) else fecha_inicio_dt
+        d2 = fecha_fin_dt.date() if isinstance(fecha_fin_dt, datetime) else fecha_fin_dt
+        rango = ASISTENCIA["asistencia_rango_varios"](list(set(ids_empleados)), d1, d2) or {}
+        out = {}
+        for eid, dias_map in rango.items():
+            for f_iso, info in (dias_map or {}).items():
+                marcas = info.get("marcaciones") or []
+                j = info.get("jornada") or {}
+                if marcas or j.get("entrada") or j.get("salida"):
+                    out.setdefault(int(eid), {})[f_iso] = {
+                        "entrada": j.get("entrada"),
+                        "salida": j.get("salida"),
+                        "tardanza": int(j.get("minutos_tardanza") or 0),
+                    }
+        return out
+    except Exception:
+        return {}
+
 
 @app.route('/api/getAsistencia', methods=['POST'])
 def get_asistencia():
     try:
         # Obtener datos de la petición
-        data = request.get_json()
-        area = data.get('area')
+        data = request.get_json() or {}
+        area = (data.get('area') or '').strip()
         fecha_inicio = data.get("fechaInicio")
         fecha_fin = data.get("fechaFin")
+        filtro_emp_id = data.get("id_empleado") or data.get("empleado_id")
 
         # Validar que se envíen área y fechas
         if not area or not fecha_inicio or not fecha_fin:
@@ -1251,19 +1315,18 @@ def get_asistencia():
         # Validar que el área sea correcta
         modelo_asistencia = TABLAS_ASISTENCIA.get(area.upper())
         if not modelo_asistencia:
-            print(f"ERROR: Área no válida: {area}")  # Mensaje detallado en consola
+            print(f"ERROR: Área no válida: {area}")
             return jsonify({"error": f"Área no válida: {area}"}), 400
 
         # Convertir fechas de string a objeto datetime
-        fecha_inicio_dt = datetime.strptime(fecha_inicio, "%Y-%m-%d")
-        fecha_fin_dt = datetime.strptime(fecha_fin, "%Y-%m-%d")
+        fecha_inicio_dt = datetime.strptime(str(fecha_inicio)[:10], "%Y-%m-%d")
+        fecha_fin_dt = datetime.strptime(str(fecha_fin)[:10], "%Y-%m-%d")
 
-        # Verificar que la fecha inicio no sea mayor a la fecha fin
         if fecha_inicio_dt > fecha_fin_dt:
             return jsonify({"error": "La fecha de inicio no puede ser mayor que la fecha de fin"}), 400
 
-        # Filtrar datos dentro del rango de fechas
-        empleados = db.session.query(
+        q = db.session.query(
+            modelo_asistencia.id_empleado,
             modelo_asistencia.dni,
             modelo_asistencia.nombres,
             modelo_asistencia.cargo,
@@ -1271,44 +1334,60 @@ def get_asistencia():
             modelo_asistencia.estado,
             modelo_asistencia.pasajes,
             modelo_asistencia.viaticos,
-            modelo_asistencia.ruta
+            modelo_asistencia.ruta,
+            modelo_asistencia.justificacion,
         ).filter(
-            modelo_asistencia.fec_asist.between(fecha_inicio_dt, fecha_fin_dt)
-        ).all()
+            modelo_asistencia.fec_asist.between(fecha_inicio_dt.date(), fecha_fin_dt.date())
+        )
+        if filtro_emp_id and str(filtro_emp_id).isdigit():
+            q = q.filter(modelo_asistencia.id_empleado == int(filtro_emp_id))
+
+        empleados = q.all()
+        ids_emp = [e.id_empleado for e in empleados if e.id_empleado]
+        quiosco_map = _mapa_origen_quiosco(ids_emp, fecha_inicio_dt, fecha_fin_dt)
+        emp_nombre_map = {
+            e.id_empleado: e.nombre_completo
+            for e in Empleado.query.filter(Empleado.id_empleado.in_(set(ids_emp))).all()
+        } if ids_emp else {}
 
         # Estructurar los datos para el JSON de respuesta
         empleados_dict = {}
 
         for empleado in empleados:
-            dni = empleado.dni
-
-            if dni not in empleados_dict:
-                empleados_dict[dni] = {
+            clave = empleado.id_empleado or empleado.dni
+            if clave not in empleados_dict:
+                empleados_dict[clave] = {
+                    "id_empleado": empleado.id_empleado,
                     "dni": empleado.dni,
-                    "nombres": empleado.nombres,
+                    "nombres": emp_nombre_map.get(empleado.id_empleado) or empleado.nombres,
                     "cargo": empleado.cargo,
                     "asistencia": {},
                     "pasajes": {},
                     "viaticos": {},
                     "rutas": {},
+                    "justificaciones": {},
+                    "origen_dia": {},
                 }
 
-            # Si hay fecha de asistencia, asignar los valores en el día correspondiente
             if empleado.fec_asist:
-                dia = empleado.fec_asist.strftime("%Y-%m-%d")  # Guardar con formato YYYY-MM-DD
-                empleados_dict[dni]["asistencia"][dia] = empleado.estado or ""
-                empleados_dict[dni]["pasajes"][dia] = str(empleado.pasajes or "")
-                empleados_dict[dni]["viaticos"][dia] = str(empleado.viaticos or "")
-                empleados_dict[dni]["rutas"][dia] = empleado.ruta or ""
+                dia = empleado.fec_asist.strftime("%Y-%m-%d")
+                empleados_dict[clave]["asistencia"][dia] = empleado.estado or ""
+                empleados_dict[clave]["pasajes"][dia] = str(empleado.pasajes or "")
+                empleados_dict[clave]["viaticos"][dia] = str(empleado.viaticos or "")
+                empleados_dict[clave]["rutas"][dia] = empleado.ruta or ""
+                if empleado.justificacion:
+                    empleados_dict[clave]["justificaciones"][dia] = str(empleado.justificacion).strip()
+                q_info = (quiosco_map.get(int(empleado.id_empleado), {}).get(dia)
+                          if empleado.id_empleado else None)
+                if q_info:
+                    empleados_dict[clave]["origen_dia"][dia] = q_info
 
-        # Convertir el diccionario a lista para enviarlo como JSON
-        respuesta = list(empleados_dict.values())
-
-        return jsonify(respuesta)
+        lista_ordenada = sorted(empleados_dict.values(), key=lambda x: (x.get("nombres") or "").upper())
+        return jsonify(lista_ordenada)
 
     except Exception as e:
-        error_trace = traceback.format_exc()  # Obtener el error detallado
-        print(f"ERROR INTERNO DEL SERVIDOR:\n{error_trace}")  # Imprimir en consola
+        error_trace = traceback.format_exc()
+        print(f"ERROR INTERNO DEL SERVIDOR:\n{error_trace}")
         return jsonify({"error": "Error interno del servidor", "detalle": str(e)}), 500
     
 
@@ -1352,20 +1431,23 @@ def formatear_nombre_visual(nombre_completo):
 
 @app.route('/api/getAsistenciaCompleta', methods=['POST'])
 def get_asistencia_completa():
-    data = request.get_json()
+    data = request.get_json() or {}
 
     # Validación de parámetros requeridos
-    if not data or 'fechaInicio' not in data or 'fechaFin' not in data:
+    if 'fechaInicio' not in data or 'fechaFin' not in data:
         return jsonify({"error": "Se requieren los campos 'fechaInicio' y 'fechaFin'"}), 400
 
-    fechaInicio = data['fechaInicio']
-    fechaFin = data['fechaFin']
+    fechaInicio = str(data['fechaInicio'])[:10]
+    fechaFin = str(data['fechaFin'])[:10]
+    filtro_emp_id = data.get('id_empleado') or data.get('empleado_id')
 
     # Validar que la fecha de inicio no sea mayor a la fecha de fin
-    if datetime.strptime(fechaInicio, "%Y-%m-%d") > datetime.strptime(fechaFin, "%Y-%m-%d"):
+    d_ini = datetime.strptime(fechaInicio, "%Y-%m-%d").date()
+    d_fin = datetime.strptime(fechaFin, "%Y-%m-%d").date()
+    if d_ini > d_fin:
         return jsonify({"error": "La fecha de inicio no puede ser mayor que la fecha de fin"}), 400
 
-    # Modelos por área
+    # Modelos por área (todas las 9 áreas)
     modelos = {
         "empleado_inspecciones": EmpleadoInspecciones,
         "empleado_lectura": EmpleadoLectura,
@@ -1379,43 +1461,51 @@ def get_asistencia_completa():
     }
 
     asistencia_completa = {}
+    emp_map_completo = {e.id_empleado: e for e in Empleado.query.all()}
 
     for area, modelo in modelos.items():
-        empleados = modelo.query.all()
-        asistencias = modelo.query.filter(modelo.fec_asist.between(fechaInicio, fechaFin)).all()
-
-        asistencia_por_empleado = {}
-        for a in asistencias:
-            if a.id_empleado not in asistencia_por_empleado:
-                asistencia_por_empleado[a.id_empleado] = []
-            asistencia_por_empleado[a.id_empleado].append(a)
+        q = modelo.query.filter(modelo.fec_asist.between(d_ini, d_fin))
+        if filtro_emp_id and str(filtro_emp_id).isdigit():
+            q = q.filter(modelo.id_empleado == int(filtro_emp_id))
+        registros = q.all()
 
         asistencia_completa[area] = []
-        for empleado in empleados:
-            registros = asistencia_por_empleado.get(empleado.id_empleado, [])
+        vistos = set()
+        for registro in registros:
+            fec_str = registro.fec_asist.strftime('%Y-%m-%d') if registro.fec_asist else None
+            clave_dup = (registro.id_empleado or registro.dni, fec_str)
+            if clave_dup in vistos:
+                continue
+            vistos.add(clave_dup)
 
-            # 1. Formateamos el nombre del empleado
-            nombre_ordenado = formatear_nombre_visual(empleado.nombres)
+            emp_ref = emp_map_completo.get(registro.id_empleado) if registro.id_empleado else None
+            if emp_ref and (emp_ref.apellidos or "").strip():
+                nombre_ordenado = emp_ref.nombre_completo
+            else:
+                nombre_ordenado = formatear_nombre_visual(
+                    emp_ref.nombre_completo if emp_ref else registro.nombres
+                )
+            asistencia_completa[area].append({
+                "id": getattr(registro, f"id_{area}", None),
+                "id_empleado": registro.id_empleado,
+                "nombres": nombre_ordenado,
+                "dni": registro.dni,
+                "cargo": registro.cargo,
+                "area_global": area,
+                "area": (registro.area or "").strip(),
+                "mes": registro.mes,
+                "fec_asist": fec_str,
+                "estado": registro.estado or "-",
+                "pasajes": registro.pasajes if registro.pasajes is not None else "0",
+                "ruta": registro.ruta or "-",
+                "viaticos": float(registro.viaticos) if registro.viaticos is not None else 0.0,
+                "cod_ope": registro.cod_ope
+            })
 
-            for registro in registros:
-                asistencia_completa[area].append({
-                    "id": getattr(empleado, f"id_{area}", None),
-                    "nombres": nombre_ordenado,  # <--- AQUÍ GUARDAMOS EL NOMBRE FORMATEADO
-                    "dni": empleado.dni,
-                    "cargo": empleado.cargo,
-                    "area_global": area,
-                    "area": empleado.area,
-                    "mes": registro.mes if registro else None,
-                    "fec_asist": registro.fec_asist.strftime('%Y-%m-%d') if registro.fec_asist else None,
-                    "estado": registro.estado if registro else "-",
-                    "pasajes": registro.pasajes if registro.pasajes is not None else "0",
-                    "ruta": registro.ruta if registro else "-",
-                    "viaticos": float(registro.viaticos) if registro.viaticos is not None else 0.0,
-                    "cod_ope": registro.cod_ope if registro else None
-                })
-        
-        # 2. Ordenamos el área entera alfabéticamente por los apellidos
-        asistencia_completa[area] = sorted(asistencia_completa[area], key=lambda x: x["nombres"])
+        asistencia_completa[area] = sorted(
+            asistencia_completa[area],
+            key=lambda x: ((x["nombres"] or "").upper(), x["fec_asist"] or "")
+        )
 
     # Generar y devolver el archivo Excel
     return generar_reporte_excel(asistencia_completa, fechaInicio, fechaFin)
@@ -1454,6 +1544,8 @@ def generar_reporte_excel(datos, fechaInicio, fechaFin):
     # Paleta de colores para los estados en la hoja "Asistencias"
     colores_estados = {
         "A": "92D050",   # Verde claro clásico (Inconfundible)
+        "T": "FFD966",   # Ámbar suave (Tardanza)
+        "MJ": "FCE4D6",  # Durazno suave (Media Jornada)
         "F": "FF5050",   # Rojo coral suave (Salta a la vista)
         "DT": "FFC000",  # Naranja ámbar
         "FT": "FFFF00",  # Amarillo brillante
@@ -1481,8 +1573,8 @@ def generar_reporte_excel(datos, fechaInicio, fechaFin):
         "MEDICION": "cead6f",
         "RECAUDACION": "a2bbeb",
         "NORTE": "95b8ee",
-        "ADMINSTRATIVO": "adb781"
-
+        "ADMINISTRATIVO": "adb781",
+        "ADMINSTRATIVO": "adb781",
     }
     
     orden_areas = [
@@ -1529,67 +1621,57 @@ def generar_reporte_excel(datos, fechaInicio, fechaFin):
 
 
         # 🔹 Definir estilos para la cabecera
-        cabecera_fill = PatternFill(start_color="327bc0", end_color="327bc0", fill_type="solid")
-        cabecera_font = Font(bold=True, color="FFFFFF", size=12)
+        cabecera_fill = PatternFill(start_color="0891B2", end_color="0891B2", fill_type="solid")
+        cabecera_font = Font(bold=True, color="FFFFFF", size=10)
         cabecera_alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
 
-        locale.setlocale(locale.LC_TIME, "es_ES.utf8")  
-
-        # 🔹 Agrupar las fechas por mes
+        # 🔹 Agrupar las fechas por mes (portable en Windows y Linux, sin locale global)
         meses = defaultdict(list)
         for col_idx, fecha in enumerate(fechas, start=7):  # Desde la columna 7 en adelante
-            mes = datetime.strptime(fecha, "%Y-%m-%d").strftime("%B")  # Obtener nombre del mes
-            meses[mes].append(col_idx)
+            f_dt = datetime.strptime(fecha, "%Y-%m-%d")
+            mes_clave = f"{MESES_ES_NOMBRES.get(f_dt.month, '')} {f_dt.year}"
+            meses[mes_clave].append(col_idx)
 
         # 🔹 Insertar fila para los nombres de los meses
-        ws.insert_rows(1)  # Insertar nueva fila antes de los encabezados
+        ws.insert_rows(1)
 
         # 🔹 Aplicar los nombres de los meses fusionando las celdas correspondientes
-        mes_font = Font(bold=True, size=12, color="FFFFFF")
+        mes_font = Font(bold=True, size=10, color="FFFFFF")
         mes_alignment = Alignment(horizontal="center", vertical="center")
-        mes_fill = PatternFill(start_color="184875", end_color="184875", fill_type="solid")
+        mes_fill = PatternFill(start_color="0F172A", end_color="0F172A", fill_type="solid")
 
         for mes, columnas in meses.items():
-            inicio = get_column_letter(columnas[0])  # Primera columna del mes
-            fin = get_column_letter(columnas[-1])   # Última columna del mes
-            rango = f"{inicio}1:{fin}1"  # Rango de celdas a fusionar
-
-            ws.merge_cells(rango)  # Fusionar celdas
-            celda_mes = ws[f"{inicio}1"]  # Celda principal del mes
-            celda_mes.value = mes.upper()  # Escribir el nombre del mes en mayúsculas
+            inicio_c = get_column_letter(columnas[0])
+            fin_c = get_column_letter(columnas[-1])
+            if columnas[0] != columnas[-1]:
+                ws.merge_cells(f"{inicio_c}1:{fin_c}1")
+            celda_mes = ws[f"{inicio_c}1"]
+            celda_mes.value = mes
             celda_mes.font = mes_font
             celda_mes.alignment = mes_alignment
             celda_mes.fill = mes_fill
 
-        # 🔹 Ajustar altura de la fila de los meses
-        ws.row_dimensions[1].height = 25
+        ws.row_dimensions[1].height = 22
 
-        # 🔹 Asegurar que los encabezados estén en la segunda fila
+        # 🔹 Encabezados en la segunda fila (incluyendo "Total" ANTES de escribir)
         encabezado = ["N°", "DNI", "NOMBRES", "CARGO", "ÁREA GLOBAL", "ÁREA"] + [f"{d[-2:]}/{d[5:7]}" for d in fechas]
+        if campo in ["pasajes", "viaticos"]:
+            encabezado.append("TOTAL")
 
         for col_idx, valor in enumerate(encabezado, start=1):
             cell = ws.cell(row=2, column=col_idx, value=valor)
             cell.fill = cabecera_fill
             cell.font = cabecera_font
             cell.alignment = cabecera_alignment
+            cell.border = borde_negro
 
-        # 🔹 Ajustar altura de la fila de encabezados
-        ws.row_dimensions[2].height = 25
+        ws.row_dimensions[2].height = 22
+        ws.freeze_panes = "G3"
 
-        if campo in ["pasajes", "viaticos"]:
-            encabezado.append("Total")
-
-        for col_num, cell in enumerate(ws[1], 1):  # Primera fila (cabecera)
-            cell.fill = cabecera_fill
-            cell.font = cabecera_font
-            cell.border = borde_negro  # Aplicar borde
-        
-        # Pintar columnas de fechas en domingo de rojo
-        for col_idx, fecha in enumerate(fechas, start=7):  # Columnas desde la 7 en adelante
-            if datetime.strptime(fecha, "%Y-%m-%d").weekday() == 6:  # Domingo
-                for row in ws.iter_rows(min_row=1, max_row=ws.max_row, min_col=col_idx, max_col=col_idx):
-                    for cell in row:
-                        cell.fill = color_domingo
+        # Pintar encabezados de domingo en rojo
+        for col_idx, fecha in enumerate(fechas, start=7):
+            if datetime.strptime(fecha, "%Y-%m-%d").weekday() == 6:
+                ws.cell(row=2, column=col_idx).fill = color_domingo
 
         contador = 1
         
@@ -1681,200 +1763,166 @@ def generar_reporte_excel(datos, fechaInicio, fechaFin):
 
         # Aplicar colores a los estados en la hoja "Asistencias"
         if nombre_hoja == "Asistencias":
-            for row in ws.iter_rows(min_row=2, min_col=7, max_col=ws.max_column):
+            for row in ws.iter_rows(min_row=3, min_col=7, max_col=6 + len(fechas)):
                 for cell in row:
-                    estado = str(cell.value).strip()
+                    estado = str(cell.value or "").strip().upper()
                     if estado in colores_estados:
                         color_hex = colores_estados[estado]
                         cell.fill = PatternFill(start_color=color_hex, end_color=color_hex, fill_type="solid")
-                        cell.font = Font(bold=True, color="000000")  # Negrita, texto negro
-                        cell.alignment = Alignment(horizontal="center", vertical="center")  # Centrado
+                        cell.font = Font(bold=True, color="000000")
+                        cell.alignment = Alignment(horizontal="center", vertical="center")
 
-         # 🔹 Aplicar color rojo a TODA la columna si la fecha cae en domingo
-        for col_idx, fecha in enumerate(fechas, start=7):  # Columnas desde la 7 en adelante
-            if datetime.strptime(fecha, "%Y-%m-%d").weekday() == 6:  # Si es domingo
-                for row in ws.iter_rows(min_row=1, max_row=ws.max_row, min_col=col_idx, max_col=col_idx):
+        # 🔹 Pintar de rojo las columnas de domingo (sin borrar color de DT/FT/A/T cuando sí trabajaron)
+        for col_idx, fecha in enumerate(fechas, start=7):
+            if datetime.strptime(fecha, "%Y-%m-%d").weekday() == 6:
+                ws.cell(row=2, column=col_idx).fill = color_domingo
+                for row in ws.iter_rows(min_row=3, max_row=ws.max_row, min_col=col_idx, max_col=col_idx):
                     for cell in row:
-                        cell.fill = color_domingo  # Pintar de rojo toda la columna
+                        val_str = str(cell.value or "").strip().upper()
+                        if nombre_hoja == "Asistencias" and val_str in colores_estados:
+                            continue
+                        cell.fill = color_domingo
 
+        # Auto-ancho de columnas
+        for col_idx in range(1, ws.max_column + 1):
+            col_ltr = get_column_letter(col_idx)
+            if col_idx >= 7 and col_idx < 7 + len(fechas):
+                ws.column_dimensions[col_ltr].width = 6.5 if nombre_hoja != "Rutas" else 14
+            else:
+                max_len = max((len(str(ws.cell(row=r, column=col_idx).value or "")) for r in range(2, ws.max_row + 1)), default=8)
+                ws.column_dimensions[col_ltr].width = min(max(max_len + 3, 8), 36)
 
-    # Aplicar bordes a todas las celdas
-    for hoja in wb.sheetnames:
+    # Aplicar bordes a las 4 hojas base (Asistencias, Pasajes, Viáticos, Rutas)
+    for hoja in list(wb.sheetnames):
+        if hoja == "Sheet":
+            continue
         ws = wb[hoja]
         for row in ws.iter_rows():
             for cell in row:
                 cell.border = borde_negro
-
-                # Mantener atributos anteriores y solo cambiar el tamaño
                 cell.font = Font(
-                    name=cell.font.name,  # Mantiene la fuente original
-                    size=9,  # Cambia solo el tamaño
-                    bold=cell.font.bold,  # Mantiene negrita si la tenía
-                    italic=cell.font.italic,  # Mantiene cursiva si la tenía
-                    color=cell.font.color  # Mantiene el color original
-                )
-
-
-
-        # Consolidar asistencias en una nueva hoja llamada "Consolidado"
-        if "Consolidado" in wb.sheetnames:
-            del wb["Consolidado"]
-
-        ws_consolidado = wb.create_sheet(title="Consolidado")
-
-        # Definir encabezados para la hoja Consolidado
-        encabezado_consolidado = ["N°", "DNI", "NOMBRES", "CARGO", "ÁREA GLOBAL", "ÁREA"] + [f"{d[-2:]}/{d[5:7]}" for d in fechas]
-
-        # Estilo de encabezado para la hoja Consolidado
-        for col_idx, valor in enumerate(encabezado_consolidado, start=1):
-            cell = ws_consolidado.cell(row=1, column=col_idx, value=valor)
-            cell.fill = cabecera_fill
-            cell.font = cabecera_font
-            cell.alignment = cabecera_alignment
-
-        # Mapeo de áreas
-        mapa_areas = {
-            "empleado_lectura": "TOMA DE ESTADO",
-            "empleado_catastro": "CATASTRO",
-            "empleado_persuasivas": "PERSUASIVAS",
-            "empleado_inspecciones": "INSPECCIONES",
-            "empleado_distribucion": "DISTRIBUCION",
-            "empleado_medidores": "MEDICION",
-            "empleado_recaudacion": "RECAUDACION",
-            "empleado_norte": "NORTE",
-            "empleado_administrativo": "ADMINISTRATIVO"
-        }
-
-        consolidado_map = {}
-
-        # Consolidar datos de todas las áreas
-        for area, empleados in datos.items():
-            area_nombre = mapa_areas.get(area, area)
-            
-            for empleado in empleados:
-                dni = empleado["dni"]
-                clave = f"{dni}-{empleado['nombres']}"
-                
-                if clave not in consolidado_map:
-                    consolidado_map[clave] = {
-                        "dni": dni,
-                        "nombres": empleado["nombres"],
-                        "cargo": empleado["cargo"],
-                        "area_global": area_nombre,
-                        "area": empleado["area"],
-                        "fechas": {fecha: "" for fecha in fechas}
-                    }
-
-                fecha_registro = empleado["fec_asist"]
-                if fecha_registro in fechas:
-                    estado = empleado["estado"] or "-"
-                    consolidado_map[clave]["fechas"][fecha_registro] = estado
-
-                # Priorizar área global y área coincidente
-                if empleado["area_global"] == empleado["area"]:
-                    consolidado_map[clave]["area"] = empleado["area"]
-        
-        # Ordenar alfabéticamente por el área y, en segundo lugar, por el nombre
-        consolidado_ordenado = sorted(consolidado_map.values(), key=lambda x: (x["area"], x["nombres"]))
-
-        # Paleta de colores para los estados (Tonos Pastel / Amigables)
-        colores_estados_1 = { 
-            "A": "92D050",   # Verde claro clásico (Inconfundible)
-            "F": "FF5050",   # Rojo coral suave (Salta a la vista)
-            "DT": "FFC000",  # Naranja ámbar
-            "FT": "FFFF00",  # Amarillo brillante
-            "LG": "9BC2E6",  # Azul cielo pálido
-            "DM": "B4A7D6",  # Morado lila (Suave pero claro)
-            "V": "00B0F0",   # Celeste agua brillante (No se confunde con A)
-            "LSG": "FF99CC", # Rosa chicle (Distinto de la F)
-            "SU": "C4BD97",  # Ocre apagado / Verde oliva
-            "CE": "D9D9D9",  # Gris plata (Neutro)
-            "FG": "DA9694",  # Rosa viejo / Salmón oscuro
-            "LD": "4BACC6",  # Azul acero 
-            "DC": "FCD5B4",  # Melocotón pálido (Rompe con los azules y verdes)
-            "AP": "E26B0A",  # Naranja ladrillo
-            "LP": "B2A1C7",  # Lavanda oscuro
-            "TC": "93CDDD"
-        }
-
-        # Escribir datos consolidados en la hoja
-        contador = 1
-        for empleado in consolidado_ordenado:
-            fila = [
-                contador,
-                empleado["dni"],
-                empleado["nombres"],
-                empleado["cargo"],
-                empleado["area_global"],
-                empleado["area"]
-            ] + [empleado["fechas"][fecha] for fecha in fechas]
-
-            ws_consolidado.append(fila)
-            contador += 1
-        
-        # Aplicar colores a los estados en la hoja Consolidado
-        for fila in ws_consolidado.iter_rows(min_row=2, max_row=ws_consolidado.max_row, min_col=7, max_col=6+len(fechas)):
-            for celda in fila:
-                estado = celda.value
-                if estado in colores_estados_1:
-                    color_hex = colores_estados_1[estado]
-                    celda.fill = PatternFill(start_color=color_hex, end_color=color_hex, fill_type="solid")
-        
-        # Colores para las áreas específicas
-        colores_areas_especificas_1 = { 
-            "CATASTRO": "ffe683",
-            "PERSUASIVAS": "ffb5f1",
-            "TOMA DE ESTADO": "a6eae7",
-            "INSPECCIONES": "ffaa59",
-            "DISTRIBUCION": "cae39c",
-            "MEDICION": "cead6f",
-            "RECAUDACION": "a2bbeb",
-            "NORTE": "95b8ee",
-            "ADMINSTRATIVO": "adb781"
-        }
-
-        # Aplicar colores a las áreas en las columnas de la 1 a la 6 (excepto las cabeceras)
-        for fila in ws_consolidado.iter_rows(min_row=2, max_row=ws_consolidado.max_row, min_col=1, max_col=6):
-            # Obtener el valor del Área en la columna 6
-            area = fila[5].value  # fila[5] corresponde a la columna 6 (Área)
-            
-            # Si el área tiene un color especificado, aplicar el color en las columnas 1 a 6
-            if area in colores_areas_especificas_1:
-                color_hex = colores_areas_especificas_1[area]
-                
-                for celda in fila:
-                    celda.fill = PatternFill(start_color=color_hex, end_color=color_hex, fill_type="solid")
-
-
-        # Pintar de rojo las columnas de domingos
-        rojo_domingo = PatternFill(start_color="e15858", end_color="e15858", fill_type="solid")
-
-        for idx, fecha in enumerate(fechas):
-            dia_semana = datetime.strptime(fecha, "%Y-%m-%d").weekday()
-            
-            # Si es domingo (6 = domingo en Python), colorear la columna
-            if dia_semana == 6:
-                columna_domingo = 7 + idx
-                for fila in ws_consolidado.iter_rows(min_row=1, max_row=ws_consolidado.max_row, min_col=columna_domingo, max_col=columna_domingo):
-                    for celda in fila:
-                        celda.fill = rojo_domingo
-
-        # Aplicar bordes y colores a la hoja Consolidado
-        for row in ws_consolidado.iter_rows():
-            for cell in row:
-                cell.border = borde_negro
-                cell.font = Font(
-                    name=cell.font.name,  
-                    size=9,  
+                    name=cell.font.name,
+                    size=9,
                     bold=cell.font.bold,
                     italic=cell.font.italic,
-                    color=cell.font.color  
+                    color=cell.font.color
                 )
-        
-        # Ajustar anchura de columnas
-        for column_cells in ws_consolidado.columns:
-            length = max(len(str(cell.value)) for cell in column_cells)
-            ws_consolidado.column_dimensions[column_cells[0].column_letter].width = length + 2
+
+    # Consolidar asistencias en UNA sola hoja "Consolidado" (fuera del bucle de hojas)
+    if "Consolidado" in wb.sheetnames:
+        del wb["Consolidado"]
+
+    ws_consolidado = wb.create_sheet(title="Consolidado")
+
+    encabezado_consolidado = ["N°", "DNI", "NOMBRES", "CARGO", "ÁREA GLOBAL", "ÁREA"] + [f"{d[-2:]}/{d[5:7]}" for d in fechas]
+    cabecera_fill_cons = PatternFill(start_color="0891B2", end_color="0891B2", fill_type="solid")
+    cabecera_font_cons = Font(bold=True, color="FFFFFF", size=9)
+    cabecera_align_cons = Alignment(horizontal="center", vertical="center")
+
+    for col_idx, valor in enumerate(encabezado_consolidado, start=1):
+        cell = ws_consolidado.cell(row=1, column=col_idx, value=valor)
+        cell.fill = cabecera_fill_cons
+        cell.font = cabecera_font_cons
+        cell.alignment = cabecera_align_cons
+    ws_consolidado.freeze_panes = "G2"
+
+    mapa_areas = {
+        "empleado_lectura": "TOMA DE ESTADO",
+        "empleado_catastro": "CATASTRO",
+        "empleado_persuasivas": "PERSUASIVAS",
+        "empleado_inspecciones": "INSPECCIONES",
+        "empleado_distribucion": "DISTRIBUCION",
+        "empleado_medidores": "MEDICION",
+        "empleado_recaudacion": "RECAUDACION",
+        "empleado_norte": "NORTE",
+        "empleado_administrativo": "ADMINISTRATIVO"
+    }
+
+    consolidado_map = {}
+    for area, empleados in datos.items():
+        area_nombre = mapa_areas.get(area, area)
+        for empleado in empleados:
+            dni = empleado["dni"]
+            clave = f"{dni}-{empleado['nombres']}"
+            if clave not in consolidado_map:
+                consolidado_map[clave] = {
+                    "dni": dni,
+                    "nombres": empleado["nombres"],
+                    "cargo": empleado["cargo"],
+                    "area_global": area_nombre,
+                    "area": empleado["area"] or area_nombre,
+                    "fechas": {fecha: "" for fecha in fechas}
+                }
+            fecha_registro = empleado["fec_asist"]
+            if fecha_registro in fechas:
+                estado = empleado["estado"] or "-"
+                consolidado_map[clave]["fechas"][fecha_registro] = estado
+            if area_nombre == (empleado["area"] or "").upper():
+                consolidado_map[clave]["area"] = empleado["area"]
+
+    consolidado_ordenado = sorted(consolidado_map.values(), key=lambda x: (x["area"] or "", x["nombres"] or ""))
+
+    colores_estados_1 = dict(colores_estados)
+    colores_areas_especificas_1 = dict(colores_areas_especificas)
+
+    contador = 1
+    for empleado in consolidado_ordenado:
+        fila = [
+            contador,
+            empleado["dni"],
+            empleado["nombres"],
+            empleado["cargo"],
+            empleado["area_global"],
+            empleado["area"]
+        ] + [empleado["fechas"][fecha] for fecha in fechas]
+        ws_consolidado.append(fila)
+        contador += 1
+
+    for fila in ws_consolidado.iter_rows(min_row=2, max_row=ws_consolidado.max_row, min_col=7, max_col=6 + len(fechas)):
+        for celda in fila:
+            estado = str(celda.value or "").strip().upper()
+            if estado in colores_estados_1:
+                color_hex = colores_estados_1[estado]
+                celda.fill = PatternFill(start_color=color_hex, end_color=color_hex, fill_type="solid")
+                celda.font = Font(bold=True, size=9, color="000000")
+                celda.alignment = Alignment(horizontal="center", vertical="center")
+
+    for fila in ws_consolidado.iter_rows(min_row=2, max_row=ws_consolidado.max_row, min_col=1, max_col=6):
+        area_v = str(fila[5].value or "").strip().upper()
+        if area_v in colores_areas_especificas_1:
+            color_hex = colores_areas_especificas_1[area_v]
+            for celda in fila:
+                celda.fill = PatternFill(start_color=color_hex, end_color=color_hex, fill_type="solid")
+
+    rojo_domingo = PatternFill(start_color="E15858", end_color="E15858", fill_type="solid")
+    for idx, fecha in enumerate(fechas):
+        if datetime.strptime(fecha, "%Y-%m-%d").weekday() == 6:
+            columna_domingo = 7 + idx
+            ws_consolidado.cell(row=1, column=columna_domingo).fill = rojo_domingo
+            for fila in ws_consolidado.iter_rows(min_row=2, max_row=ws_consolidado.max_row, min_col=columna_domingo, max_col=columna_domingo):
+                for celda in fila:
+                    if str(celda.value or "").strip().upper() in colores_estados_1:
+                        continue
+                    celda.fill = rojo_domingo
+
+    for row in ws_consolidado.iter_rows():
+        for cell in row:
+            cell.border = borde_negro
+            cell.font = Font(
+                name=cell.font.name,
+                size=9,
+                bold=cell.font.bold,
+                italic=cell.font.italic,
+                color=cell.font.color
+            )
+
+    for col_idx, column_cells in enumerate(ws_consolidado.columns, start=1):
+        col_ltr = get_column_letter(col_idx)
+        if col_idx >= 7:
+            ws_consolidado.column_dimensions[col_ltr].width = 6.5
+        else:
+            length = max((len(str(cell.value or "")) for cell in column_cells), default=8)
+            ws_consolidado.column_dimensions[col_ltr].width = min(max(length + 3, 8), 36)
     
 
     # Crear una nueva hoja llamada "Consolidado_Pasajes"
@@ -1974,7 +2022,7 @@ def generar_reporte_excel(datos, fechaInicio, fechaFin):
             fila_num = ws_consolidado_pasajes.max_row
             # Aplicar color a las áreas específicas
             if emp["area_global"] != emp["area"]:
-                color_area = colores_areas_especificas_1.get(emp["area"], None)
+                color_area = colores_areas_especificas_1.get((emp["area"] or "").strip().upper(), None)
                 if color_area:
                     color_fondo = PatternFill(start_color=color_area, end_color=color_area, fill_type="solid")
                     for col_idx in range(1, 7):
@@ -1990,12 +2038,20 @@ def generar_reporte_excel(datos, fechaInicio, fechaFin):
             for row in ws_consolidado_pasajes.iter_rows(min_row=1, max_row=ws_consolidado_pasajes.max_row, min_col=col_idx, max_col=col_idx):
                 for cell in row:
                     cell.fill = color_domingo
-    
-    # Ajustar altura de fila para encabezado
+
+    # Bordes, fuente, inmovilizar paneles y auto-ancho
+    ws_consolidado_pasajes.freeze_panes = "G2"
     for row in ws_consolidado_pasajes.iter_rows(min_row=2, max_row=ws_consolidado_pasajes.max_row, min_col=1, max_col=len(encabezado_pasajes)):
         for cell in row:
-            cell.border = borde_negro  # Bordes negros en toda la tabla
-            cell.font = Font(size=9)    # Tamaño de fuente 9
+            cell.border = borde_negro
+            cell.font = Font(size=9)
+    for col_idx in range(1, len(encabezado_pasajes) + 1):
+        col_ltr = get_column_letter(col_idx)
+        if 7 <= col_idx < 7 + len(fechas):
+            ws_consolidado_pasajes.column_dimensions[col_ltr].width = 7
+        else:
+            max_len = max((len(str(ws_consolidado_pasajes.cell(row=r, column=col_idx).value or "")) for r in range(1, ws_consolidado_pasajes.max_row + 1)), default=8)
+            ws_consolidado_pasajes.column_dimensions[col_ltr].width = min(max(max_len + 3, 8), 36)
 
 
 
@@ -2015,18 +2071,21 @@ def generar_reporte_excel(datos, fechaInicio, fechaFin):
 def get_consolidado():
     db.session.expire_all()
 
-    data = request.get_json()
-    if not data or 'fechaInicio' not in data or 'fechaFin' not in data or 'tipo' not in data:
+    data = request.get_json() or {}
+    if 'fechaInicio' not in data or 'fechaFin' not in data or 'tipo' not in data:
         return jsonify({"error": "Se requieren los campos 'fechaInicio', 'fechaFin' y 'tipo'"}), 400
 
-    fechaInicio = data['fechaInicio']
-    fechaFin = data['fechaFin']
+    fechaInicio = str(data['fechaInicio'])[:10]
+    fechaFin = str(data['fechaFin'])[:10]
     tipo = data['tipo']  # "asistencias" o "pasajes"
+    filtro_emp_id = data.get('id_empleado') or data.get('empleado_id')
 
     if tipo not in ["asistencias", "pasajes"]:
         return jsonify({"error": "Tipo no válido"}), 400
 
-    if datetime.strptime(fechaInicio, "%Y-%m-%d") > datetime.strptime(fechaFin, "%Y-%m-%d"):
+    d_ini = datetime.strptime(fechaInicio, "%Y-%m-%d").date()
+    d_fin = datetime.strptime(fechaFin, "%Y-%m-%d").date()
+    if d_ini > d_fin:
         return jsonify({"error": "La fecha de inicio no puede ser mayor que la fecha de fin"}), 400
 
     area_nombre_map = {
@@ -2036,7 +2095,9 @@ def get_consolidado():
         "inspecciones": "INSPECCIONES",
         "distribucion": "DISTRIBUCION",
         "medidores": "MEDICION",
-        "norte": "NORTE"
+        "recaudacion": "RECAUDACION",
+        "norte": "NORTE",
+        "administrativo": "ADMINISTRATIVO",
     }
 
     modelos = [
@@ -2046,65 +2107,100 @@ def get_consolidado():
         (EmpleadoInspecciones, "inspecciones"),
         (EmpleadoDistribucion, "distribucion"),
         (EmpleadoMedidores, "medidores"),
+        (EmpleadoRecaudacion, "recaudacion"),
         (EmpleadoNorte, "norte"),
+        (EmpleadoAdministrativo, "administrativo"),
     ]
 
     fechas = [
-        (datetime.strptime(fechaInicio, "%Y-%m-%d") + timedelta(days=i)).strftime("%Y-%m-%d")
-        for i in range((datetime.strptime(fechaFin, "%Y-%m-%d") - datetime.strptime(fechaInicio, "%Y-%m-%d")).days + 1)
+        (d_ini + timedelta(days=i)).strftime("%Y-%m-%d")
+        for i in range((d_fin - d_ini).days + 1)
     ]
+    fechas_set = set(fechas)
+
+    # Recolectar registros en lote sin N+1 sobre Empleado
+    registros_todos = []
+    emp_ids = set()
+    for modelo, nombre_area in modelos:
+        q = modelo.query.filter(modelo.fec_asist.between(d_ini, d_fin))
+        if filtro_emp_id and str(filtro_emp_id).isdigit():
+            q = q.filter(modelo.id_empleado == int(filtro_emp_id))
+        filas = q.all()
+        for r in filas:
+            if r.id_empleado:
+                emp_ids.add(r.id_empleado)
+                registros_todos.append((nombre_area, r))
+
+    emps_map = (
+        {e.id_empleado: e for e in Empleado.query.filter(Empleado.id_empleado.in_(emp_ids)).all()}
+        if emp_ids else {}
+    )
+    quiosco_map = _mapa_origen_quiosco(list(emp_ids), d_ini, d_fin) if tipo == "asistencias" else {}
 
     consolidado_map = {}
+    for nombre_area, registro in registros_todos:
+        empleado_actual = emps_map.get(registro.id_empleado)
+        if not empleado_actual:
+            continue
 
-    for modelo, nombre_area in modelos:
-        registros = modelo.query.filter(modelo.fec_asist.between(fechaInicio, fechaFin)).all()
+        clave = empleado_actual.id_empleado
+        if clave not in consolidado_map:
+            nom_full = (f"{empleado_actual.apellidos or ''} {empleado_actual.nombres or ''}".strip()
+                        if empleado_actual.apellidos else (empleado_actual.nombres or ''))
+            consolidado_map[clave] = {
+                "id_empleado": empleado_actual.id_empleado,
+                "dni": empleado_actual.dni,
+                "nombres": nom_full,
+                "cargo": empleado_actual.cargo,
+                "area_global": empleado_actual.area or "-",
+                "area": empleado_actual.area or "-",
+                "estados": {fecha: "" for fecha in fechas},
+                "pasajes": {fecha: "" for fecha in fechas},
+                "viaticos": {fecha: 0.0 for fecha in fechas},
+                "areas_dia": {fecha: empleado_actual.area or "-" for fecha in fechas},
+                "origen_dia": {},
+            }
 
-        for registro in registros:
-            empleado_actual = Empleado.query.filter_by(id_empleado=registro.id_empleado).first()
-            if not empleado_actual:
-                continue
+        fecha_registro = registro.fec_asist.strftime('%Y-%m-%d') if registro.fec_asist else None
+        if fecha_registro in fechas_set:
+            est_val = (registro.estado or "").strip()
+            if est_val:
+                consolidado_map[clave]["estados"][fecha_registro] = est_val
+            q_info = quiosco_map.get(int(empleado_actual.id_empleado), {}).get(fecha_registro)
+            if q_info:
+                consolidado_map[clave]["origen_dia"][fecha_registro] = q_info
 
-            clave = f"{empleado_actual.dni}-{empleado_actual.nombres}"
-            if clave not in consolidado_map:
-                consolidado_map[clave] = {
-                    "dni": empleado_actual.dni,
-                    "nombres": empleado_actual.nombres,
-                    "cargo": empleado_actual.cargo,
-                    "area_global": empleado_actual.area or "-",
-                    "area": empleado_actual.area or "-",
-                    "fechas": {fecha: "" for fecha in fechas},
-                    "areas_dia": {fecha: empleado_actual.area or "-" for fecha in fechas}
-                }
+            pas_raw = str(registro.pasajes).strip() if registro.pasajes not in (None, "", "None") else ""
+            if pas_raw and pas_raw != "0":
+                prev_pas = consolidado_map[clave]["pasajes"][fecha_registro]
+                if not prev_pas or safe_float(pas_raw) > safe_float(prev_pas):
+                    consolidado_map[clave]["pasajes"][fecha_registro] = pas_raw
 
-            fecha_registro = registro.fec_asist.strftime('%Y-%m-%d') if registro.fec_asist else None
-            if fecha_registro in fechas:
-                if tipo == "asistencias":
-                    consolidado_map[clave]["fechas"][fecha_registro] = registro.estado or ""
-                elif tipo == "pasajes":
-                    consolidado_map[clave]["fechas"][fecha_registro] = registro.pasajes or "0"
-                consolidado_map[clave]["areas_dia"][fecha_registro] = area_nombre_map.get(nombre_area, nombre_area)
+            via_val = safe_float(registro.viaticos)
+            if via_val > consolidado_map[clave]["viaticos"][fecha_registro]:
+                consolidado_map[clave]["viaticos"][fecha_registro] = via_val
+
+            consolidado_map[clave]["areas_dia"][fecha_registro] = area_nombre_map.get(nombre_area, nombre_area)
 
     consolidado_lista = []
-    for idx, empleado in enumerate(sorted(consolidado_map.values(), key=lambda x: x["area"]), start=1):
+    for idx, empleado in enumerate(sorted(consolidado_map.values(), key=lambda x: (x["area"] or "", x["nombres"] or "")), start=1):
         fila = {
             "n": idx,
+            "id_empleado": empleado["id_empleado"],
             "dni": empleado["dni"],
             "nombres": empleado["nombres"],
             "cargo": empleado["cargo"],
             "area_global": empleado["area_global"],
             "area": empleado["area"],
+            "origen_dia": empleado["origen_dia"],
         }
         for fecha in fechas:
-            if tipo == "asistencias":
-                fila[fecha] = {
-                    "estado": empleado["fechas"][fecha],
-                    "area_dia": empleado["areas_dia"][fecha]
-                }
-            elif tipo == "pasajes":
-                fila[fecha] = {
-                    "pasajes": empleado["fechas"][fecha],
-                    "area_dia": empleado["areas_dia"][fecha]
-                }
+            fila[fecha] = {
+                "estado": empleado["estados"][fecha],
+                "pasajes": empleado["pasajes"][fecha] or "0",
+                "viaticos": round(empleado["viaticos"][fecha], 2),
+                "area_dia": empleado["areas_dia"][fecha],
+            }
         consolidado_lista.append(fila)
 
     return jsonify(consolidado_lista)
@@ -2161,11 +2257,12 @@ def get_asistencia_consolidada():
             if not empleado_actual:
                 continue  # ignorar empleados eliminados
 
-            clave = f"{empleado_actual.dni}-{empleado_actual.nombres}"
+            nombre_emp = empleado_actual.nombre_completo
+            clave = f"{empleado_actual.dni}-{empleado_actual.id_empleado}"
             if clave not in consolidado_map:
                 consolidado_map[clave] = {
                     "dni": empleado_actual.dni,
-                    "nombres": empleado_actual.nombres,
+                    "nombres": nombre_emp,
                     "cargo": empleado_actual.cargo,
                     "area_global": empleado_actual.area or "-",
                     "area": empleado_actual.area or "-",
@@ -2181,7 +2278,7 @@ def get_asistencia_consolidada():
 
     # Convertir a lista para el frontend
     consolidado_lista = []
-    for idx, empleado in enumerate(sorted(consolidado_map.values(), key=lambda x: x["area"]), start=1):
+    for idx, empleado in enumerate(sorted(consolidado_map.values(), key=lambda x: (x["area"], (x["nombres"] or "").upper())), start=1):
         fila = {
             "n": idx,
             "dni": empleado["dni"],
@@ -5188,7 +5285,537 @@ def descargar_persuasivas():
             os.remove(archivo_reporte_path) 
 
 
-    
+# ==============================================================================
+# LÓGICA EXCLUSIVA PARA CIERRES SIMPLES (NEXPACCI / NEXPACC1 / NEXPACC2 + .CDX)
+# Genera exactamente el mismo formato FoxPro 2.x (0x03) que produce el supervisor
+# manualmente (NEXPACCI.dbf 14 cols, NEXPACC1.dbf 32 cols, NEXPACC2.dbf 12 cols),
+# manteniendo el orden físico y las claves de índice del archivo original para que
+# los 3 archivos .CDX (INEXPACCCICLO, INEXPAC1, INEXPAC3) sigan 100% válidos.
+# ==============================================================================
+
+_ESQUEMA_NEXPACC1_FOX2X = [
+    ('NEX_OFI',    'N',  3, 0),
+    ('NEX_AGE',    'N',  2, 0),
+    ('NEX_NRO',    'N',  9, 0),
+    ('NEX_CLI',    'C', 11, 0),
+    ('NEX_DIR',    'C', 70, 0),
+    ('NEX_MED',    'C', 10, 0),
+    ('NEX_CIC',    'N',  3, 0),
+    ('NEX_TAR',    'C',  3, 0),
+    ('NEX_NOM',    'C', 40, 0),
+    ('NEX_DEU',    'N', 13, 0),
+    ('NEX_MES',    'N',  7, 0),
+    ('NEX_MCU',    'N', 13, 0),
+    ('NEX_NCU',    'N',  7, 0),
+    ('NEX_OLD',    'N',  5, 0),
+    ('NEX_OBS',    'N',  3, 0),
+    ('NEX_NIV',    'N',  3, 0),
+    ('NEX_FEC',    'D',  8, 0),
+    ('NEX_HRA',    'C',  8, 0),
+    ('NEX_GLO',    'C', 50, 0),
+    ('NRCX_OPECX', 'N',  5, 0),
+    ('SERVIDOR',   'C', 15, 0),
+    ('NRX_AMB',    'N',  3, 0),
+    ('ECA',        'N',  2, 0),
+    ('CODPRECINT', 'N',  3, 0),
+    ('TIPODISPCX', 'N',  3, 0),
+    ('GRUPO',      'N', 11, 0),
+    ('SGRUPO',     'N', 11, 0),
+    ('SECCEN',     'N', 11, 0),
+    ('MANZCEN',    'N', 11, 0),
+    ('LOTECEN',    'N', 11, 0),
+    ('CARGA',      'N', 11, 0),
+    ('ORDEN',      'N', 11, 0),
+]
+
+
+def _norm_num_clave_dbf(valor):
+    """Normaliza claves numéricas (OFI, AGE, NRO) a string entero limpio."""
+    if valor is None or pd.isna(valor):
+        return ''
+    s = str(valor).strip()
+    if not s or s.lower() == 'nan':
+        return ''
+    try:
+        return str(int(float(s)))
+    except (ValueError, TypeError):
+        return s
+
+
+def _norm_cli_clave_dbf(valor):
+    """
+    Normaliza NEX_CLI quitando ceros a la izquierda para cruzar tanto
+    suministros de 7 dígitos (0210816) como de 11 dígitos (09060110970),
+    incluso si Excel los leyó como float/int.
+    """
+    if valor is None or pd.isna(valor):
+        return ''
+    s = str(valor).strip()
+    if not s or s.lower() == 'nan':
+        return ''
+    if s.endswith('.0') and s[:-2].replace('-', '').isdigit():
+        s = s[:-2]
+    sin_ceros = s.lstrip('0')
+    return sin_ceros if sin_ceros else s
+
+
+def _parse_entero_dbf(valor, default=0, redondear=False):
+    """Parsea un entero seguro para campos Numeric (0 decimales) del DBF Fox2x."""
+    if valor is None or pd.isna(valor):
+        return default
+    s = str(valor).strip()
+    if not s or s.lower() in ('nan', 'none'):
+        return default
+    try:
+        f = float(s)
+        if redondear:
+            return int(f + 0.5) if f >= 0 else int(f - 0.5)
+        return int(f)
+    except (ValueError, TypeError):
+        return default
+
+
+def _parse_hora_dbf(valor):
+    """Parsea hora a formato HH:MM:SS (máx 8 caracteres) para NEX_HRA."""
+    if valor is None or pd.isna(valor):
+        return ''
+    if hasattr(valor, 'strftime'):
+        return valor.strftime('%H:%M:%S')
+    s = str(valor).strip()
+    if not s or s.lower() in ('nan', 'none', 'nat'):
+        return ''
+    if ' ' in s:
+        s = s.split(' ')[-1].strip()
+    return s[:8]
+
+
+def _parse_texto_dbf(valor, max_len=50):
+    """Parsea texto limpio para campos Character del DBF."""
+    if valor is None or pd.isna(valor):
+        return ''
+    s = str(valor).strip()
+    if not s or s.lower() in ('nan', 'none'):
+        return ''
+    return s[:max_len]
+
+
+def _convertir_vfp3_a_fox2x_bytes(raw_bytes, campos_cero_si_vacio=()):
+    """
+    Convierte un DBF Visual FoxPro 3.0 (0x30 con backlink de 263 bytes) a
+    FoxPro 2.x (0x03) conservando exactamente los registros, el flag MDX (0x01)
+    y el código de página (0x03), idéntico byte a byte a COPY TO ... TYPE FOX2X.
+    """
+    import struct
+    ver, yy, mm, dd, nrec, hlen, rlen = struct.unpack('<BBBB I H H', raw_bytes[:12])
+    pos = 32
+    fields = []
+    fbytes = bytearray()
+    disp = 1
+    while pos < hlen and raw_bytes[pos] != 0x0D:
+        f = bytearray(raw_bytes[pos:pos + 32])
+        name = f[:11].split(b'\x00')[0].decode('latin1').upper()
+        ftype = chr(f[11])
+        flen = f[16]
+        fdec = f[17]
+        struct.pack_into('<I', f, 12, disp)
+        f[18] = 0x00
+        fields.append((name, ftype, flen, fdec, disp))
+        fbytes.extend(f)
+        disp += flen
+        pos += 32
+
+    new_hlen = 32 + len(fbytes) + 1
+    hdr = bytearray(raw_bytes[:32])
+    hdr[0] = 0x03
+    struct.pack_into('<H', hdr, 8, new_hlen)
+
+    data = bytearray(raw_bytes[hlen:])
+    if campos_cero_si_vacio:
+        campos_set = {c.upper() for c in campos_cero_si_vacio}
+        for i in range(nrec):
+            base_off = i * rlen
+            for name, ftype, flen, fdec, fdisp in fields:
+                if name in campos_set:
+                    sl = data[base_off + fdisp: base_off + fdisp + flen]
+                    if sl.strip() == b'':
+                        data[base_off + fdisp: base_off + fdisp + flen] = b'0'.rjust(flen, b' ')
+
+    return bytes(hdr) + bytes(fbytes) + b'\x0d' + bytes(data)
+
+
+def _leer_dbf_crudo_dicts(raw_bytes):
+    """Lee un archivo DBF crudo (VFP3 o Fox2x) en lista de dicts preservando cp1252."""
+    import struct
+    ver, yy, mm, dd, nrec, hlen, rlen = struct.unpack('<BBBB I H H', raw_bytes[:12])
+    pos = 32
+    fields = []
+    while pos < hlen and raw_bytes[pos] != 0x0D:
+        f = raw_bytes[pos:pos + 32]
+        name = f[:11].split(b'\x00')[0].decode('latin1').upper()
+        ftype = chr(f[11])
+        flen = f[16]
+        fdec = f[17]
+        fields.append((name, ftype, flen, fdec))
+        pos += 32
+
+    rows = []
+    for i in range(nrec):
+        off = hlen + i * rlen
+        rec = raw_bytes[off:off + rlen]
+        if len(rec) < rlen:
+            break
+        d = {'_DEL': rec[0:1]}
+        c = 1
+        for name, ftype, flen, fdec in fields:
+            raw_val = rec[c:c + flen]
+            d[name] = raw_val.decode('cp1252', errors='replace')
+            c += flen
+        rows.append(d)
+
+    meta = {'yy': yy, 'mm': mm, 'dd': dd, 'mdx': raw_bytes[28], 'lang': raw_bytes[29]}
+    return meta, rows
+
+
+def _construir_nexpacc1_fox2x_bytes(meta, filas_32):
+    """
+    Construye NEXPACC1.dbf en formato FoxPro 2.x (0x03) con las 32 columnas
+    exactas que genera el proceso manual del supervisor (hlen=1057, rlen=377,
+    mdx=0x01, lang=0x03, EOF=0x1a).
+    """
+    import struct
+    nrec = len(filas_32)
+    fbytes = bytearray()
+    disp = 1
+    for name, ftype, flen, fdec in _ESQUEMA_NEXPACC1_FOX2X:
+        desc = bytearray(32)
+        nb = name.encode('ascii')[:11]
+        desc[:len(nb)] = nb
+        desc[11] = ord(ftype)
+        struct.pack_into('<I', desc, 12, disp)
+        desc[16] = flen
+        desc[17] = fdec
+        desc[18] = 0x00
+        fbytes.extend(desc)
+        disp += flen
+
+    hlen = 32 + len(fbytes) + 1  # 1057
+    rlen = disp                  # 377
+
+    hdr = bytearray(32)
+    hdr[0] = 0x03
+    hdr[1] = meta.get('yy', 26)
+    hdr[2] = meta.get('mm', 1)
+    hdr[3] = meta.get('dd', 1)
+    struct.pack_into('<I', hdr, 4, nrec)
+    struct.pack_into('<H', hdr, 8, hlen)
+    struct.pack_into('<H', hdr, 10, rlen)
+    hdr[28] = meta.get('mdx', 0x01)
+    hdr[29] = meta.get('lang', 0x03)
+
+    out = bytearray(hdr)
+    out.extend(fbytes)
+    out.append(0x0D)
+
+    for row in filas_32:
+        out.extend(row.get('_DEL', b' ')[:1] or b' ')
+        for name, ftype, flen, fdec in _ESQUEMA_NEXPACC1_FOX2X:
+            val = row.get(name)
+            if ftype == 'C':
+                txt = '' if val is None else str(val)
+                b = txt.encode('cp1252', errors='replace')[:flen].ljust(flen, b' ')
+            elif ftype == 'D':
+                txt = '' if val is None else str(val).strip()
+                b = txt.encode('ascii', errors='replace')[:8].ljust(8, b' ') if len(txt) == 8 else b' ' * 8
+            else:  # 'N' (0 decimales)
+                if val is None or val == '':
+                    b = b'0'.rjust(flen, b' ')
+                else:
+                    s_num = str(int(val))
+                    b = s_num.encode('ascii')[-flen:].rjust(flen, b' ')
+            out.extend(b)
+
+    out.append(0x1A)
+    return bytes(out)
+
+
+def procesar_tablas_cierres(archivos_base, archivo_reporte_path):
+    temp_dir = tempfile.mkdtemp()
+    archivos_por_stem = {}
+
+    for f in archivos_base:
+        nombre_seguro = os.path.basename(f.filename or '').strip()
+        if not nombre_seguro:
+            continue
+        ext = os.path.splitext(nombre_seguro)[1].lower()
+        stem = os.path.splitext(nombre_seguro)[0].lower()
+        f_path = os.path.join(temp_dir, nombre_seguro)
+        f.save(f_path)
+        archivos_por_stem[(stem, ext)] = f_path
+
+    # Identificar los 3 DBF base (Nexpacci, Nexpacc1, Nexpacc2)
+    key_acc1 = next((k for k in archivos_por_stem if k[1] == '.dbf' and 'acc1' in k[0]), None)
+    if not key_acc1:
+        raise ValueError('No se encontró el archivo Nexpacc1.DBF entre los archivos base cargados.')
+    key_acci = next((k for k in archivos_por_stem if k[1] == '.dbf' and 'acci' in k[0]), None)
+    key_acc2 = next((k for k in archivos_por_stem if k[1] == '.dbf' and 'acc2' in k[0]), None)
+
+    # Leer reporte Excel detectando automáticamente la fila de encabezados (fila 1 o 2)
+    df_raw = pd.read_excel(archivo_reporte_path, header=None)
+    fila_cabecera_idx = 0
+    for idx, fila in df_raw.iterrows():
+        valores = {str(c).strip().upper() for c in fila.dropna()}
+        if 'NEX_CLI' in valores and ('NEX_OBS' in valores or 'NEX_NRO' in valores or 'NEX_FEC' in valores):
+            fila_cabecera_idx = idx
+            break
+
+    df_reporte = pd.read_excel(archivo_reporte_path, skiprows=fila_cabecera_idx, dtype={'NEX_CLI': str})
+    df_reporte.columns = df_reporte.columns.astype(str).str.strip().str.upper()
+
+    if 'NEX_CLI' not in df_reporte.columns:
+        raise ValueError('El reporte Excel de Cierres no contiene la columna obligatoria NEX_CLI.')
+
+    # Índices de búsqueda O(1) para cruzar contra Nexpacc1.DBF
+    idx_exacto = {}   # (ofi, age, nro, cli_norm) -> row_dict
+    idx_nro_cli = {}  # (nro, cli_norm) -> row_dict
+    idx_cli = {}      # cli_norm -> row_dict
+
+    for _, row in df_reporte.iterrows():
+        cli_norm = _norm_cli_clave_dbf(row.get('NEX_CLI'))
+        if not cli_norm:
+            continue
+        ofi = _norm_num_clave_dbf(row.get('NEX_OFI'))
+        age = _norm_num_clave_dbf(row.get('NEX_AGE'))
+        nro = _norm_num_clave_dbf(row.get('NEX_NRO'))
+        row_dict = row.to_dict()
+        if ofi and age and nro:
+            idx_exacto[(ofi, age, nro, cli_norm)] = row_dict
+        if nro:
+            idx_nro_cli[(nro, cli_norm)] = row_dict
+        idx_cli[cli_norm] = row_dict
+
+    # 1. Leer Nexpacc1.DBF original y construir NEXPACC1.dbf (Fox2x 0x03, 32 cols)
+    #    conservando el orden físico exacto para que Nexpacc1.CDX siga 100% válido
+    raw_acc1 = open(archivos_por_stem[key_acc1], 'rb').read()
+    meta_acc1, orig_rows_acc1 = _leer_dbf_crudo_dicts(raw_acc1)
+
+    filas_fox2x = []
+    registros_finales = []
+
+    for orig in orig_rows_acc1:
+        ofi_str = _norm_num_clave_dbf(orig.get('NEX_OFI'))
+        age_str = _norm_num_clave_dbf(orig.get('NEX_AGE'))
+        nro_str = _norm_num_clave_dbf(orig.get('NEX_NRO'))
+        cli_original = orig.get('NEX_CLI', '').strip()
+        cli_norm = _norm_cli_clave_dbf(cli_original)
+
+        xl = (
+            idx_exacto.get((ofi_str, age_str, nro_str, cli_norm))
+            or idx_nro_cli.get((nro_str, cli_norm))
+            or idx_cli.get(cli_norm)
+        )
+
+        # Fecha: Excel -> YYYYMMDD (o conservar original si existía)
+        fec_dbf_str = orig.get('NEX_FEC', '').strip()
+        fec_iso = ''
+        if xl is not None:
+            v_fec = seguro_parsear_fecha(xl.get('NEX_FEC'))
+            if v_fec is not None:
+                fec_dbf_str = v_fec.strftime('%Y%m%d')
+                fec_iso = v_fec.strftime('%Y-%m-%d')
+        elif len(fec_dbf_str) == 8:
+            fec_iso = f"{fec_dbf_str[:4]}-{fec_dbf_str[4:6]}-{fec_dbf_str[6:8]}"
+
+        hra_val = _parse_hora_dbf(xl.get('NEX_HRA')) if xl is not None else orig.get('NEX_HRA', '').strip()
+        glo_val = _parse_texto_dbf(xl.get('NEX_GLO'), max_len=50) if xl is not None else orig.get('NEX_GLO', '').strip()
+
+        obs_val = _parse_entero_dbf(xl.get('NEX_OBS'), default=_parse_entero_dbf(orig.get('NEX_OBS'), 0)) if xl is not None else _parse_entero_dbf(orig.get('NEX_OBS'), 0)
+        niv_val = _parse_entero_dbf(xl.get('NEX_NIV'), default=_parse_entero_dbf(orig.get('NEX_NIV'), 0)) if xl is not None else _parse_entero_dbf(orig.get('NEX_NIV'), 0)
+        ope_val = _parse_entero_dbf(xl.get('NRCX_OPECX'), default=_parse_entero_dbf(orig.get('NRCX_OPECX'), 0)) if xl is not None else _parse_entero_dbf(orig.get('NRCX_OPECX'), 0)
+
+        raw_amb = None
+        if xl is not None:
+            raw_amb = xl.get('NRX_AMB') if 'NRX_AMB' in xl else xl.get('NRCX_AMB')
+        amb_orig = orig.get('NRCX_AMB', orig.get('NRX_AMB', ''))
+        amb_val = _parse_entero_dbf(raw_amb, default=_parse_entero_dbf(amb_orig, 0)) if xl is not None else _parse_entero_dbf(amb_orig, 0)
+
+        eca_val = _parse_entero_dbf(xl.get('ECA'), 0) if xl is not None else 0
+        codprec_val = _parse_entero_dbf(xl.get('CODPRECINT'), 0) if xl is not None else 0
+        tipodisp_val = _parse_entero_dbf(xl.get('TIPODISPCX'), 0) if xl is not None else 0
+        grupo_val = _parse_entero_dbf(xl.get('GRUPO'), 0) if xl is not None else 0
+        sgrupo_val = _parse_entero_dbf(xl.get('SGRUPO'), 0) if xl is not None else 0
+        seccen_val = _parse_entero_dbf(xl.get('SECCEN'), 0) if xl is not None else 0
+        manzcen_val = _parse_entero_dbf(xl.get('MANZCEN'), 0) if xl is not None else 0
+        lotecen_val = _parse_entero_dbf(xl.get('LOTECEN'), 0) if xl is not None else 0
+        carga_val = _parse_entero_dbf(xl.get('CARGA'), _parse_entero_dbf(orig.get('CARGARD'), 0)) if xl is not None else _parse_entero_dbf(orig.get('CARGARD'), 0)
+        orden_val = _parse_entero_dbf(xl.get('ORDEN'), _parse_entero_dbf(orig.get('ORDENRD'), 0)) if xl is not None else _parse_entero_dbf(orig.get('ORDENRD'), 0)
+
+        servidor_val = orig.get('SERVIDOR', '').strip() or (_parse_texto_dbf(xl.get('SERVIDOR'), 15) if xl is not None else '')
+
+        fila_32 = {
+            '_DEL': orig.get('_DEL', b' '),
+            'NEX_OFI': _parse_entero_dbf(orig.get('NEX_OFI'), 0),
+            'NEX_AGE': _parse_entero_dbf(orig.get('NEX_AGE'), 0),
+            'NEX_NRO': _parse_entero_dbf(orig.get('NEX_NRO'), 0),
+            'NEX_CLI': cli_original,
+            'NEX_DIR': orig.get('NEX_DIR', '').rstrip(),
+            'NEX_MED': orig.get('NEX_MED', '').rstrip(),
+            'NEX_CIC': _parse_entero_dbf(orig.get('NEX_CIC'), 0),
+            'NEX_TAR': orig.get('NEX_TAR', '').rstrip(),
+            'NEX_NOM': orig.get('NEX_NOM', '').rstrip(),
+            'NEX_DEU': _parse_entero_dbf(orig.get('NEX_DEU'), 0, redondear=True),
+            'NEX_MES': _parse_entero_dbf(orig.get('NEX_MES'), 0),
+            'NEX_MCU': _parse_entero_dbf(orig.get('NEX_MCU'), 0, redondear=True),
+            'NEX_NCU': _parse_entero_dbf(orig.get('NEX_NCU'), 0),
+            'NEX_OLD': _parse_entero_dbf(orig.get('NEX_OLD'), 0),
+            'NEX_OBS': obs_val,
+            'NEX_NIV': niv_val,
+            'NEX_FEC': fec_dbf_str,
+            'NEX_HRA': hra_val,
+            'NEX_GLO': glo_val,
+            'NRCX_OPECX': ope_val,
+            'SERVIDOR': servidor_val,
+            'NRX_AMB': amb_val,
+            'ECA': eca_val,
+            'CODPRECINT': codprec_val,
+            'TIPODISPCX': tipodisp_val,
+            'GRUPO': grupo_val,
+            'SGRUPO': sgrupo_val,
+            'SECCEN': seccen_val,
+            'MANZCEN': manzcen_val,
+            'LOTECEN': lotecen_val,
+            'CARGA': carga_val,
+            'ORDEN': orden_val,
+        }
+        filas_fox2x.append(fila_32)
+
+        registros_finales.append({
+            'NEX_OFI': fila_32['NEX_OFI'],
+            'NEX_AGE': fila_32['NEX_AGE'],
+            'NEX_NRO': fila_32['NEX_NRO'],
+            'NEX_CLI': cli_original,
+            'NEX_NOM': fila_32['NEX_NOM'],
+            'NEX_OBS': obs_val,
+            'NEX_NIV': niv_val,
+            'NRCX_OPECX': ope_val,
+            'NRX_AMB': amb_val,
+            'CODPRECINT': codprec_val,
+            'TIPODISPCX': tipodisp_val,
+            'NEX_FEC': fec_iso,
+            'NEX_HRA': hra_val,
+            'NEX_GLO': glo_val,
+            'CARGA': carga_val,
+            'ORDEN': orden_val,
+            'SERVIDOR': servidor_val or 'SIN SERVIDOR',
+        })
+
+    # Carpeta limpia de salida con exactamente los 6 archivos en el formato Fox2x esperado
+    out_dir = os.path.join(temp_dir, 'salida_cierres')
+    os.makedirs(out_dir, exist_ok=True)
+
+    # 1) NEXPACC1.dbf (Fox2x 0x03, 32 columnas)
+    with open(os.path.join(out_dir, 'NEXPACC1.dbf'), 'wb') as fw:
+        fw.write(_construir_nexpacc1_fox2x_bytes(meta_acc1, filas_fox2x))
+
+    # 2) NEXPACCI.dbf (Fox2x 0x03, NEX_GRA vacío -> 0, idéntico byte a byte al manual)
+    if key_acci:
+        raw_acci = open(archivos_por_stem[key_acci], 'rb').read()
+        with open(os.path.join(out_dir, 'NEXPACCI.dbf'), 'wb') as fw:
+            fw.write(_convertir_vfp3_a_fox2x_bytes(raw_acci, campos_cero_si_vacio=('NEX_GRA',)))
+
+    # 3) NEXPACC2.dbf (Fox2x 0x03, idéntico byte a byte al manual)
+    if key_acc2:
+        raw_acc2 = open(archivos_por_stem[key_acc2], 'rb').read()
+        with open(os.path.join(out_dir, 'NEXPACC2.dbf'), 'wb') as fw:
+            fw.write(_convertir_vfp3_a_fox2x_bytes(raw_acc2))
+
+    # 4) Copiar los archivos .CDX originales intactos (con sus nombres estándar)
+    mapa_cdx_nombres = {
+        'nexpacci': 'Nexpacci.CDX',
+        'nexpacc1': 'Nexpacc1.CDX',
+        'nexpacc2': 'Nexpacc2.CDX',
+    }
+    for (stem, ext), src_path in archivos_por_stem.items():
+        if ext == '.cdx':
+            dest_name = mapa_cdx_nombres.get(stem, os.path.basename(src_path))
+            shutil.copy2(src_path, os.path.join(out_dir, dest_name))
+
+    return temp_dir, out_dir, registros_finales
+
+
+@app.route('/api/cierres/previsualizar', methods=['POST'])
+def previsualizar_cierres():
+    if 'archivos_base' not in request.files or 'reporte' not in request.files:
+        return jsonify({'error': 'Faltan archivos requeridos para Cierres Simples.'}), 400
+
+    archivos_base = request.files.getlist('archivos_base')
+    reporte = request.files['reporte']
+
+    with tempfile.NamedTemporaryFile(delete=False, suffix='.xlsx') as tmp:
+        reporte.save(tmp.name)
+        archivo_reporte_path = tmp.name
+
+    temp_dir = None
+    try:
+        temp_dir, _, registros = procesar_tablas_cierres(archivos_base, archivo_reporte_path)
+        df = pd.DataFrame(registros)
+        data_agrupada = {}
+
+        if not df.empty:
+            df = df.fillna('')
+            for servidor, group in df.groupby('SERVIDOR'):
+                data_agrupada[str(servidor)] = group.to_dict(orient='records')
+        return jsonify(data_agrupada)
+
+    except Exception as e:
+        print(f"Error en previsualizar_cierres: {e}")
+        return jsonify({'error': str(e)}), 500
+
+    finally:
+        if os.path.exists(archivo_reporte_path):
+            os.remove(archivo_reporte_path)
+        if temp_dir and os.path.isdir(temp_dir):
+            shutil.rmtree(temp_dir, ignore_errors=True)
+
+
+@app.route('/api/cierres/descargar', methods=['POST'])
+def descargar_cierres():
+    if 'archivos_base' not in request.files or 'reporte' not in request.files:
+        return jsonify({'error': 'Faltan archivos requeridos para Cierres Simples.'}), 400
+
+    archivos_base = request.files.getlist('archivos_base')
+    reporte = request.files['reporte']
+
+    with tempfile.NamedTemporaryFile(delete=False, suffix='.xlsx') as tmp:
+        reporte.save(tmp.name)
+        archivo_reporte_path = tmp.name
+
+    temp_dir = None
+    try:
+        temp_dir, out_dir, _ = procesar_tablas_cierres(archivos_base, archivo_reporte_path)
+        zip_buffer = io.BytesIO()
+        with zipfile.ZipFile(zip_buffer, 'w', zipfile.ZIP_DEFLATED) as zipf:
+            for file in sorted(os.listdir(out_dir)):
+                if file.lower().endswith(('.dbf', '.cdx')):
+                    zipf.write(os.path.join(out_dir, file), file)
+
+        zip_buffer.seek(0)
+        return send_file(
+            zip_buffer,
+            mimetype='application/zip',
+            as_attachment=True,
+            download_name='entregable_cierres.zip'
+        )
+
+    except Exception as e:
+        print(f"Error en descargar_cierres: {e}")
+        return jsonify({'error': str(e)}), 500
+
+    finally:
+        if os.path.exists(archivo_reporte_path):
+            os.remove(archivo_reporte_path)
+        if temp_dir and os.path.isdir(temp_dir):
+            shutil.rmtree(temp_dir, ignore_errors=True)
+
 
 ###### GENERAR CARGAS ######
 # --- RUTA 1 (ACTUALIZADA): PREVISUALIZAR LA CARGA (JSON Único) ---
@@ -5978,42 +6605,436 @@ def descargar_transformado():
         return {"error": str(e)}, 500
 
 ###### GESTIÓN DE EMPLEADOS #####
+
+def _campo_a_min(val):
+    """Convierte time, timedelta o texto 'HH:MM[:SS]' a minutos desde 00:00 (0..1439)."""
+    if val is None:
+        return None
+    if isinstance(val, timedelta):
+        mins = int(val.total_seconds() // 60)
+        return mins if 0 <= mins < 1440 else None
+    if hasattr(val, 'hour') and hasattr(val, 'minute'):
+        return int(val.hour) * 60 + int(val.minute)
+    s = str(val).strip()
+    if not s:
+        return None
+    m = re.match(r'^(\d{1,2}):(\d{2})', s)
+    if m:
+        hh, mm = int(m.group(1)), int(m.group(2))
+        s_low = s.lower()
+        if ('p' in s_low and 'm' in s_low) and hh < 12:
+            hh += 12
+        elif ('a' in s_low and 'm' in s_low) and hh == 12:
+            hh = 0
+        if 0 <= hh <= 23 and 0 <= mm <= 59:
+            return hh * 60 + mm
+    return None
+
+
+def _min_a_hhmm(mins):
+    if mins is None:
+        return None
+    mins = max(0, min(1439, int(mins)))
+    return f"{mins // 60:02d}:{mins % 60:02d}"
+
+
+def _fmt_hm_campo(mins):
+    m = int(mins or 0)
+    if m <= 0:
+        return '0 h'
+    h, r = divmod(m, 60)
+    if h and r:
+        return f"{h} h {r} min"
+    return f"{h} h" if h else f"{r} min"
+
+
+def _calcular_campo_lote(ids_empleados, desde_date, hasta_date, con_cargas=False):
+    """
+    Calcula actividad real en campo desde Gerencia (MatrizValidacion + Produccion + CargaDiaria),
+    con la misma deduplicación de lecturas y fórmula de tiempo muerto (>30 min excluyendo
+    almuerzo 12:30-14:30 hasta 105 min) usada en el módulo Gerencia -> Campo.
+    Retorna: { id_empleado: { 'YYYY-MM-DD': {inicio, fin, minutos_trabajados,
+               minutos_muertos, ordenes, meta, avance_pct, actividad} } }
+    """
+    resultado = {}
+    if ids_empleados is not None and len(ids_empleados) == 0:
+        return resultado
+    try:
+        # Estructura por (id_emp, fecha_iso): {'intervalos': [(ini, fin)], 'ordenes': int, 'acts': {act: cnt}}
+        buckets = {}
+        cobertura_matriz = set()
+
+        # 1) MatrizValidacion (lecturas primero, idéntico a /api/generar_matriz)
+        q_mat = db.session.query(
+            MatrizValidacion.id_empleado,
+            MatrizValidacion.fecha_lectura,
+            MatrizValidacion.horalec,
+        ).filter(
+            MatrizValidacion.id_empleado.isnot(None),
+            MatrizValidacion.fecha_lectura >= desde_date,
+            MatrizValidacion.fecha_lectura <= hasta_date,
+        )
+        if ids_empleados is not None:
+            q_mat = q_mat.filter(MatrizValidacion.id_empleado.in_(ids_empleados))
+
+        for emp_id, fec, hlec in q_mat.all():
+            if not emp_id or not fec:
+                continue
+            f_iso = fec.strftime('%Y-%m-%d') if hasattr(fec, 'strftime') else str(fec)[:10]
+            clave = (int(emp_id), f_iso)
+            cobertura_matriz.add(clave)
+            b = buckets.setdefault(clave, {'intervalos': [], 'ordenes': 0, 'acts': {}})
+            b['ordenes'] += 1
+            b['acts']['LECTURA'] = b['acts'].get('LECTURA', 0) + 1
+            m = _campo_a_min(hlec)
+            if m is not None:
+                b['intervalos'].append((m, m))
+
+        # 2) Produccion (todas las actividades, omitiendo LECTURA* ya cubierta por MatrizValidacion)
+        q_prod = db.session.query(
+            Produccion.id_empleado,
+            Produccion.fecha_fin,
+            Produccion.hora_ini,
+            Produccion.hora_fin,
+            Produccion.actividad,
+        ).filter(
+            Produccion.id_empleado.isnot(None),
+            Produccion.fecha_fin >= desde_date,
+            Produccion.fecha_fin <= hasta_date,
+        )
+        if ids_empleados is not None:
+            q_prod = q_prod.filter(Produccion.id_empleado.in_(ids_empleados))
+
+        for emp_id, fec, h_ini, h_fin, act in q_prod.all():
+            if not emp_id or not fec:
+                continue
+            f_iso = fec.strftime('%Y-%m-%d') if hasattr(fec, 'strftime') else str(fec)[:10]
+            clave = (int(emp_id), f_iso)
+            act_up = (act or '').strip().upper()
+            if act_up.startswith('LECTURA') and clave in cobertura_matriz:
+                continue
+            b = buckets.setdefault(clave, {'intervalos': [], 'ordenes': 0, 'acts': {}})
+            b['ordenes'] += 1
+            act_lbl = act_up or 'CAMPO'
+            b['acts'][act_lbl] = b['acts'].get(act_lbl, 0) + 1
+            m_ini = _campo_a_min(h_ini)
+            m_fin = _campo_a_min(h_fin)
+            if m_ini is not None and m_fin is not None:
+                if m_fin < m_ini:
+                    m_fin = m_ini
+                b['intervalos'].append((m_ini, m_fin))
+            elif m_fin is not None:
+                b['intervalos'].append((m_fin, m_fin))
+            elif m_ini is not None:
+                b['intervalos'].append((m_ini, m_ini))
+
+        # 3) CargaDiaria (meta diaria asignada), solo si se solicita
+        cargas_map = {}
+        if con_cargas:
+            q_cg = db.session.query(
+                CargaDiaria.id_empleado,
+                CargaDiaria.fecha,
+                func.sum(CargaDiaria.cantidad).label('meta'),
+            ).filter(
+                CargaDiaria.id_empleado.isnot(None),
+                CargaDiaria.fecha >= desde_date,
+                CargaDiaria.fecha <= hasta_date,
+            )
+            if ids_empleados is not None:
+                q_cg = q_cg.filter(CargaDiaria.id_empleado.in_(ids_empleados))
+            for emp_id, fec, meta in q_cg.group_by(CargaDiaria.id_empleado, CargaDiaria.fecha).all():
+                if emp_id and fec:
+                    f_iso = fec.strftime('%Y-%m-%d') if hasattr(fec, 'strftime') else str(fec)[:10]
+                    cargas_map[(int(emp_id), f_iso)] = int(meta or 0)
+
+        # 4) Calcular tramo (1ra - última orden), horas trabajadas y tiempo muerto
+        for (emp_id, f_iso), b in buckets.items():
+            ivs = b['intervalos']
+            inicio_min = None
+            fin_min = None
+            mins_trab = 0
+            mins_muerto = 0
+            if ivs:
+                ivs.sort(key=lambda x: (x[0], x[1]))
+                inicio_min = ivs[0][0]
+                fin_min = max(x[1] for x in ivs)
+                if fin_min > inicio_min:
+                    mins_trab = fin_min - inicio_min
+                prev_fin = ivs[0][1]
+                for curr_ini, curr_fin in ivs[1:]:
+                    gap = curr_ini - prev_fin
+                    if gap > 30:
+                        es_almuerzo = (750 <= prev_fin <= 870) and (gap <= 105)
+                        if not es_almuerzo:
+                            mins_muerto += gap
+                    if curr_fin > prev_fin:
+                        prev_fin = curr_fin
+
+            meta = cargas_map.get((emp_id, f_iso), 0)
+            ordenes = b['ordenes']
+            avance_pct = round((ordenes * 100.0) / meta) if meta > 0 else None
+            act_dom = max(b['acts'].items(), key=lambda x: x[1])[0] if b['acts'] else 'CAMPO'
+
+            resultado.setdefault(emp_id, {})[f_iso] = {
+                'inicio': _min_a_hhmm(inicio_min),
+                'fin': _min_a_hhmm(fin_min),
+                'minutos_trabajados': int(mins_trab),
+                'minutos_muertos': int(mins_muerto),
+                'ordenes': int(ordenes),
+                'meta': int(meta),
+                'avance_pct': avance_pct,
+                'actividad': act_dom,
+            }
+    except Exception as e:
+        app.logger.warning(f"[CAMPO LOTE] No se pudo calcular actividad de campo: {e}")
+    return resultado
+
+
+_CACHE_CAMPO_EMPLEADOS = {'ts': 0.0, 'dias': 30, 'data': {}}
+
+
+def _resumen_campo_empleados(ids_empleados, dias=30, forzar=False):
+    """Resumen de últimos N días de actividad en campo por empleado para Gestión de Empleados (con caché TTL 5 min)."""
+    if not ids_empleados:
+        return {}
+    ahora_ts = time.time()
+    if (not forzar
+            and _CACHE_CAMPO_EMPLEADOS['dias'] == dias
+            and (ahora_ts - _CACHE_CAMPO_EMPLEADOS['ts']) < 300
+            and _CACHE_CAMPO_EMPLEADOS['data']):
+        cache_data = _CACHE_CAMPO_EMPLEADOS['data']
+        return {eid: cache_data[eid] for eid in ids_empleados if eid in cache_data}
+
+    hoy = date.today()
+    desde = hoy - timedelta(days=max(dias - 1, 0))
+    lote = _calcular_campo_lote(None, desde, hoy, con_cargas=False)
+    out = {}
+    for emp_id, dias_map in lote.items():
+        if not dias_map:
+            continue
+        fechas_ord = sorted(dias_map.keys())
+        ult_f = fechas_ord[-1]
+        ult = dias_map[ult_f]
+        tot_trab = sum(d['minutos_trabajados'] for d in dias_map.values())
+        tot_muerto = sum(d['minutos_muertos'] for d in dias_map.values())
+        tot_ord = sum(d['ordenes'] for d in dias_map.values())
+        try:
+            ult_lbl = datetime.strptime(ult_f, '%Y-%m-%d').strftime('%d/%m/%Y')
+        except Exception:
+            ult_lbl = ult_f
+        tramo = (f"{ult['inicio']}–{ult['fin']}" if (ult.get('inicio') and ult.get('fin') and ult['inicio'] != ult['fin'])
+                 else (ult.get('inicio') or ''))
+        out[emp_id] = {
+            'dias_activos': len(dias_map),
+            'ordenes': tot_ord,
+            'minutos_trabajados': tot_trab,
+            'trabajado_texto': _fmt_hm_campo(tot_trab),
+            'minutos_muertos': tot_muerto,
+            'muerto_texto': _fmt_hm_campo(tot_muerto),
+            'ultimo_dia': ult_lbl,
+            'ultimo_tramo': tramo,
+        }
+    _CACHE_CAMPO_EMPLEADOS['ts'] = ahora_ts
+    _CACHE_CAMPO_EMPLEADOS['dias'] = dias
+    _CACHE_CAMPO_EMPLEADOS['data'] = out
+    ids_set = set(ids_empleados)
+    return {eid: v for eid, v in out.items() if eid in ids_set}
+
+
+def _fechas_campo_activas(desde_date, hasta_date):
+    """Fechas 'YYYY-MM-DD' que tienen al menos 1 orden cargada en Gerencia (evita falsos positivos si aún no se sube CSV)."""
+    fechas = set()
+    try:
+        for (f,) in (db.session.query(MatrizValidacion.fecha_lectura).distinct()
+                     .filter(MatrizValidacion.fecha_lectura >= desde_date,
+                             MatrizValidacion.fecha_lectura <= hasta_date).all()):
+            if f:
+                fechas.add(f.strftime('%Y-%m-%d') if hasattr(f, 'strftime') else str(f)[:10])
+        for (f,) in (db.session.query(Produccion.fecha_fin).distinct()
+                     .filter(Produccion.fecha_fin >= desde_date,
+                             Produccion.fecha_fin <= hasta_date).all()):
+            if f:
+                fechas.add(f.strftime('%Y-%m-%d') if hasattr(f, 'strftime') else str(f)[:10])
+    except Exception as e:
+        app.logger.warning(f"[FECHAS CAMPO] Error consultando fechas activas: {e}")
+    return fechas
+
+
+def _totales_campo_periodo(desde_date, hasta_date, id_empleado=None):
+    """Totales agregados de actividad en campo para Dashboard Gerencial y PDF ejecutivo."""
+    ids_filtro = [int(id_empleado)] if id_empleado else None
+    lote = _calcular_campo_lote(ids_filtro, desde_date, hasta_date, con_cargas=False)
+    dias_op = 0
+    ordenes = 0
+    mins_trab = 0
+    mins_muerto = 0
+    for _, dias_map in lote.items():
+        dias_op += len(dias_map)
+        for d in dias_map.values():
+            ordenes += d['ordenes']
+            mins_trab += d['minutos_trabajados']
+            mins_muerto += d['minutos_muertos']
+    return {
+        'operarios_activos': len(lote),
+        'dias_operario': dias_op,
+        'ordenes': ordenes,
+        'minutos_trabajados': mins_trab,
+        'trabajado_texto': _fmt_hm_campo(mins_trab),
+        'minutos_muertos': mins_muerto,
+        'muerto_texto': _fmt_hm_campo(mins_muerto),
+    }
+
+
 @app.route('/api/empleados/listar', methods=['GET'])
 def listar_empleados():
-    empleados = Empleado.query.order_by(Empleado.apellidos.asc()).all()
+    empleados = Empleado.query.order_by(Empleado.expr_nombre_completo().asc()).all()
+    if request.args.get('basico') == '1':
+        return jsonify([{
+            'id': emp.id_empleado,
+            'dni': emp.dni,
+            'apellidos_nombres': emp.nombre_completo,
+            'area': emp.area,
+            'cargo': emp.cargo,
+            'estado': emp.estado,
+        } for emp in empleados])
+
+    ids = [e.id_empleado for e in empleados]
+    sin_campo = request.args.get('sin_campo') == '1'
+
+    # Cargar remuneraciones, perfil pensionario, datos bancarios, foto carnet, usuarios, cargas y resumen de Control de Asistencia en lote
+    from .models import CargaFamiliar, EmpleadoPlanillaPerfil
+    if not getattr(EmpleadoPlanillaPerfil, '_tabla_creada_ok', False):
+        try:
+            _aseg_pl = app.extensions.get('planilla_asegurar_tablas')
+            if callable(_aseg_pl):
+                _aseg_pl()
+            else:
+                EmpleadoPlanillaPerfil.__table__.create(db.engine, checkfirst=True)
+                EmpleadoPlanillaPerfil._tabla_creada_ok = True
+        except Exception:
+            pass
+    rems_map = {}
+    perfiles_plan_map = {}
+    bancos_map = {}
+    fotos_map = {}
+    usuarios_map = {}
+    cargas_map = {}
+    if ids:
+        for r in Remuneracion.query.filter(Remuneracion.empleado_id.in_(ids)).all():
+            rems_map.setdefault(r.empleado_id, r)
+        try:
+            for pp in EmpleadoPlanillaPerfil.query.filter(EmpleadoPlanillaPerfil.empleado_id.in_(ids)).all():
+                perfiles_plan_map[pp.empleado_id] = pp
+        except Exception:
+            db.session.rollback()
+        for b in DatosBancarios.query.filter(DatosBancarios.empleado_id.in_(ids)).all():
+            bancos_map.setdefault(b.empleado_id, b)
+        for d in (DocumentoEmpleado.query
+                  .filter(DocumentoEmpleado.empleado_id.in_(ids),
+                          DocumentoEmpleado.tipo_documento_id == 4)
+                  .order_by(DocumentoEmpleado.fecha_subida.desc()).all()):
+            if d.empleado_id not in fotos_map and d.ruta_archivo:
+                fotos_map[d.empleado_id] = "/" + d.ruta_archivo.replace("\\", "/").lstrip("/")
+        for u in Usuario.query.filter(Usuario.id_empleado.in_(ids)).all():
+            usuarios_map.setdefault(u.id_empleado, u)
+        for cf in CargaFamiliar.query.filter(CargaFamiliar.empleado_id.in_(ids)).all():
+            cargas_map.setdefault(cf.empleado_id, []).append({
+                'nombres': cf.nombres or '',
+                'parentesco': cf.parentesco or '',
+                'fecha_nacimiento': cf.fecha_nacimiento.strftime('%d/%m/%Y') if cf.fecha_nacimiento else '-',
+                'dni': cf.dni or '-',
+            })
+
+    asist_map = {}
+    if ASISTENCIA and ids:
+        asist_map = ASISTENCIA["resumen_asistencia_empleados"](ids, dias=30)
+
+    campo_map = {} if sin_campo else (_resumen_campo_empleados(ids, dias=30) if ids else {})
+
+    def format_time(t):
+        if not t:
+            return '-'
+        if isinstance(t, str):
+            s = t.strip()
+            return s[:5] if len(s) >= 5 else (s or '-')
+        if hasattr(t, 'seconds'):
+            total_seconds = int(t.total_seconds())
+            horas = total_seconds // 3600
+            minutos = (total_seconds % 3600) // 60
+            return f"{horas:02d}:{minutos:02d}"
+        return t.strftime('%H:%M')
+
+    hoy_edad = date.today()
+    def _calc_edad(fn):
+        if not fn:
+            return None
+        return hoy_edad.year - fn.year - ((hoy_edad.month, hoy_edad.day) < (fn.month, fn.day))
+
     lista_datos = []
-    
     for emp in empleados:
-        # Función interna para manejar el formato de horas (TIME/timedelta)
-        def format_time(t):
-            if not t: return '-'
-            # Si es timedelta (común en MySQL), lo convertimos a string y tomamos HH:MM
-            if hasattr(t, 'seconds'): 
-                total_seconds = int(t.total_seconds())
-                horas = total_seconds // 3600
-                minutos = (total_seconds % 3600) // 60
-                return f"{horas:02d}:{minutos:02d}"
-            # Si ya es un objeto time de python
-            return t.strftime('%H:%M')
+        nombre_full = emp.nombre_completo
+        rem = rems_map.get(emp.id_empleado)
+        pplan = perfiles_plan_map.get(emp.id_empleado)
+        ban = bancos_map.get(emp.id_empleado)
+        usu = usuarios_map.get(emp.id_empleado)
+        asist = asist_map.get(emp.id_empleado)
 
         lista_datos.append({
             'id': emp.id_empleado,
             'dni': emp.dni,
-            'apellidos_nombres': emp.nombres,
+            'cod_ope': emp.cod_ope or '-',
+            'apellidos_nombres': nombre_full,
             'area': emp.area,
             'cargo': emp.cargo,
             'estado': emp.estado,
+            'sexo': emp.sexo or '-',
+            'estado_civil': emp.estado_civil or '-',
+            'direccion': emp.direccion or '-',
+            'tipo_contrato': emp.tipo_contrato or '-',
+            'jornada': emp.jornada_laboral or '-',
+            'regimen': emp.regimen_laboral or '-',
             'fecha_ingreso': emp.fecha_ingreso.strftime('%d/%m/%Y') if emp.fecha_ingreso else '-',
             'fecha_cese': emp.fecha_cese.strftime('%d/%m/%Y') if emp.fecha_cese else '-',
             'fecha_nacimiento': emp.fecha_nacimiento.strftime('%d/%m/%Y') if emp.fecha_nacimiento else '-',
-            # ✅ Usamos la función format_time para evitar el crash
+            'edad': _calc_edad(emp.fecha_nacimiento),
             'hora_ingreso': format_time(emp.hora_ingreso),
             'hora_salida': format_time(emp.hora_salida),
+            'ref_inicio': format_time(emp.refrigerio_inicio),
+            'ref_fin': format_time(emp.refrigerio_fin),
             'telefono': emp.telefono or '-',
-            'correo': emp.correo or '-'
+            'correo': emp.correo or '-',
+            'usuario_sistema': usu.user if usu else None,
+            'usuario_rol': usu.rol if usu else None,
+            'sueldo_basico': f"{float(rem.sueldo_basico):.2f}" if (rem and rem.sueldo_basico is not None) else '-',
+            'moneda': rem.moneda if (rem and rem.moneda) else 'PEN',
+            'asig_fam': f"{float(rem.asignacion_familiar):.2f}" if (rem and rem.asignacion_familiar is not None) else '0.00',
+            'bono': f"{float(rem.bonificacion):.2f}" if (rem and rem.bonificacion is not None) else '0.00',
+            'regimen_pension': pplan.regimen_pension if pplan else 'ONP',
+            'tipo_comision': pplan.tipo_comision if pplan else 'MIXTA',
+            'cuspp': (pplan.cuspp or '') if pplan else '',
+            'exonerado_seguro_afp': bool(pplan.exonerado_seguro_afp) if pplan else False,
+            'tiene_asignacion_familiar': bool(pplan.tiene_asignacion_familiar) if pplan else (bool(rem and float(rem.asignacion_familiar or 0) > 0)),
+            'aplica_renta_5ta': bool(pplan.aplica_renta_5ta) if pplan else True,
+            'banco': ban.banco if (ban and ban.banco) else '-',
+            'tipo_cuenta': ban.tipo_cuenta if (ban and ban.tipo_cuenta) else '-',
+            'numero_cuenta': ban.numero_cuenta if (ban and ban.numero_cuenta) else '-',
+            'cci': ban.cci if (ban and ban.cci) else '-',
+            'cargas': cargas_map.get(emp.id_empleado, []),
+            'foto_url': fotos_map.get(emp.id_empleado),
+            'asistencia': asist,
+            'campo': campo_map.get(emp.id_empleado),
         })
-        
+
     return jsonify(lista_datos)
+
+
+@app.route('/api/empleados/resumen_campo', methods=['GET'])
+def resumen_campo_empleados_api():
+    """Carga asíncrona (en segundo plano, con caché TTL 5 min) de actividad de campo para Gestión de Empleados."""
+    ids = [r[0] for r in db.session.query(Empleado.id_empleado).all()]
+    forzar = request.args.get('forzar') == '1'
+    datos = _resumen_campo_empleados(ids, dias=30, forzar=forzar)
+    return jsonify({str(k): v for k, v in datos.items()})
 
 # Configuración de carpeta de subida (colócalo arriba en tu archivo)
 UPLOAD_FOLDER = 'uploads/documentos_empleados'
@@ -6045,11 +7066,9 @@ def registrar_empleado_completo():
         def to_time(t): return datetime.strptime(t, '%H:%M').time() if t and str(t).strip() != "" else None
 
         # --- 3. CREAR INSTANCIA DE EMPLEADO ---
-        nombre_completo = f"{nombres_f} {apellidos_f}".strip()
-        
         nuevo_empleado = Empleado(
-            nombres=nombre_completo,
-            apellidos=None, 
+            nombres=nombres_f,
+            apellidos=apellidos_f or None,
             dni=dni,
             cargo=cargo,
             area=area,
@@ -6099,7 +7118,7 @@ def registrar_empleado_completo():
         # ==========================================
 
         # --- 4. TABLA REMUNERACIONES ---
-        if datos.get('sueldo_basico'):
+        if datos.get('sueldo_basico') or datos.get('asignacion_familiar') or datos.get('bonificacion'):
             nueva_rem = Remuneracion(
                 empleado_id=nuevo_empleado.id_empleado,
                 sueldo_basico=to_num(datos.get('sueldo_basico')),
@@ -6110,6 +7129,32 @@ def registrar_empleado_completo():
                 moneda=datos.get('moneda', 'PEN')
             )
             db.session.add(nueva_rem)
+
+        # --- 4B. PERFIL PENSIONARIO / PLANILLA ---
+        try:
+            from .models import EmpleadoPlanillaPerfil
+            if not getattr(EmpleadoPlanillaPerfil, '_tabla_creada_ok', False):
+                EmpleadoPlanillaPerfil.__table__.create(db.engine, checkfirst=True)
+                EmpleadoPlanillaPerfil._tabla_creada_ok = True
+            reg_pen = (datos.get('regimen_pension') or 'ONP').strip().upper()
+            tip_com = (datos.get('tipo_comision') or 'MIXTA').strip().upper()
+            asig_val = to_num(datos.get('asignacion_familiar'))
+            tiene_af = str(datos.get('tiene_asignacion_familiar') or '').lower() in ('1', 'true', 'si', 'on') or asig_val > 0
+            perfil_p = EmpleadoPlanillaPerfil(
+                empleado_id=nuevo_empleado.id_empleado,
+                regimen_pension=reg_pen or 'ONP',
+                tipo_comision=tip_com if tip_com in ('MIXTA', 'FLUJO') else 'MIXTA',
+                cuspp=(datos.get('cuspp') or '').strip().upper() or None,
+                exonerado_seguro_afp=str(datos.get('exonerado_seguro_afp') or '').lower() in ('1', 'true', 'si', 'on'),
+                tiene_asignacion_familiar=tiene_af,
+                aplica_renta_5ta=str(datos.get('aplica_renta_5ta', '1')).lower() not in ('0', 'false', 'no'),
+                eps_mensual=to_num(datos.get('eps_mensual')),
+                retencion_judicial_pct=to_num(datos.get('retencion_judicial_pct')),
+                retencion_judicial_fija=to_num(datos.get('retencion_judicial_fija')),
+            )
+            db.session.add(perfil_p)
+        except Exception:
+            pass
 
         # --- 5. TABLA DATOS BANCARIOS ---
         if datos.get('numero_cuenta') or datos.get('banco'):
@@ -6153,8 +7198,30 @@ def registrar_empleado_completo():
 @app.route('/api/empleados/<int:id_empleado>', methods=['GET'])
 def obtener_empleado(id_empleado):
     try:
+        from .models import CargaFamiliar, EmpleadoPlanillaPerfil
+        if not getattr(EmpleadoPlanillaPerfil, '_tabla_creada_ok', False):
+            try:
+                EmpleadoPlanillaPerfil.__table__.create(db.engine, checkfirst=True)
+                EmpleadoPlanillaPerfil._tabla_creada_ok = True
+            except Exception:
+                pass
         empleado = Empleado.query.get_or_404(id_empleado)
         rem = Remuneracion.query.filter_by(empleado_id=id_empleado).first()
+        pplan = EmpleadoPlanillaPerfil.query.filter_by(empleado_id=id_empleado).first()
+        ban = DatosBancarios.query.filter_by(empleado_id=id_empleado).first()
+        usu = Usuario.query.filter_by(id_empleado=id_empleado).first()
+        cargas_db = CargaFamiliar.query.filter_by(empleado_id=id_empleado).all()
+
+        def _fmt_hhmm(v):
+            if not v:
+                return ''
+            if isinstance(v, str):
+                s = v.strip()
+                return s[:5] if len(s) >= 5 else s
+            if hasattr(v, 'seconds'):
+                tot = int(v.total_seconds())
+                return f"{tot // 3600:02d}:{(tot % 3600) // 60:02d}"
+            return v.strftime('%H:%M')
         
         # 1. Traemos TODOS los documentos del empleado (No solo el primero)
         documentos_db = DocumentoEmpleado.query.filter_by(empleado_id=id_empleado).order_by(DocumentoEmpleado.fecha_subida.desc()).all()
@@ -6173,10 +7240,16 @@ def obtener_empleado(id_empleado):
                 'fecha': d.fecha_subida.strftime('%d/%m/%Y') if hasattr(d, 'fecha_subida') and d.fecha_subida else 'Reciente'
             })
         
+        if (empleado.apellidos or '').strip():
+            nombres_modal = (empleado.nombres or '').strip()
+            apellidos_modal = (empleado.apellidos or '').strip()
+        else:
+            apellidos_modal, nombres_modal, _, _ = separar_apellidos_nombres_peru(empleado.nombres or '')
+
         datos = {
             'id_empleado': empleado.id_empleado,
-            'nombres': empleado.nombres.split(' ')[0] if empleado.nombres else '', 
-            'apellidos': ' '.join(empleado.nombres.split(' ')[1:]) if empleado.nombres else '', 
+            'nombres': nombres_modal,
+            'apellidos': apellidos_modal,
             'dni': empleado.dni,
             'cargo': empleado.cargo,
             'area': empleado.area,
@@ -6190,15 +7263,39 @@ def obtener_empleado(id_empleado):
             'correo': empleado.correo,
             'tipo_contrato': empleado.tipo_contrato,
             'jornada_laboral': empleado.jornada_laboral,
-            'hora_ingreso': empleado.hora_ingreso.strftime('%H:%M') if empleado.hora_ingreso else '',
-            'hora_salida': empleado.hora_salida.strftime('%H:%M') if empleado.hora_salida else '',
-            'refrigerio_inicio': empleado.refrigerio_inicio.strftime('%H:%M') if empleado.refrigerio_inicio else '',
-            'refrigerio_fin': empleado.refrigerio_fin.strftime('%H:%M') if empleado.refrigerio_fin else '',
+            'hora_ingreso': _fmt_hhmm(empleado.hora_ingreso),
+            'hora_salida': _fmt_hhmm(empleado.hora_salida),
+            'refrigerio_inicio': _fmt_hhmm(empleado.refrigerio_inicio),
+            'refrigerio_fin': _fmt_hhmm(empleado.refrigerio_fin),
             'regimen_laboral': empleado.regimen_laboral,
             'estado': empleado.estado,
+            'cod_ope': empleado.cod_ope or '',
+            'usuario_sistema': usu.user if usu else '',
+            'usuario_rol': usu.rol if usu else '',
+            'cargas': [{
+                'nombres': cf.nombres or '',
+                'parentesco': cf.parentesco or '',
+                'fecha_nacimiento': cf.fecha_nacimiento.strftime('%d/%m/%Y') if cf.fecha_nacimiento else '-',
+                'dni': cf.dni or '-',
+            } for cf in cargas_db],
             
             'sueldo_basico': rem.sueldo_basico if rem else '',
             'moneda': rem.moneda if rem else 'PEN',
+            'asignacion_familiar': rem.asignacion_familiar if (rem and rem.asignacion_familiar is not None) else '',
+            'bonificacion': rem.bonificacion if (rem and rem.bonificacion is not None) else '',
+            'regimen_pension': pplan.regimen_pension if pplan else 'ONP',
+            'tipo_comision': pplan.tipo_comision if pplan else 'MIXTA',
+            'cuspp': (pplan.cuspp or '') if pplan else '',
+            'exonerado_seguro_afp': bool(pplan.exonerado_seguro_afp) if pplan else False,
+            'tiene_asignacion_familiar': bool(pplan.tiene_asignacion_familiar) if pplan else (bool(rem and float(rem.asignacion_familiar or 0) > 0)),
+            'aplica_renta_5ta': bool(pplan.aplica_renta_5ta) if pplan else True,
+            'eps_mensual': float(pplan.eps_mensual or 0) if pplan else 0.0,
+            'retencion_judicial_pct': float(pplan.retencion_judicial_pct or 0) if pplan else 0.0,
+            'retencion_judicial_fija': float(pplan.retencion_judicial_fija or 0) if pplan else 0.0,
+            'banco': ban.banco if (ban and ban.banco) else '',
+            'tipo_cuenta': ban.tipo_cuenta if (ban and ban.tipo_cuenta) else 'AHORROS',
+            'numero_cuenta': ban.numero_cuenta if (ban and ban.numero_cuenta) else '',
+            'cci': ban.cci if (ban and ban.cci) else '',
             
             # 4. Pasamos la lista completa al JSON en lugar de un solo objeto
             'documentos': lista_docs
@@ -6217,10 +7314,11 @@ def actualizar_empleado_completo(id_empleado):
         empleado = Empleado.query.get_or_404(id_empleado)
         datos = request.form
 
-        # Actualizamos datos básicos
+        # Actualizamos datos básicos (guardamos nombres y apellidos separados)
         nombres_f = datos.get('nombres', '').strip()
         apellidos_f = datos.get('apellidos', '').strip()
-        empleado.nombres = f"{nombres_f} {apellidos_f}".strip()
+        empleado.nombres = nombres_f
+        empleado.apellidos = apellidos_f or None
         
         empleado.dni = datos.get('dni')
         empleado.cargo = datos.get('cargo')
@@ -6265,16 +7363,93 @@ def actualizar_empleado_completo(id_empleado):
             db.session.add(nuevo_doc) 
 
         # --- ACTUALIZAR REMUNERACIÓN ---
-        if datos.get('sueldo_basico'):
+        def _to_num_opt(v):
+            return float(v) if v is not None and str(v).strip() != '' else 0.0
+
+        if datos.get('sueldo_basico') or datos.get('asignacion_familiar') or datos.get('bonificacion'):
             rem = Remuneracion.query.filter_by(empleado_id=empleado.id_empleado).first()
             if rem:
-                rem.sueldo_basico = datos.get('sueldo_basico')
-                rem.moneda = datos.get('moneda', 'PEN')
+                if datos.get('sueldo_basico'):
+                    rem.sueldo_basico = _to_num_opt(datos.get('sueldo_basico'))
+                rem.moneda = datos.get('moneda', rem.moneda or 'PEN')
+                if 'asignacion_familiar' in datos:
+                    rem.asignacion_familiar = _to_num_opt(datos.get('asignacion_familiar'))
+                if 'bonificacion' in datos:
+                    rem.bonificacion = _to_num_opt(datos.get('bonificacion'))
             else:
-                nueva_rem = Remuneracion(empleado_id=empleado.id_empleado, sueldo_basico=datos.get('sueldo_basico'), moneda=datos.get('moneda', 'PEN'))
+                nueva_rem = Remuneracion(
+                    empleado_id=empleado.id_empleado,
+                    sueldo_basico=_to_num_opt(datos.get('sueldo_basico')),
+                    asignacion_familiar=_to_num_opt(datos.get('asignacion_familiar')),
+                    bonificacion=_to_num_opt(datos.get('bonificacion')),
+                    moneda=datos.get('moneda', 'PEN')
+                )
                 db.session.add(nueva_rem)
 
+        # --- ACTUALIZAR PERFIL PENSIONARIO / PLANILLA ---
+        if any(k in datos for k in ('regimen_pension', 'tipo_comision', 'cuspp', 'exonerado_seguro_afp', 'tiene_asignacion_familiar', 'aplica_renta_5ta', 'eps_mensual', 'retencion_judicial_pct', 'retencion_judicial_fija')):
+            try:
+                from .models import EmpleadoPlanillaPerfil
+                if not getattr(EmpleadoPlanillaPerfil, '_tabla_creada_ok', False):
+                    _aseg_pl = app.extensions.get('planilla_asegurar_tablas')
+                    if callable(_aseg_pl):
+                        _aseg_pl()
+                    else:
+                        EmpleadoPlanillaPerfil.__table__.create(db.engine, checkfirst=True)
+                        EmpleadoPlanillaPerfil._tabla_creada_ok = True
+                pplan = EmpleadoPlanillaPerfil.query.filter_by(empleado_id=empleado.id_empleado).first()
+                if not pplan:
+                    pplan = EmpleadoPlanillaPerfil(empleado_id=empleado.id_empleado)
+                    db.session.add(pplan)
+                if 'regimen_pension' in datos and datos.get('regimen_pension'):
+                    pplan.regimen_pension = datos.get('regimen_pension').strip().upper()
+                if 'tipo_comision' in datos and datos.get('tipo_comision'):
+                    tc = datos.get('tipo_comision').strip().upper()
+                    pplan.tipo_comision = tc if tc in ('MIXTA', 'FLUJO') else 'MIXTA'
+                if 'cuspp' in datos:
+                    pplan.cuspp = (datos.get('cuspp') or '').strip().upper() or None
+                if 'exonerado_seguro_afp' in datos:
+                    pplan.exonerado_seguro_afp = str(datos.get('exonerado_seguro_afp') or '').lower() in ('1', 'true', 'si', 'on')
+                if 'tiene_asignacion_familiar' in datos:
+                    pplan.tiene_asignacion_familiar = str(datos.get('tiene_asignacion_familiar') or '').lower() in ('1', 'true', 'si', 'on')
+                elif 'asignacion_familiar' in datos:
+                    pplan.tiene_asignacion_familiar = _to_num_opt(datos.get('asignacion_familiar')) > 0
+                if 'aplica_renta_5ta' in datos:
+                    pplan.aplica_renta_5ta = str(datos.get('aplica_renta_5ta') or '').lower() not in ('0', 'false', 'no')
+                if 'eps_mensual' in datos:
+                    pplan.eps_mensual = _to_num_opt(datos.get('eps_mensual'))
+                if 'retencion_judicial_pct' in datos:
+                    pplan.retencion_judicial_pct = _to_num_opt(datos.get('retencion_judicial_pct'))
+                if 'retencion_judicial_fija' in datos:
+                    pplan.retencion_judicial_fija = _to_num_opt(datos.get('retencion_judicial_fija'))
+            except Exception:
+                pass
+
+        # --- ACTUALIZAR DATOS BANCARIOS ---
+        if datos.get('banco') or datos.get('numero_cuenta') or datos.get('cci'):
+            ban = DatosBancarios.query.filter_by(empleado_id=empleado.id_empleado).first()
+            if ban:
+                ban.banco = datos.get('banco') or ban.banco
+                ban.tipo_cuenta = datos.get('tipo_cuenta') or ban.tipo_cuenta
+                ban.numero_cuenta = datos.get('numero_cuenta') or ''
+                ban.cci = datos.get('cci') or ''
+            else:
+                db.session.add(DatosBancarios(
+                    empleado_id=empleado.id_empleado,
+                    banco=datos.get('banco'),
+                    tipo_cuenta=datos.get('tipo_cuenta') or 'AHORROS',
+                    numero_cuenta=datos.get('numero_cuenta'),
+                    cci=datos.get('cci'),
+                ))
+
         db.session.commit()
+        # Reflejar cambios (AFP/ONP, sueldo, asignación familiar, banco) en planillas en BORRADOR
+        try:
+            _sync_pl = app.extensions.get('planilla_sync_empleado')
+            if callable(_sync_pl):
+                _sync_pl(empleado.id_empleado)
+        except Exception:
+            pass
         return jsonify({'mensaje': 'Empleado actualizado correctamente'}), 200
 
     except Exception as e:
@@ -6298,7 +7473,7 @@ def eliminar_documento(id_doc):
 
         # Obtener nombre del empleado para la auditoría
         empleado = Empleado.query.get(id_empleado)
-        nombre_empleado = empleado.nombres if empleado else f'ID {id_empleado}'
+        nombre_empleado = empleado.nombre_completo if empleado else f'ID {id_empleado}'
 
         # 2. Eliminar el registro de la base de datos
         db.session.delete(documento)
@@ -6337,11 +7512,595 @@ def cesar_empleado(id):
     try:
         empleado = Empleado.query.get_or_404(id)
         empleado.estado = 'CESADO'
+        if not empleado.fecha_cese:
+            empleado.fecha_cese = date.today()
         db.session.commit()
-        return jsonify({'success': True})
+        return jsonify({'success': True, 'fecha_cese': empleado.fecha_cese.strftime('%d/%m/%Y')})
     except Exception as e:
         db.session.rollback()
         return jsonify({'success': False, 'message': str(e)})
+
+
+@app.route('/api/empleados/<int:id_empleado>/record_asistencia', methods=['GET'])
+def record_asistencia_por_empleado(id_empleado):
+    """
+    Récord consolidado de asistencia de un colaborador: cruza su planilla
+    diaria (A, T, F, DM, MJ, V, LSG, LG, DT, FT, etc., pasajes, viáticos,
+    justificación) con las marcaciones reales, horas trabajadas, tardanzas,
+    sobretiempo, permisos y banco de horas de Control de Asistencia.
+    """
+    try:
+        empleado = Empleado.query.get_or_404(id_empleado)
+
+        # Periodo por defecto: ciclo de planilla vigente (26 del mes anterior -> 25 actual)
+        hoy = date.today()
+        def _parse_d(s, default_d):
+            if not s:
+                return default_d
+            try:
+                return datetime.strptime(str(s).strip()[:10], "%Y-%m-%d").date()
+            except ValueError:
+                return default_d
+
+        if hoy.day >= 26:
+            def_desde = date(hoy.year, hoy.month, 26)
+            sig_mes = hoy.month + 1
+            sig_anio = hoy.year + (1 if sig_mes > 12 else 0)
+            sig_mes = 1 if sig_mes > 12 else sig_mes
+            def_hasta = date(sig_anio, sig_mes, 25)
+        else:
+            prev_mes = hoy.month - 1
+            prev_anio = hoy.year - (1 if prev_mes < 1 else 0)
+            prev_mes = 12 if prev_mes < 1 else prev_mes
+            def_desde = date(prev_anio, prev_mes, 26)
+            def_hasta = date(hoy.year, hoy.month, 25)
+
+        desde = _parse_d(request.args.get('desde'), def_desde)
+        hasta = _parse_d(request.args.get('hasta'), def_hasta)
+        if hasta < desde:
+            desde, hasta = hasta, desde
+
+        NOMBRES_ESTADO = {
+            'A': 'Asistió', 'T': 'Tardanza', 'F': 'Falta injustificada',
+            'DM': 'Descanso médico', 'MJ': 'Media jornada', 'V': 'Vacaciones',
+            'LG': 'Licencia con goce', 'LSG': 'Licencia sin goce',
+            'DT': 'Descanso trabajado', 'FT': 'Feriado trabajado',
+            'R': 'Renuncia / Cese', 'SU': 'Suspensión', 'CE': 'Cese',
+            'FG': 'Falta justificada', 'LD': 'Licencia por duelo',
+            'DC': 'Descanso compensatorio', 'AP': 'Apoyo / Comisión',
+            'LP': 'Licencia paternidad', 'TC': 'Trabajo de campo',
+        }
+        DIAS_SEM = ['Lun', 'Mar', 'Mié', 'Jue', 'Vie', 'Sáb', 'Dom']
+
+        # 1) Registros de planilla en todas las tablas de área (por si rotó de área)
+        planilla_por_fecha = {}
+        for clave_area, cfg in ASISTENCIA_AREAS.items():
+            modelo = cfg['modelo']
+            filas_p = (modelo.query
+                       .filter(modelo.id_empleado == id_empleado,
+                               modelo.fec_asist >= desde,
+                               modelo.fec_asist <= hasta)
+                       .order_by(modelo.fec_asist.asc()).all())
+            for r in filas_p:
+                if not r.fec_asist:
+                    continue
+                est = str(r.estado or '').strip().upper()
+                if not est or est in ('-', 'NULL'):
+                    continue
+                f_iso = r.fec_asist.strftime('%Y-%m-%d')
+                # Si hubiera más de una tabla con el mismo día, priorizar la que coincida con su área
+                prev = planilla_por_fecha.get(f_iso)
+                es_su_area = (empleado.area or '').strip().upper() in [a.upper() for a in cfg.get('areas', [])]
+                if prev is None or es_su_area:
+                    planilla_por_fecha[f_iso] = {
+                        'estado': est,
+                        'area': cfg.get('nombre') or r.area or '',
+                        'justificacion': (r.justificacion or '').strip(),
+                        'pasajes': str(r.pasajes).strip() if getattr(r, 'pasajes', None) not in (None, '', 'None') else '',
+                        'viaticos': float(r.viaticos) if getattr(r, 'viaticos', None) not in (None, '') else 0.0,
+                        'ruta': (getattr(r, 'ruta', None) or '').strip(),
+                    }
+
+        # 2) Registros reales de Control de Asistencia (marcaciones, jornadas, permisos, banco de horas)
+        asist_rec = (ASISTENCIA["record_asistencia_empleado"](id_empleado, desde, hasta)
+                     if ASISTENCIA else {"jornadas": {}, "permisos": [], "banco_horas": [], "saldo": None})
+        jornadas_map = asist_rec.get("jornadas") or {}
+
+        # 2b) Actividad real en Campo (módulo Gerencia: MatrizValidacion + Produccion + CargaDiaria)
+        campo_emp = _calcular_campo_lote([id_empleado], desde, hasta, con_cargas=True).get(id_empleado, {})
+        es_admin = 'ADMIN' in (empleado.area or '').strip().upper()
+        fechas_campo_global = _fechas_campo_activas(desde, hasta) if (not es_admin) else set()
+
+        # 3) Unificar por fecha (Planilla + Reloj + Campo)
+        fechas_todas = sorted(
+            set(planilla_por_fecha.keys()) | set(jornadas_map.keys()) | set(campo_emp.keys()),
+            reverse=True,
+        )
+        conteo_estados = {}
+        dias_out = []
+        tot_trabajados_min = 0
+        tot_trabajados_reloj_min = 0
+        tot_trabajados_campo_min = 0
+        tot_ordenes_campo = 0
+        tot_muertos_campo_min = 0
+        tot_tardanza_min = 0
+        tot_sobretiempo_min = 0
+        dias_asistidos = 0
+        dias_tardanza = 0
+        dias_faltas = 0
+        dias_licencias = 0
+        dias_con_campo = 0
+        alertas_cruce_cnt = 0
+
+        for f_iso in fechas_todas:
+            f_obj = datetime.strptime(f_iso, '%Y-%m-%d').date()
+            pl = planilla_por_fecha.get(f_iso)
+            jd = jornadas_map.get(f_iso)
+            cp = campo_emp.get(f_iso)
+
+            est = (pl['estado'] if pl else None) or (jd.get('estado_final') if jd else None) or (jd.get('estado_sugerido') if jd else None) or ''
+            if est:
+                conteo_estados[est] = conteo_estados.get(est, 0) + 1
+            if est in ('A', 'T', 'DT', 'FT', 'MJ', 'TC', 'AP'):
+                dias_asistidos += 1
+            if est == 'T' or (jd and jd.get('minutos_tardanza', 0) > 0):
+                dias_tardanza += 1
+            if est in ('F', 'LSG', 'SU'):
+                dias_faltas += 1
+            if est in ('DM', 'V', 'LG', 'LP', 'LD', 'DC', 'FG'):
+                dias_licencias += 1
+
+            tiene_reloj_dia = bool(jd and (jd.get('entrada') or jd.get('salida') or jd.get('minutos_trabajados', 0) > 0))
+            if tiene_reloj_dia:
+                fuente_horas = 'reloj'
+                ent_dia = jd.get('entrada')
+                sal_dia = jd.get('salida')
+                m_trab = jd.get('minutos_trabajados', 0)
+                tot_trabajados_reloj_min += m_trab
+            elif cp:
+                fuente_horas = 'campo'
+                ent_dia = cp.get('inicio')
+                sal_dia = cp.get('fin')
+                m_trab = cp.get('minutos_trabajados', 0)
+                tot_trabajados_campo_min += m_trab
+            else:
+                fuente_horas = 'planilla'
+                ent_dia = None
+                sal_dia = None
+                m_trab = 0
+
+            ordenes_c = cp.get('ordenes', 0) if cp else 0
+            meta_c = cp.get('meta', 0) if cp else 0
+            avance_c = cp.get('avance_pct') if cp else None
+            muertos_c = cp.get('minutos_muertos', 0) if cp else 0
+            act_c = cp.get('actividad') if cp else None
+            if cp:
+                dias_con_campo += 1
+                tot_ordenes_campo += ordenes_c
+                tot_muertos_campo_min += muertos_c
+
+            # Cruce automático Planilla vs. Campo (alerta para RRHH)
+            alerta_cruce = None
+            if est in ('F', 'DM', 'V', 'LSG', 'SU') and ordenes_c > 0:
+                alerta_cruce = f"Ejecutó {ordenes_c} órdenes en campo pese a {est} en planilla"
+                alertas_cruce_cnt += 1
+            elif est in ('A', 'T') and (not es_admin) and (not tiene_reloj_dia) and ordenes_c == 0 and (f_iso in fechas_campo_global):
+                alerta_cruce = "Asistió en planilla pero sin órdenes registradas en campo"
+                alertas_cruce_cnt += 1
+
+            m_tard = jd.get('minutos_tardanza', 0) if jd else 0
+            m_st = jd.get('minutos_sobretiempo', 0) if jd else 0
+            m_ref = jd.get('minutos_refrigerio', 0) if jd else 0
+            tot_trabajados_min += m_trab
+            tot_tardanza_min += m_tard
+            tot_sobretiempo_min += m_st
+
+            obs_partes = []
+            if pl and pl['justificacion']:
+                obs_partes.append(pl['justificacion'])
+            if jd and jd.get('motivo_revision'):
+                obs_partes.append(jd['motivo_revision'])
+
+            dias_out.append({
+                'fecha': f_obj.strftime('%d/%m/%Y'),
+                'fecha_iso': f_iso,
+                'dia_semana': DIAS_SEM[f_obj.weekday()],
+                'estado': est,
+                'estado_nombre': NOMBRES_ESTADO.get(est, est or 'Sin letra'),
+                'en_planilla': bool(pl),
+                'area_planilla': pl['area'] if pl else (empleado.area or ''),
+                'fuente_horas': fuente_horas,
+                'entrada': ent_dia,
+                'salida': sal_dia,
+                'sal_refrig': jd.get('sal_refrig') if jd else None,
+                'ret_refrig': jd.get('ret_refrig') if jd else None,
+                'minutos_refrigerio': m_ref,
+                'minutos_trabajados': m_trab,
+                'minutos_tardanza': m_tard,
+                'minutos_sobretiempo': m_st,
+                'ordenes_campo': ordenes_c,
+                'meta_campo': meta_c,
+                'avance_pct': avance_c,
+                'minutos_muertos_campo': muertos_c,
+                'actividad_campo': act_c,
+                'alerta_cruce': alerta_cruce,
+                'pasajes': pl['pasajes'] if pl else '',
+                'viaticos': pl['viaticos'] if pl else 0.0,
+                'ruta': pl['ruta'] if pl else '',
+                'observacion': ' · '.join(obs_partes),
+            })
+
+        def _fmt_hm(m):
+            m = int(m or 0)
+            if m <= 0:
+                return '0 h'
+            h, r = divmod(m, 60)
+            if h and r:
+                return f"{h} h {r} min"
+            return f"{h} h" if h else f"{r} min"
+
+        nombre_full = f"{empleado.apellidos or ''} {empleado.nombres or ''}".strip() if empleado.apellidos else (empleado.nombres or '')
+        permisos_lista = asist_rec.get("permisos") or []
+        banco_lista = asist_rec.get("banco_horas") or []
+
+        if tot_trabajados_reloj_min > 0 and tot_trabajados_campo_min > 0:
+            fuente_resumen = 'mixto'
+        elif tot_trabajados_campo_min > 0:
+            fuente_resumen = 'campo'
+        elif tot_trabajados_reloj_min > 0:
+            fuente_resumen = 'reloj'
+        else:
+            fuente_resumen = 'campo' if (not es_admin) else 'reloj'
+
+        return jsonify({
+            'success': True,
+            'empleado': {
+                'id': empleado.id_empleado,
+                'nombre': nombre_full,
+                'dni': empleado.dni or '-',
+                'area': empleado.area or '-',
+                'cargo': empleado.cargo or '-',
+                'estado': empleado.estado or '-',
+                'es_campo': not es_admin,
+            },
+            'desde': desde.strftime('%Y-%m-%d'),
+            'hasta': hasta.strftime('%Y-%m-%d'),
+            'resumen': {
+                'dias_registrados': len(dias_out),
+                'dias_asistidos': dias_asistidos,
+                'dias_tardanza': dias_tardanza,
+                'minutos_tardanza': tot_tardanza_min,
+                'tardanza_texto': _fmt_hm(tot_tardanza_min),
+                'dias_faltas': dias_faltas,
+                'dias_licencias': dias_licencias,
+                'minutos_trabajados': tot_trabajados_min,
+                'trabajado_texto': _fmt_hm(tot_trabajados_min),
+                'minutos_trabajados_reloj': tot_trabajados_reloj_min,
+                'minutos_trabajados_campo': tot_trabajados_campo_min,
+                'fuente_horas': fuente_resumen,
+                'dias_campo': dias_con_campo,
+                'ordenes_campo': tot_ordenes_campo,
+                'minutos_muertos_campo': tot_muertos_campo_min,
+                'muerto_texto': _fmt_hm(tot_muertos_campo_min),
+                'alertas_cruce': alertas_cruce_cnt,
+                'minutos_sobretiempo': tot_sobretiempo_min,
+                'sobretiempo_texto': _fmt_hm(tot_sobretiempo_min),
+                'permisos_total': len(permisos_lista),
+                'permisos_pendientes': sum(1 for p in permisos_lista if p.get('estado') == 'SOLICITADO'),
+                'saldo_banco': asist_rec.get('saldo'),
+            },
+            'conteo_estados': [
+                {'codigo': k, 'nombre': NOMBRES_ESTADO.get(k, k), 'cantidad': v}
+                for k, v in sorted(conteo_estados.items(), key=lambda x: (-x[1], x[0]))
+            ],
+            'dias': dias_out,
+            'permisos': permisos_lista,
+            'banco_horas': banco_lista,
+        }), 200
+    except Exception as e:
+        app.logger.exception(f"[RECORD ASISTENCIA] Error: {e}")
+        return jsonify({'success': False, 'error': 'No se pudo cargar el récord de asistencia.'}), 500
+
+
+@app.route('/api/empleados/<int:id_empleado>/ubicacion', methods=['GET'])
+def ubicacion_actual_empleado(id_empleado):
+    """
+    Devuelve la ubicación actual o última conocida del colaborador para el mapa
+    de Gestión de Empleados, en orden de prioridad:
+      1) Monitoreo GPS en vivo (estado_dispositivo + recorrido de hoy en ubicacion_operario)
+      2) Última marcación con GPS en Control de Asistencia (asistencia_marcacion)
+      3) Última orden con GPS en Campo / Gerencia (MatrizValidacion / Produccion)
+    """
+    if not session.get('user_id'):
+        return jsonify({'success': False, 'error': 'Sesión expirada. Inicia sesión nuevamente.'}), 401
+
+    try:
+        from .monitoreo import ahora_lima, estado_conexion, resumen_recorrido, CFG_MONITOREO
+
+        empleado = Empleado.query.get_or_404(id_empleado)
+        ahora = ahora_lima()
+        nombre_full = (f"{empleado.apellidos or ''} {empleado.nombres or ''}".strip()
+                       if empleado.apellidos else (empleado.nombres or ''))
+
+        def _hace_texto(seg):
+            if seg is None:
+                return '—'
+            seg = max(0, int(seg))
+            if seg < 60:
+                return 'hace unos seg.'
+            mins = seg // 60
+            if mins < 60:
+                return f'hace {mins} min'
+            hrs = mins // 60
+            rem = mins % 60
+            if hrs < 24:
+                return f'hace {hrs} h {rem} min' if rem else f'hace {hrs} h'
+            dias = hrs // 24
+            return f'hace {dias} día{"s" if dias != 1 else ""}'
+
+        def _coord_valida(lat, lon):
+            try:
+                la, lo = float(lat), float(lon)
+            except (TypeError, ValueError):
+                return None
+            if la == 0 and lo == 0:
+                return None
+            if not (-90.0 <= la <= 90.0 and -180.0 <= lo <= 180.0):
+                return None
+            return (round(la, 7), round(lo, 7))
+
+        usuarios = Usuario.query.filter(Usuario.id_empleado == id_empleado).all()
+        user_ids = [u.id_usuario for u in usuarios]
+        users_by_id = {u.id_usuario: u for u in usuarios}
+
+        fuente = None
+        est_con = 'sin_datos'
+        ubic = None
+        recorrido_hoy = None
+
+        # ------------------------------------------------------------------
+        # 1) MONITOREO GPS EN VIVO (estado_dispositivo + ubicacion_operario)
+        # ------------------------------------------------------------------
+        if user_ids:
+            try:
+                placeholders = ", ".join(f":u{i}" for i in range(len(user_ids)))
+                params = {f"u{i}": uid for i, uid in enumerate(user_ids)}
+                filas_ed = db.session.execute(
+                    text(
+                        "SELECT id_usuario, ultimo_contacto, fecha_ubicacion, lat, lon, "
+                        "precision_m, velocidad, bateria, cargando, gps_activo, red, "
+                        "version_app, modelo, alerta, alerta_desde "
+                        f"FROM estado_dispositivo WHERE id_usuario IN ({placeholders}) "
+                        "ORDER BY ultimo_contacto DESC"
+                    ),
+                    params,
+                ).mappings().all()
+
+                elegido = None
+                for row in filas_ed:
+                    if _coord_valida(row.get('lat'), row.get('lon')):
+                        elegido = row
+                        break
+
+                if elegido:
+                    c_ok = _coord_valida(elegido['lat'], elegido['lon'])
+                    f_ubic = elegido.get('fecha_ubicacion')
+                    f_cont = elegido.get('ultimo_contacto')
+                    hace_u = int((ahora - f_ubic).total_seconds()) if f_ubic else None
+                    hace_c = int((ahora - f_cont).total_seconds()) if f_cont else None
+                    est_con = estado_conexion(f_cont, ahora, CFG_MONITOREO)
+                    vel_ms = elegido.get('velocidad')
+                    vel_kmh = round(float(vel_ms) * 3.6, 1) if vel_ms is not None else None
+                    u_obj = users_by_id.get(elegido['id_usuario'])
+
+                    fuente = 'monitoreo'
+                    ubic = {
+                        'lat': c_ok[0],
+                        'lon': c_ok[1],
+                        'precision_m': round(float(elegido['precision_m']), 1) if elegido.get('precision_m') is not None else None,
+                        'velocidad_kmh': vel_kmh,
+                        'fecha_ubicacion': f_ubic.strftime('%d/%m/%Y %H:%M:%S') if f_ubic else None,
+                        'ultimo_contacto': f_cont.strftime('%d/%m/%Y %H:%M:%S') if f_cont else None,
+                        'hace_s': hace_u if hace_u is not None else hace_c,
+                        'hace_texto': _hace_texto(hace_u if hace_u is not None else hace_c),
+                        'bateria': elegido.get('bateria'),
+                        'cargando': bool(elegido.get('cargando')),
+                        'gps_activo': elegido.get('gps_activo'),
+                        'red': elegido.get('red'),
+                        'modelo': elegido.get('modelo'),
+                        'alerta': bool(elegido.get('alerta')),
+                        'usuario_app': u_obj.user if u_obj else None,
+                        'detalle': 'Señal GPS en vivo desde app TECHDITO',
+                    }
+
+                    # Recorrido de hoy (mismo cálculo que Monitoreo -> Recorrido)
+                    try:
+                        hoy_ini = ahora.replace(hour=0, minute=0, second=0, microsecond=0)
+                        hoy_fin = hoy_ini + timedelta(days=1)
+                        filas_rec = db.session.execute(
+                            text(
+                                "SELECT fecha_hora, lat, lon, precision_m, velocidad, bateria "
+                                "FROM ubicacion_operario "
+                                "WHERE id_usuario = :uid AND fecha_hora >= :d1 AND fecha_hora < :d2 "
+                                "ORDER BY fecha_hora ASC"
+                            ),
+                            {'uid': elegido['id_usuario'], 'd1': hoy_ini, 'd2': hoy_fin},
+                        ).mappings().all()
+                        pts = [
+                            {
+                                'fecha_hora': r['fecha_hora'],
+                                'lat': float(r['lat']),
+                                'lon': float(r['lon']),
+                                'precision_m': float(r['precision_m']) if r['precision_m'] is not None else None,
+                                'velocidad': float(r['velocidad']) if r['velocidad'] is not None else None,
+                                'bateria': r['bateria'],
+                            }
+                            for r in filas_rec
+                            if r['fecha_hora'] and _coord_valida(r['lat'], r['lon'])
+                        ]
+                        if pts:
+                            res_rec = resumen_recorrido(pts, CFG_MONITOREO)
+                            # Si hay muchos puntos, muestrear manteniendo inicio y fin
+                            paso = max(1, len(pts) // 400)
+                            pts_out = pts[::paso]
+                            if pts_out[-1] is not pts[-1]:
+                                pts_out.append(pts[-1])
+                            recorrido_hoy = {
+                                'fecha': hoy_ini.strftime('%d/%m/%Y'),
+                                'distancia_km': res_rec.get('distancia_km', 0),
+                                'inicio': res_rec.get('inicio'),
+                                'fin': res_rec.get('fin'),
+                                'paradas': res_rec.get('paradas', []),
+                                'total_puntos': len(pts),
+                                'puntos': [
+                                    {
+                                        't': p['fecha_hora'].strftime('%H:%M'),
+                                        'lat': p['lat'],
+                                        'lon': p['lon'],
+                                        'bat': p['bateria'],
+                                    }
+                                    for p in pts_out
+                                ],
+                            }
+                    except Exception:
+                        recorrido_hoy = None
+            except Exception as e_mon:
+                app.logger.debug(f"[UBICACION EMPLEADO] Sin tabla/datos de monitoreo: {e_mon}")
+
+        # ------------------------------------------------------------------
+        # 2) FALLBACK: Última marcación GPS en Control de Asistencia
+        # ------------------------------------------------------------------
+        if ubic is None:
+            try:
+                fila_m = db.session.execute(
+                    text(
+                        "SELECT tipo, fecha_hora, latitud, longitud, precision_m, metodo "
+                        "FROM asistencia_marcacion "
+                        "WHERE id_empleado = :eid AND (anulada = 0 OR anulada IS NULL) "
+                        "AND latitud IS NOT NULL AND longitud IS NOT NULL "
+                        "ORDER BY fecha_hora DESC LIMIT 1"
+                    ),
+                    {'eid': id_empleado},
+                ).mappings().first()
+                if fila_m:
+                    c_ok = _coord_valida(fila_m.get('latitud'), fila_m.get('longitud'))
+                    if c_ok:
+                        fh = fila_m.get('fecha_hora')
+                        hace_s = int((ahora - fh).total_seconds()) if fh else None
+                        fuente = 'asistencia'
+                        est_con = 'referencia'
+                        ubic = {
+                            'lat': c_ok[0],
+                            'lon': c_ok[1],
+                            'precision_m': round(float(fila_m['precision_m']), 1) if fila_m.get('precision_m') is not None else None,
+                            'velocidad_kmh': None,
+                            'fecha_ubicacion': fh.strftime('%d/%m/%Y %H:%M:%S') if fh else None,
+                            'ultimo_contacto': fh.strftime('%d/%m/%Y %H:%M:%S') if fh else None,
+                            'hace_s': hace_s,
+                            'hace_texto': _hace_texto(hace_s),
+                            'bateria': None,
+                            'cargando': False,
+                            'gps_activo': None,
+                            'red': None,
+                            'modelo': None,
+                            'alerta': False,
+                            'usuario_app': usuarios[0].user if usuarios else None,
+                            'detalle': f"Última marcación de asistencia ({fila_m.get('tipo') or 'MARCACIÓN'} · {fila_m.get('metodo') or 'APP'})",
+                        }
+            except Exception as e_as:
+                app.logger.debug(f"[UBICACION EMPLEADO] Sin marcación GPS: {e_as}")
+
+        # ------------------------------------------------------------------
+        # 3) FALLBACK: Última orden con GPS en Campo (Gerencia)
+        # ------------------------------------------------------------------
+        if ubic is None:
+            candidatos = []
+            try:
+                r_mat = (MatrizValidacion.query
+                         .filter(MatrizValidacion.id_empleado == id_empleado,
+                                 MatrizValidacion.latitud.isnot(None),
+                                 MatrizValidacion.longitud.isnot(None))
+                         .order_by(MatrizValidacion.fecha_lectura.desc(),
+                                   MatrizValidacion.id_matriz.desc())
+                         .first())
+                if r_mat:
+                    c_ok = _coord_valida(r_mat.latitud, r_mat.longitud)
+                    if c_ok and (-20.0 <= c_ok[0] <= 1.0 and -82.0 <= c_ok[1] <= -68.0):
+                        m_h = _campo_a_min(r_mat.horalec)
+                        hh, mm = divmod(m_h, 60) if m_h is not None else (12, 0)
+                        fh = datetime(r_mat.fecha_lectura.year, r_mat.fecha_lectura.month, r_mat.fecha_lectura.day, hh, mm) if r_mat.fecha_lectura else None
+                        dir_txt = ' '.join(x for x in [getattr(r_mat, 'urbanizacion', None), getattr(r_mat, 'calle', None)] if x)
+                        candidatos.append((fh or datetime.min, c_ok, f"Última lectura en campo (Sum. {r_mat.clicodfac or '-'})" + (f" · {dir_txt}" if dir_txt else '')))
+            except Exception:
+                pass
+
+            try:
+                r_pr = (Produccion.query
+                        .filter(Produccion.id_empleado == id_empleado,
+                                Produccion.latitud.isnot(None),
+                                Produccion.longitud.isnot(None))
+                        .order_by(Produccion.fecha_fin.desc(),
+                                  Produccion.hora_fin.desc())
+                        .first())
+                if r_pr:
+                    c_ok = _coord_valida(r_pr.latitud, r_pr.longitud)
+                    if c_ok and (-20.0 <= c_ok[0] <= 1.0 and -82.0 <= c_ok[1] <= -68.0):
+                        m_h = _campo_a_min(r_pr.hora_fin or r_pr.hora_ini)
+                        hh, mm = divmod(m_h, 60) if m_h is not None else (12, 0)
+                        fh = datetime(r_pr.fecha_fin.year, r_pr.fecha_fin.month, r_pr.fecha_fin.day, hh, mm) if r_pr.fecha_fin else None
+                        dir_txt = ' '.join(x for x in [r_pr.urba, r_pr.calle] if x)
+                        candidatos.append((fh or datetime.min, c_ok, f"Última orden en campo ({r_pr.actividad or 'PRODUCCIÓN'} · Sum. {r_pr.suministro or '-'})" + (f" · {dir_txt}" if dir_txt else '')))
+            except Exception:
+                pass
+
+            if candidatos:
+                candidatos.sort(key=lambda x: x[0], reverse=True)
+                fh, c_ok, det_txt = candidatos[0]
+                fh_real = fh if fh != datetime.min else None
+                hace_s = int((ahora - fh_real).total_seconds()) if fh_real else None
+                fuente = 'campo'
+                est_con = 'referencia'
+                ubic = {
+                    'lat': c_ok[0],
+                    'lon': c_ok[1],
+                    'precision_m': None,
+                    'velocidad_kmh': None,
+                    'fecha_ubicacion': fh_real.strftime('%d/%m/%Y %H:%M') if fh_real else None,
+                    'ultimo_contacto': fh_real.strftime('%d/%m/%Y %H:%M') if fh_real else None,
+                    'hace_s': hace_s,
+                    'hace_texto': _hace_texto(hace_s),
+                    'bateria': None,
+                    'cargando': False,
+                    'gps_activo': None,
+                    'red': None,
+                    'modelo': None,
+                    'alerta': False,
+                    'usuario_app': usuarios[0].user if usuarios else None,
+                    'detalle': det_txt,
+                }
+
+        return jsonify({
+            'success': True,
+            'ahora': ahora.strftime('%d/%m/%Y %H:%M:%S'),
+            'empleado': {
+                'id': empleado.id_empleado,
+                'nombre': nombre_full,
+                'dni': empleado.dni or '-',
+                'area': empleado.area or '-',
+                'cargo': empleado.cargo or '-',
+                'telefono': empleado.telefono or '-',
+                'tiene_usuario': bool(usuarios),
+                'usuario_app': usuarios[0].user if usuarios else None,
+            },
+            'tiene_ubicacion': ubic is not None,
+            'fuente': fuente,
+            'estado_conexion': est_con,
+            'ubicacion': ubic,
+            'recorrido_hoy': recorrido_hoy,
+        }), 200
+    except Exception as e:
+        app.logger.exception(f"[UBICACION EMPLEADO] Error: {e}")
+        return jsonify({'success': False, 'error': 'No se pudo consultar la ubicación del colaborador.'}), 500
     
     
 @app.route('/api/reportes/asistencia', methods=['GET'])
@@ -6359,11 +8118,11 @@ def api_reporte_asistencia():
         EmpleadoNorte, EmpleadoRecaudacion, EmpleadoAdministrativo
     ]
 
-    # Diccionario con TODAS tus claves inicializadas en 0
+    # Diccionario con TODAS tus claves inicializadas en 0 (incluye T y MJ)
     conteo = {
-        'A': 0, 'DT': 0, 'FT': 0, 'LG': 0, 'DM': 0, 'V': 0, 'LSG': 0,
+        'A': 0, 'T': 0, 'MJ': 0, 'DT': 0, 'FT': 0, 'LG': 0, 'DM': 0, 'V': 0, 'LSG': 0,
         'F': 0, 'R': 0, 'SU': 0, 'CE': 0, 'FG': 0, 'LD': 0, 'DC': 0,
-        'AP': 0, 'LP': 0, 'TC': 0
+        'AP': 0, 'LP': 0, 'LM': 0, 'LFG': 0, 'TC': 0
     }
 
     for modelo in tablas_asistencia:
@@ -6408,25 +8167,28 @@ def api_gastos_incidencias():
     ]
 
     gastos_data = {'areas': [], 'viaticos': [], 'pasajes': []}
+    incidencias_por_area = {'areas': [], 'faltas': [], 'dm': [], 'tardanzas': []}
     incidencias_dia = {'Lunes': 0, 'Martes': 0, 'Miércoles': 0, 'Jueves': 0, 'Viernes': 0, 'Sábado': 0, 'Domingo': 0}
     dias_semana = ['Lunes', 'Martes', 'Miércoles', 'Jueves', 'Viernes', 'Sábado', 'Domingo']
+    tendencia_map = {}   # fecha_iso -> {'fecha': 'dd/mm', 'asistidos': 0, 'tardanzas': 0, 'incidencias': 0}
 
     # --- NUEVOS DICCIONARIOS PARA RANKING ---
-    ranking_inc_map = {} # {id: {'nombre': '', 'faltas': 0, 'dm': 0}}
-    ranking_gastos_map = {} # {id: {'nombre': '', 'pasajes': 0, 'viaticos': 0}}
+    ranking_inc_map = {} # {id: {'nombre': '', 'area': '', 'faltas': 0, 'dm': 0, 'tardanzas': 0}}
+    ranking_gastos_map = {} # {id: {'nombre': '', 'area': '', 'pasajes': 0, 'viaticos': 0}}
+    total_pasajes_global = 0.0
+    total_viaticos_global = 0.0
 
     for nombre_area, modelo in tablas:
-        # Hacemos un JOIN con la tabla Empleado para traer el nombre
         query = db.session.query(
             modelo.id_empleado,
-            Empleado.nombres.label('nombre_empleado'),
-            Empleado.area.label('area_real'), 
+            Empleado.expr_nombre_completo().label('nombre_empleado'),
+            Empleado.area.label('area_real'),
             modelo.fec_asist,
             modelo.estado,
             modelo.viaticos,
             modelo.pasajes
-        ).join(Empleado, Empleado.id_empleado == modelo.id_empleado).filter( # <--- AQUÍ EL CAMBIO
-            modelo.fec_asist >= inicio, 
+        ).join(Empleado, Empleado.id_empleado == modelo.id_empleado).filter(
+            modelo.fec_asist >= inicio,
             modelo.fec_asist <= fin
         )
 
@@ -6434,80 +8196,134 @@ def api_gastos_incidencias():
             try:
                 emp_id_int = int(empleado_id)
                 query = query.filter(modelo.id_empleado == emp_id_int)
-            except ValueError: pass
+            except ValueError:
+                pass
 
         registros = query.all()
-        suma_viaticos_area = 0
-        suma_pasajes_area = 0
+        suma_viaticos_area = 0.0
+        suma_pasajes_area = 0.0
+        faltas_area = 0
+        dm_area = 0
+        tard_area = 0
 
         for reg in registros:
             e_id = reg.id_empleado
             nombre = reg.nombre_empleado or f"Emp. {e_id}"
-            area_empleado = reg.area_real
-            
+            area_empleado = reg.area_real or nombre_area
+
             # --- 1. PROCESAMIENTO DE GASTOS ---
-            v_val = 0
-            p_val = 0
-            try: v_val = float(reg.viaticos or 0)
-            except: pass
-            try: p_val = float(reg.pasajes or 0)
-            except: pass
+            v_val = 0.0
+            p_val = 0.0
+            try:
+                v_val = float(reg.viaticos or 0)
+            except Exception:
+                pass
+            try:
+                p_val = float(reg.pasajes or 0)
+            except Exception:
+                pass
 
             suma_viaticos_area += v_val
             suma_pasajes_area += p_val
+            total_viaticos_global += v_val
+            total_pasajes_global += p_val
 
-            # Acumular para el ranking global de gastos
-            if e_id not in ranking_gastos_map:
-                # Agregamos 'area': nombre_area aquí
-                ranking_gastos_map[e_id] = {'nombre': nombre, 'area': area_empleado, 'pasajes': 0, 'viaticos': 0}
-            
-            ranking_gastos_map[e_id]['pasajes'] += p_val
-            ranking_gastos_map[e_id]['viaticos'] += v_val
+            if v_val > 0 or p_val > 0:
+                if e_id not in ranking_gastos_map:
+                    ranking_gastos_map[e_id] = {'nombre': nombre, 'area': area_empleado, 'pasajes': 0.0, 'viaticos': 0.0}
+                ranking_gastos_map[e_id]['pasajes'] += p_val
+                ranking_gastos_map[e_id]['viaticos'] += v_val
 
-            # --- 2. PROCESAMIENTO DE INCIDENCIAS ---
+            # --- 2. PROCESAMIENTO DE ASISTENCIA / INCIDENCIAS / TENDENCIA ---
             estado = (reg.estado or '').strip().upper()
-            
-            if estado in ['F', 'DM']:
-                if e_id not in ranking_inc_map:
-                    # Agregamos 'area': nombre_area aquí
-                    ranking_inc_map[e_id] = {'nombre': nombre, 'area': area_empleado, 'faltas': 0, 'dm': 0}
-                
-                if estado == 'F': ranking_inc_map[e_id]['faltas'] += 1
-                if estado == 'DM': ranking_inc_map[e_id]['dm'] += 1
+            if reg.fec_asist and estado and estado not in ('-', 'NULL'):
+                f_iso = reg.fec_asist.strftime('%Y-%m-%d')
+                bucket = tendencia_map.setdefault(f_iso, {
+                    'fecha': reg.fec_asist.strftime('%d/%m'),
+                    'asistidos': 0, 'tardanzas': 0, 'incidencias': 0,
+                })
+                if estado in ('A', 'DT', 'FT', 'MJ', 'TC', 'AP'):
+                    bucket['asistidos'] += 1
+                elif estado == 'T':
+                    bucket['asistidos'] += 1
+                    bucket['tardanzas'] += 1
+                elif estado in ('F', 'DM', 'LSG', 'SU'):
+                    bucket['incidencias'] += 1
 
-                # Gráfico por día
-                if reg.fec_asist:
+            if estado in ('F', 'DM', 'T'):
+                if e_id not in ranking_inc_map:
+                    ranking_inc_map[e_id] = {'nombre': nombre, 'area': area_empleado, 'faltas': 0, 'dm': 0, 'tardanzas': 0}
+
+                if estado == 'F':
+                    ranking_inc_map[e_id]['faltas'] += 1
+                    faltas_area += 1
+                elif estado == 'DM':
+                    ranking_inc_map[e_id]['dm'] += 1
+                    dm_area += 1
+                elif estado == 'T':
+                    ranking_inc_map[e_id]['tardanzas'] += 1
+                    tard_area += 1
+
+                if estado in ('F', 'DM') and reg.fec_asist:
                     try:
                         dia_idx = reg.fec_asist.weekday()
                         incidencias_dia[dias_semana[dia_idx]] += 1
-                    except: pass
+                    except Exception:
+                        pass
 
         gastos_data['areas'].append(nombre_area)
-        gastos_data['viaticos'].append(suma_viaticos_area)
-        gastos_data['pasajes'].append(suma_pasajes_area)
-    
+        gastos_data['viaticos'].append(round(suma_viaticos_area, 2))
+        gastos_data['pasajes'].append(round(suma_pasajes_area, 2))
+
+        incidencias_por_area['areas'].append(nombre_area)
+        incidencias_por_area['faltas'].append(faltas_area)
+        incidencias_por_area['dm'].append(dm_area)
+        incidencias_por_area['tardanzas'].append(tard_area)
+
     incidencias_final = {dia: incidencias_dia[dia] for dia in dias_semana}
+    tendencia_diaria = [tendencia_map[k] for k in sorted(tendencia_map.keys())]
 
     # --- 3. ORDENAR Y OBTENER TOP 10 ---
-    # Ordenar incidencias por la suma de (faltas + dm)
     lista_incidencias = sorted(
-        ranking_inc_map.values(), 
-        key=lambda x: (x['faltas'] + x['dm']), 
+        ranking_inc_map.values(),
+        key=lambda x: (x['faltas'] * 3 + x['dm'] * 2 + x['tardanzas']),
         reverse=True
     )[:10]
 
-    # Ordenar gastos por la suma de (pasajes + viaticos)
     lista_gastos = sorted(
-        ranking_gastos_map.values(), 
-        key=lambda x: (x['pasajes'] + x['viaticos']), 
+        ranking_gastos_map.values(),
+        key=lambda x: (x['pasajes'] + x['viaticos']),
         reverse=True
     )[:10]
+
+    # --- 4. RESUMEN DE CONTROL DE ASISTENCIA Y ACTIVIDAD EN CAMPO (GERENCIA) ---
+    control_asist = None
+    campo_gerencial = None
+    try:
+        d_ini = datetime.strptime(str(inicio)[:10], '%Y-%m-%d').date()
+        d_fin = datetime.strptime(str(fin)[:10], '%Y-%m-%d').date()
+        if ASISTENCIA:
+            control_asist = ASISTENCIA['resumen_gerencial_asistencia'](d_ini, d_fin, empleado_id or None)
+        emp_id_f = int(empleado_id) if (empleado_id and str(empleado_id).isdigit()) else None
+        campo_gerencial = _totales_campo_periodo(d_ini, d_fin, emp_id_f)
+    except Exception:
+        control_asist = control_asist or None
+        campo_gerencial = None
 
     return jsonify({
         'gastos': gastos_data,
+        'totales_gastos': {
+            'pasajes': round(total_pasajes_global, 2),
+            'viaticos': round(total_viaticos_global, 2),
+            'total': round(total_pasajes_global + total_viaticos_global, 2),
+        },
         'incidencias': incidencias_final,
+        'incidencias_por_area': incidencias_por_area,
+        'tendencia_diaria': tendencia_diaria,
         'ranking_incidencias': lista_incidencias,
-        'ranking_gastos': lista_gastos
+        'ranking_gastos': lista_gastos,
+        'control_asistencia': control_asist,
+        'campo_gerencial': campo_gerencial,
     })
 
 
@@ -6681,7 +8497,9 @@ def generar_excel_record_asistencias(inicio, fin, empleado_id=None):
     for dni, fechas in registros_diarios.items():
         if dni in datos_asistencia:
             for fecha, estado in fechas.items():
-                if estado not in ['', '-', 'NULL'] and estado in datos_asistencia[dni]:
+                if estado == 'T':
+                    datos_asistencia[dni]['A'] += 1
+                elif estado not in ['', '-', 'NULL'] and estado in datos_asistencia[dni]:
                     datos_asistencia[dni][estado] += 1
 
     # ==========================================
@@ -6697,7 +8515,7 @@ def generar_excel_record_asistencias(inicio, fin, empleado_id=None):
         if dia_evaluacion.weekday() < 6: # Solo Lunes a Sábado
             asistencias_normales = sum(
                 1 for emp_fechas in registros_diarios.values() 
-                if str(emp_fechas.get(dia_evaluacion, '')).strip() == 'A'
+                if str(emp_fechas.get(dia_evaluacion, '')).strip() in ('A', 'T')
             )
             
             if asistencias_normales == 0: 
@@ -6740,12 +8558,13 @@ def generar_excel_record_asistencias(inicio, fin, empleado_id=None):
     # ==========================================
     # 4. LLENADO DE FILAS
     # ==========================================
+    empleados.sort(key=lambda e: (e.nombre_completo or '').upper())
     fila_actual = 5
     for idx, emp in enumerate(empleados, start=1):
         if not emp.dni:
             continue
             
-        nombres_completos = f"{emp.nombres or ''} {emp.apellidos or ''}".strip()
+        nombres_completos = emp.nombre_completo
         asist = datos_asistencia.get(emp.dni, {k: 0 for k in mapa_columnas.keys()})
         
         ws.cell(row=fila_actual, column=1, value=idx) 
@@ -6809,120 +8628,571 @@ def generar_excel_record_asistencias(inicio, fin, empleado_id=None):
     )
 
 # =====================================================================
-# 2. GENERACIÓN DE PDF EJECUTIVO (Diseño Profesional)
+# 2. GENERACIÓN DE PDF EJECUTIVO (Informe Gerencial completo del Dashboard)
 # =====================================================================
-@app.route('/api/exportar/pdf', methods=['GET'])
+@app.route('/api/exportar/pdf', methods=['GET', 'POST'])
 def exportar_pdf():
-    inicio = request.args.get('inicio', 'N/A')
-    fin = request.args.get('fin', 'N/A')
-    tipo = request.args.get('tipo', 'todos')
-    empleado_id = request.args.get('empleado')
+    from html import escape as _h
 
-    # Consultas a la base de datos
-    total_activos = db.session.query(Empleado).filter(Empleado.estado == 'ACTIVO').count()
-    total_cesados = db.session.query(Empleado).filter(Empleado.estado == 'CESADO').count()
+    payload = request.get_json(silent=True) if request.method == 'POST' else {}
+    if not isinstance(payload, dict):
+        payload = {}
+
+    inicio = (payload.get('inicio') if request.method == 'POST' else request.args.get('inicio')) or ''
+    fin = (payload.get('fin') if request.method == 'POST' else request.args.get('fin')) or ''
+    tipo = (payload.get('tipo') if request.method == 'POST' else request.args.get('tipo')) or 'todos'
+    empleado_id = payload.get('empleado') if request.method == 'POST' else request.args.get('empleado')
+    graficas_raw = payload.get('graficas') if isinstance(payload.get('graficas'), dict) else {}
+
+    if not inicio or not fin:
+        return jsonify({'error': 'Faltan parámetros de fecha'}), 400
+
+    # Validar imágenes base64 de gráficas enviadas desde el Dashboard (solo PNG válidos)
+    graficas = {}
+    for k in ('tendencia', 'asistencias', 'areas', 'incidencias', 'gastos'):
+        val = graficas_raw.get(k)
+        if isinstance(val, str) and val.startswith('data:image/png;base64,') and len(val) < 4_000_000:
+            graficas[k] = val
+
+    emp_id_int = None
+    emp_obj = None
+    if empleado_id:
+        try:
+            emp_id_int = int(empleado_id)
+            emp_obj = Empleado.query.get(emp_id_int)
+        except (TypeError, ValueError):
+            emp_id_int = None
+
+    # 1) Personal activo / cesado y distribución por área
+    todos_emp = db.session.query(Empleado.estado, Empleado.area).all()
+    total_activos = 0
+    total_cesados = 0
+    areas_personal = {}
+    for est_e, area_e in todos_emp:
+        est_u = (est_e or '').strip().upper()
+        ar_n = (area_e or 'Sin Área').strip() or 'Sin Área'
+        bucket_ar = areas_personal.setdefault(ar_n, {'activos': 0, 'cesados': 0})
+        if est_u == 'ACTIVO':
+            total_activos += 1
+            bucket_ar['activos'] += 1
+        elif est_u == 'CESADO':
+            total_cesados += 1
+            bucket_ar['cesados'] += 1
+    areas_personal_ord = sorted(areas_personal.items(), key=lambda x: (-x[1]['activos'], x[0]))
+
+    # 2) Asistencia, incidencias, tendencia y gastos en las 9 tablas de planilla
+    tablas_pdf = [
+        ('Lectura', EmpleadoLectura), ('Distribución', EmpleadoDistribucion),
+        ('Inspecciones', EmpleadoInspecciones), ('Catastro', EmpleadoCatastro),
+        ('Persuasivas', EmpleadoPersuasivas), ('Medidores', EmpleadoMedidores),
+        ('Norte', EmpleadoNorte), ('Recaudación', EmpleadoRecaudacion),
+        ('Administrativo', EmpleadoAdministrativo),
+    ]
+    NOMBRES_EST = {
+        'A': 'Día Asistido', 'T': 'Tardanza', 'MJ': 'Media Jornada',
+        'DT': 'Domingo Trabajado', 'FT': 'Feriado Trabajado', 'LG': 'Licencia con Goce',
+        'DM': 'Descanso Médico', 'V': 'Vacaciones', 'LSG': 'Licencia sin Goce',
+        'F': 'Falta Injustificada', 'R': 'Renunció', 'SU': 'Suspensión Perfecta',
+        'CE': 'Cese', 'FG': 'Feriado Ganado', 'LD': 'Licencia por Defunción',
+        'DC': 'Día Compensado', 'AP': 'Asistencia Proyectada',
+        'LP': 'Licencia Paternidad', 'TC': 'Término de Contrato',
+    }
+
+    conteo = {k: 0 for k in NOMBRES_EST}
+    gastos_area = []
+    inc_area = []
+    ranking_inc_map = {}
+    ranking_gastos_map = {}
+    total_pasajes = 0.0
+    total_viaticos = 0.0
+
+    for nombre_area, modelo in tablas_pdf:
+        q = (db.session.query(
+                modelo.id_empleado,
+                Empleado.nombres.label('nombre_empleado'),
+                Empleado.apellidos.label('apellidos_empleado'),
+                Empleado.area.label('area_real'),
+                modelo.fec_asist,
+                modelo.estado,
+                modelo.viaticos,
+                modelo.pasajes)
+             .join(Empleado, Empleado.id_empleado == modelo.id_empleado)
+             .filter(modelo.fec_asist >= inicio, modelo.fec_asist <= fin))
+        if emp_id_int:
+            q = q.filter(modelo.id_empleado == emp_id_int)
+
+        pas_a, via_a, f_a, dm_a, t_a = 0.0, 0.0, 0, 0, 0
+        for reg in q.all():
+            eid = reg.id_empleado
+            nom = (f"{reg.apellidos_empleado or ''} {reg.nombre_empleado or ''}".strip()
+                   if reg.apellidos_empleado else (reg.nombre_empleado or f"Emp. {eid}"))
+            ar = reg.area_real or nombre_area
+
+            try:
+                v_val = float(reg.viaticos or 0)
+            except Exception:
+                v_val = 0.0
+            try:
+                p_val = float(reg.pasajes or 0)
+            except Exception:
+                p_val = 0.0
+            via_a += v_val
+            pas_a += p_val
+            total_viaticos += v_val
+            total_pasajes += p_val
+
+            if v_val > 0 or p_val > 0:
+                rg = ranking_gastos_map.setdefault(eid, {'nombre': nom, 'area': ar, 'pasajes': 0.0, 'viaticos': 0.0})
+                rg['pasajes'] += p_val
+                rg['viaticos'] += v_val
+
+            est = (reg.estado or '').strip().upper()
+            if est in conteo:
+                conteo[est] += 1
+            if est in ('F', 'DM', 'T'):
+                ri = ranking_inc_map.setdefault(eid, {'nombre': nom, 'area': ar, 'faltas': 0, 'dm': 0, 'tardanzas': 0})
+                if est == 'F':
+                    ri['faltas'] += 1
+                    f_a += 1
+                elif est == 'DM':
+                    ri['dm'] += 1
+                    dm_a += 1
+                elif est == 'T':
+                    ri['tardanzas'] += 1
+                    t_a += 1
+
+        gastos_area.append({'area': nombre_area, 'pasajes': round(pas_a, 2), 'viaticos': round(via_a, 2), 'total': round(pas_a + via_a, 2)})
+        inc_area.append({'area': nombre_area, 'faltas': f_a, 'dm': dm_a, 'tardanzas': t_a, 'total': f_a + dm_a + t_a})
+
+    # 3) Control de Asistencia real (oficina/quiosco) y Actividad en Campo (Gerencia)
+    ca = None
+    campo_tot = None
+    try:
+        d_ini = datetime.strptime(str(inicio)[:10], '%Y-%m-%d').date()
+        d_fin = datetime.strptime(str(fin)[:10], '%Y-%m-%d').date()
+        if ASISTENCIA:
+            ca = ASISTENCIA['resumen_gerencial_asistencia'](d_ini, d_fin, emp_id_int)
+        campo_tot = _totales_campo_periodo(d_ini, d_fin, emp_id_int)
+    except Exception:
+        ca = ca or None
+        campo_tot = None
+
+    def _fmt_hm_pdf(m):
+        m = int(m or 0)
+        if m <= 0:
+            return '0 min'
+        h, r = divmod(m, 60)
+        if h and r:
+            return f"{h} h {r} min"
+        return f"{h} h" if h else f"{r} min"
+
+    def _fmt_fecha_pdf(iso):
+        try:
+            return datetime.strptime(str(iso)[:10], '%Y-%m-%d').strftime('%d/%m/%Y')
+        except Exception:
+            return str(iso)
+
+    asistidos = conteo['A'] + conteo['T'] + conteo['DT'] + conteo['FT'] + conteo['MJ']
+    faltas_tot = conteo['F'] + conteo['LSG'] + conteo['SU']
+    dm_tot = conteo['DM']
+    tard_tot = conteo['T']
+    total_registros = sum(conteo.values())
+    pct_asist = round((asistidos / total_registros) * 100, 1) if total_registros > 0 else 0.0
+    total_gasto = round(total_pasajes + total_viaticos, 2)
+
+    st_tot_min = ((ca.get('sobretiempo_ratificado_min', 0) + ca.get('sobretiempo_pendiente_min', 0)) if ca else 0)
+    deuda_min = ca.get('deuda_total_min', 0) if ca else 0
+    tard_min = ca.get('minutos_tardanza', 0) if ca else 0
+
+    ranking_inc = sorted(ranking_inc_map.values(), key=lambda x: (x['faltas'] * 3 + x['dm'] * 2 + x['tardanzas']), reverse=True)[:10]
+    ranking_gastos = sorted(ranking_gastos_map.values(), key=lambda x: (x['pasajes'] + x['viaticos']), reverse=True)[:10]
+    gastos_area_ord = sorted(gastos_area, key=lambda x: -x['total'])
+    inc_area_ord = sorted(inc_area, key=lambda x: -x['total'])
+    eventos_activos = sorted([(k, NOMBRES_EST[k], v) for k, v in conteo.items() if v > 0], key=lambda x: -x[2])
+
+    # Síntesis ejecutiva automática
+    hallazgos = []
+    if total_registros > 0:
+        hallazgos.append(f"Se registraron <b>{total_registros}</b> jornadas en planilla, con <b>{asistidos}</b> asistencias efectivas (<b>{pct_asist}%</b> del periodo) y <b>{tard_tot}</b> tardanza(s).")
+    else:
+        hallazgos.append("No se registraron movimientos en planilla para el rango de fechas seleccionado.")
+
+    top_inc_area = next((x for x in inc_area_ord if x['total'] > 0), None)
+    if top_inc_area:
+        hallazgos.append(f"El área con mayor concentración de incidencias fue <b>{_h(top_inc_area['area'])}</b> ({top_inc_area['faltas']} faltas, {top_inc_area['dm']} DM, {top_inc_area['tardanzas']} tardanzas).")
+    else:
+        hallazgos.append("No se reportaron faltas, descansos médicos ni tardanzas en el periodo.")
+
+    top_gasto_area = next((x for x in gastos_area_ord if x['total'] > 0), None)
+    if top_gasto_area and total_gasto > 0:
+        pct_top_g = round((top_gasto_area['total'] / total_gasto) * 100, 1)
+        hallazgos.append(f"El gasto operativo ascendió a <b>S/ {total_gasto:,.2f}</b> (Pasajes S/ {total_pasajes:,.2f} · Viáticos S/ {total_viaticos:,.2f}), liderado por <b>{_h(top_gasto_area['area'])}</b> ({pct_top_g}%).")
+
+    if ca and (st_tot_min > 0 or deuda_min > 0 or tard_min > 0):
+        hallazgos.append(
+            f"Control de Asistencia acumula <b>{_fmt_hm_pdf(tard_min)}</b> en tardanzas, "
+            f"<b>{_fmt_hm_pdf(st_tot_min)}</b> en sobretiempo ({_fmt_hm_pdf(ca.get('sobretiempo_pendiente_min', 0))} por ratificar) "
+            f"y <b>{_fmt_hm_pdf(deuda_min)}</b> en deuda vigente de banco de horas."
+        )
+
+    if campo_tot and campo_tot.get('ordenes', 0) > 0:
+        hallazgos.append(
+            f"Actividad en Campo (Gerencia) registró <b>{campo_tot['ordenes']:,}</b> órdenes ejecutadas por "
+            f"<b>{campo_tot['operarios_activos']}</b> operario(s) ({campo_tot['dias_operario']} jornadas-operario), "
+            f"sumando <b>{_fmt_hm_pdf(campo_tot['minutos_trabajados'])}</b> trabajadas en ruta y "
+            f"<b>{_fmt_hm_pdf(campo_tot['minutos_muertos'])}</b> de tiempo muerto."
+        )
+
+    TIPOS_TIT = {
+        'todos': 'Informe Gerencial Completo',
+        'asistencias': 'Informe de Asistencia y Puntualidad',
+        'operativo': 'Informe de Distribución de Personal por Área',
+        'gerencial': 'Informe de Gastos Operativos e Incidencias',
+    }
+    titulo_doc = TIPOS_TIT.get(tipo, 'Informe Gerencial')
+    alcance_txt = (
+        f"{(f'{emp_obj.apellidos or ''} {emp_obj.nombres or ''}'.strip() if emp_obj.apellidos else emp_obj.nombres)} "
+        f"(DNI {emp_obj.dni or '-'} · {emp_obj.area or '-'})"
+        if emp_obj else "Toda la empresa"
+    )
+    usuario_emisor = session.get('user_name') or 'Sistema TECHDITO'
     fecha_generacion = datetime.now().strftime("%d/%m/%Y %H:%M")
 
-    # 1. HTML con diseño Corporativo (Optimizado para xhtml2pdf)
-    html_texto = f"""
-    <!DOCTYPE html>
-    <html lang="es">
-    <head>
-        <meta charset="UTF-8">
-        <style>
-            /* Configuración de la página y pie de página */
-            @page {{
-                size: A4;
-                margin: 2cm;
-                @frame footer {{
-                    -pdf-frame-content: footerContent;
-                    bottom: 1cm;
-                    margin-left: 2cm;
-                    margin-right: 2cm;
-                    height: 1cm;
-                }}
-            }}
-            
-            /* Estilos generales */
-            body {{ font-family: Helvetica, sans-serif; color: #333333; font-size: 12px; }}
-            h1 {{ color: #1a5276; font-size: 20px; text-align: center; margin-bottom: 5px; }}
-            hr {{ border: 0; border-top: 2px solid #1a5276; margin-bottom: 25px; }}
-            
-            .section-title {{ font-size: 14px; color: #1a5276; margin-top: 30px; margin-bottom: 10px; font-weight: bold; border-bottom: 1px solid #dddddd; padding-bottom: 5px; }}
-            
-            /* Tabla de Información General */
-            .info-table {{ width: 100%; border-collapse: collapse; margin-bottom: 20px; }}
-            .info-table td {{ padding: 6px 0; vertical-align: top; }}
-            .info-label {{ font-weight: bold; color: #555555; width: 150px; }}
-            
-            /* Tabla de Resumen (Métricas) */
-            .stats-table {{ width: 100%; border-collapse: collapse; margin-top: 10px; }}
-            .stats-table th {{ background-color: #1a5276; color: #ffffff; padding: 10px; text-align: left; font-weight: bold; font-size: 13px; }}
-            .stats-table td {{ background-color: #f8f9fa; padding: 12px 10px; border-bottom: 1px solid #e0e0e0; font-size: 13px; }}
-            .stats-number {{ font-weight: bold; font-size: 15px; text-align: right; }}
-            
-            /* Pie de página */
-            #footerContent {{ text-align: right; font-size: 10px; color: #777777; border-top: 1px solid #dddddd; padding-top: 5px; }}
-        </style>
-    </head>
-    <body>
-        <h1>REPORTE EJECUTIVO DE ASISTENCIAS</h1>
-        <hr>
+    # Construcción de secciones dinámicas según pestaña/tipo
+    ver_todo = (tipo == 'todos')
+    bloques_html = []
 
-        <table class="info-table">
-            <tr>
-                <td class="info-label">Fecha de Generación:</td>
-                <td>{fecha_generacion}</td>
-            </tr>
-            <tr>
-                <td class="info-label">Período Analizado:</td>
-                <td>{inicio} al {fin}</td>
-            </tr>
-            <tr>
-                <td class="info-label">Tipo de Filtro:</td>
-                <td>{tipo.capitalize()}</td>
-            </tr>
-        </table>
+    def _img_bloque(clave, titulo_img):
+        src = graficas.get(clave)
+        if not src:
+            return ''
+        return f"""
+        <div class="chart-box">
+            <div class="chart-cap">{_h(titulo_img)}</div>
+            <img src="{src}" class="chart-img" />
+        </div>"""
 
-        <div class="section-title">Resumen de Personal</div>
+    # SECCIÓN 1: Asistencia, Evolución y Control de Asistencia
+    if ver_todo or tipo == 'asistencias':
+        filas_ev = ''.join(
+            f"<tr><td class='tc'><b>{_h(c)}</b></td><td>{_h(nom)}</td>"
+            f"<td class='tr'><b>{val}</b></td>"
+            f"<td class='tr'>{(round(val / total_registros * 100, 1) if total_registros else 0):.1f}%</td></tr>"
+            for c, nom, val in eventos_activos
+        ) or "<tr><td colspan='4' class='vacio'>Sin registros de asistencia en este periodo.</td></tr>"
 
-        <table class="stats-table">
-            <tr>
-                <th>Estado del Empleado</th>
-                <th style="text-align: right;">Cantidad Total</th>
-            </tr>
-            <tr>
-                <td>Total Empleados Activos</td>
-                <td class="stats-number" style="color: #27ae60;">{total_activos}</td>
-            </tr>
-            <tr>
-                <td>Total Empleados Cesados</td>
-                <td class="stats-number" style="color: #c0392b;">{total_cesados}</td>
-            </tr>
-        </table>
+        tabla_ca = ''
+        if ca:
+            tabla_ca = f"""
+            <table class="data-table" style="margin-top:8px;">
+                <thead><tr>
+                    <th>Control de Asistencia (Reloj / Quiosco)</th>
+                    <th class="tr">Valor en el Periodo</th>
+                </tr></thead>
+                <tbody>
+                    <tr><td>Horas reales trabajadas registradas</td><td class="tr"><b>{_fmt_hm_pdf(ca.get('minutos_trabajados', 0))}</b></td></tr>
+                    <tr><td>Minutos de tardanza acumulados</td><td class="tr" style="color:#b45309;"><b>{_fmt_hm_pdf(tard_min)}</b></td></tr>
+                    <tr><td>Sobretiempo ratificado</td><td class="tr" style="color:#15803d;"><b>{_fmt_hm_pdf(ca.get('sobretiempo_ratificado_min', 0))}</b></td></tr>
+                    <tr><td>Sobretiempo pendiente de ratificar</td><td class="tr" style="color:#0e7490;"><b>{_fmt_hm_pdf(ca.get('sobretiempo_pendiente_min', 0))}</b></td></tr>
+                    <tr><td>Deuda vigente en Banco de Horas</td><td class="tr" style="color:#b91c1c;"><b>{_fmt_hm_pdf(deuda_min)}</b></td></tr>
+                    <tr><td>Permisos aprobados / pendientes</td><td class="tr"><b>{ca.get('permisos_aprobados', 0)} aprobados · {ca.get('permisos_pendientes', 0)} pendientes</b></td></tr>
+                </tbody>
+            </table>"""
 
-        <div id="footerContent">
-            Sistema de Gestión Interno | Página <pdf:pagenumber> de <pdf:pagecount>
-        </div>
-    </body>
-    </html>
-    """
+        tabla_campo = ''
+        if campo_tot and campo_tot.get('ordenes', 0) > 0:
+            tabla_campo = f"""
+            <table class="data-table" style="margin-top:8px;">
+                <thead><tr>
+                    <th>Actividad en Campo (Módulo Gerencia — Personal Operativo)</th>
+                    <th class="tr">Valor en el Periodo</th>
+                </tr></thead>
+                <tbody>
+                    <tr><td>Operarios con actividad en campo / jornadas-operario</td><td class="tr"><b>{campo_tot['operarios_activos']} operarios · {campo_tot['dias_operario']} jornadas</b></td></tr>
+                    <tr><td>Órdenes ejecutadas en campo (Lecturas + Producción)</td><td class="tr"><b>{campo_tot['ordenes']:,} órdenes</b></td></tr>
+                    <tr><td>Horas trabajadas en campo (1ra a última orden)</td><td class="tr" style="color:#0e7490;"><b>{_fmt_hm_pdf(campo_tot['minutos_trabajados'])}</b></td></tr>
+                    <tr><td>Tiempo muerto acumulado (&gt;30 min excl. almuerzo)</td><td class="tr" style="color:#b45309;"><b>{_fmt_hm_pdf(campo_tot['minutos_muertos'])}</b></td></tr>
+                </tbody>
+            </table>"""
+
+        bloques_html.append(f"""
+        <div class="sec">
+            <div class="sec-tit">1. Asistencia, Evolución Diaria, Reloj y Campo</div>
+            {_img_bloque('tendencia', 'Evolución diaria de Asistencia, Tardanzas e Incidencias')}
+            {_img_bloque('asistencias', 'Récord de Eventos del Periodo')}
+            <table class="data-table">
+                <thead><tr>
+                    <th class="tc" style="width:14%;">Código</th>
+                    <th>Descripción del Evento</th>
+                    <th class="tr" style="width:16%;">Registros</th>
+                    <th class="tr" style="width:16%;">Participación</th>
+                </tr></thead>
+                <tbody>{filas_ev}</tbody>
+            </table>
+            {tabla_ca}
+            {tabla_campo}
+        </div>""")
+
+    # SECCIÓN 2: Personal por Área
+    if ver_todo or tipo == 'operativo':
+        filas_ar = ''.join(
+            f"<tr><td><b>{_h(ar)}</b></td>"
+            f"<td class='tr' style='color:#15803d;'><b>{vals['activos']}</b></td>"
+            f"<td class='tr' style='color:#64748b;'>{vals['cesados']}</td>"
+            f"<td class='tr'>{(round(vals['activos'] / total_activos * 100, 1) if total_activos else 0):.1f}%</td></tr>"
+            for ar, vals in areas_personal_ord if (vals['activos'] + vals['cesados']) > 0
+        ) or "<tr><td colspan='4' class='vacio'>Sin personal registrado.</td></tr>"
+
+        bloques_html.append(f"""
+        <div class="sec">
+            <div class="sec-tit">2. Distribución de Personal por Área</div>
+            {_img_bloque('areas', 'Personal Activo por Área')}
+            <table class="data-table">
+                <thead><tr>
+                    <th>Área / Departamento</th>
+                    <th class="tr" style="width:16%;">Activos</th>
+                    <th class="tr" style="width:16%;">Cesados</th>
+                    <th class="tr" style="width:18%;">% Activos</th>
+                </tr></thead>
+                <tbody>
+                    {filas_ar}
+                    <tr class="fila-total">
+                        <td>TOTAL GENERAL</td>
+                        <td class="tr">{total_activos}</td>
+                        <td class="tr">{total_cesados}</td>
+                        <td class="tr">100.0%</td>
+                    </tr>
+                </tbody>
+            </table>
+        </div>""")
+
+    # SECCIÓN 3: Incidencias y Tardanzas + Top 10
+    if ver_todo or tipo in ('asistencias', 'gerencial'):
+        filas_ia = ''.join(
+            f"<tr><td><b>{_h(x['area'])}</b></td>"
+            f"<td class='tc' style='color:#b91c1c;'><b>{x['faltas']}</b></td>"
+            f"<td class='tc' style='color:#0369a1;'><b>{x['dm']}</b></td>"
+            f"<td class='tc' style='color:#b45309;'><b>{x['tardanzas']}</b></td>"
+            f"<td class='tc'><b>{x['total']}</b></td></tr>"
+            for x in inc_area_ord if x['total'] > 0
+        ) or "<tr><td colspan='5' class='vacio'>Sin faltas, DM ni tardanzas registradas en este periodo.</td></tr>"
+
+        filas_top_inc = ''.join(
+            f"<tr><td>{_h(e['nombre'])}</td><td>{_h(e['area'])}</td>"
+            f"<td class='tc' style='color:#b91c1c;'><b>{e['faltas']}</b></td>"
+            f"<td class='tc' style='color:#0369a1;'><b>{e['dm']}</b></td>"
+            f"<td class='tc' style='color:#b45309;'><b>{e['tardanzas']}</b></td></tr>"
+            for e in ranking_inc
+        ) or "<tr><td colspan='5' class='vacio'>Sin colaboradores con incidencias en este periodo.</td></tr>"
+
+        bloques_html.append(f"""
+        <div class="sec">
+            <div class="sec-tit">3. Incidencias y Tardanzas (Faltas, DM y Tardanzas)</div>
+            {_img_bloque('incidencias', 'Incidencias y Tardanzas por Área')}
+            <table class="data-table">
+                <thead><tr>
+                    <th>Área</th>
+                    <th class="tc" style="width:14%;">Faltas (F)</th>
+                    <th class="tc" style="width:14%;">DM</th>
+                    <th class="tc" style="width:14%;">Tardanzas (T)</th>
+                    <th class="tc" style="width:14%;">Total</th>
+                </tr></thead>
+                <tbody>{filas_ia}</tbody>
+            </table>
+            <div class="sub-tit">Top 10 Colaboradores con Incidencias / Tardanzas</div>
+            <table class="data-table">
+                <thead><tr>
+                    <th>Colaborador</th>
+                    <th style="width:24%;">Área</th>
+                    <th class="tc" style="width:12%;">Faltas</th>
+                    <th class="tc" style="width:12%;">DM</th>
+                    <th class="tc" style="width:12%;">Tard.</th>
+                </tr></thead>
+                <tbody>{filas_top_inc}</tbody>
+            </table>
+        </div>""")
+
+    # SECCIÓN 4: Gastos Operativos + Top 10
+    if ver_todo or tipo == 'gerencial':
+        filas_ga = ''.join(
+            f"<tr><td><b>{_h(x['area'])}</b></td>"
+            f"<td class='tr'>S/ {x['pasajes']:,.2f}</td>"
+            f"<td class='tr'>S/ {x['viaticos']:,.2f}</td>"
+            f"<td class='tr'><b>S/ {x['total']:,.2f}</b></td>"
+            f"<td class='tr'>{(round(x['total'] / total_gasto * 100, 1) if total_gasto > 0 else 0):.1f}%</td></tr>"
+            for x in gastos_area_ord if x['total'] > 0
+        ) or "<tr><td colspan='5' class='vacio'>Sin gastos de pasajes ni viáticos registrados en este periodo.</td></tr>"
+
+        filas_top_g = ''.join(
+            f"<tr><td>{_h(e['nombre'])}</td><td>{_h(e['area'])}</td>"
+            f"<td class='tr'>S/ {e['pasajes']:,.2f}</td>"
+            f"<td class='tr'>S/ {e['viaticos']:,.2f}</td>"
+            f"<td class='tr'><b>S/ {(e['pasajes'] + e['viaticos']):,.2f}</b></td></tr>"
+            for e in ranking_gastos
+        ) or "<tr><td colspan='5' class='vacio'>Sin colaboradores con gastos registrados en este periodo.</td></tr>"
+
+        bloques_html.append(f"""
+        <div class="sec">
+            <div class="sec-tit">4. Gastos Operativos (Pasajes y Viáticos)</div>
+            {_img_bloque('gastos', 'Gastos Operativos por Área (S/)')}
+            <table class="data-table">
+                <thead><tr>
+                    <th>Área</th>
+                    <th class="tr" style="width:18%;">Pasajes</th>
+                    <th class="tr" style="width:18%;">Viáticos</th>
+                    <th class="tr" style="width:18%;">Total</th>
+                    <th class="tr" style="width:14%;">% Gasto</th>
+                </tr></thead>
+                <tbody>
+                    {filas_ga}
+                    <tr class="fila-total">
+                        <td>TOTAL GASTOS OPERATIVOS</td>
+                        <td class="tr">S/ {total_pasajes:,.2f}</td>
+                        <td class="tr">S/ {total_viaticos:,.2f}</td>
+                        <td class="tr">S/ {total_gasto:,.2f}</td>
+                        <td class="tr">100.0%</td>
+                    </tr>
+                </tbody>
+            </table>
+            <div class="sub-tit">Top 10 Colaboradores por Gasto Operativo</div>
+            <table class="data-table">
+                <thead><tr>
+                    <th>Colaborador</th>
+                    <th style="width:22%;">Área</th>
+                    <th class="tr" style="width:16%;">Pasajes</th>
+                    <th class="tr" style="width:16%;">Viáticos</th>
+                    <th class="tr" style="width:16%;">Total</th>
+                </tr></thead>
+                <tbody>{filas_top_g}</tbody>
+            </table>
+        </div>""")
+
+    hallazgos_html = ''.join(f"<li>{h}</li>" for h in hallazgos)
+
+    html_texto = f"""<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="UTF-8">
+<style>
+    @page {{
+        size: A4;
+        margin: 1.4cm 1.4cm 1.8cm 1.4cm;
+        @frame footer {{
+            -pdf-frame-content: footerContent;
+            bottom: 0.7cm;
+            margin-left: 1.4cm;
+            margin-right: 1.4cm;
+            height: 0.9cm;
+        }}
+    }}
+    body {{ font-family: Helvetica, sans-serif; color: #1e293b; font-size: 9.5px; line-height: 1.38; }}
+    .cab-banner {{ background-color: #0f172a; color: #ffffff; padding: 14px 16px; border-bottom: 4px solid #0891b2; margin-bottom: 12px; }}
+    .cab-marca {{ font-size: 8px; letter-spacing: 1.5px; color: #38bdf8; font-weight: bold; text-transform: uppercase; }}
+    .cab-titulo {{ font-size: 16px; font-weight: bold; color: #ffffff; margin: 3px 0 2px 0; }}
+    .cab-sub {{ font-size: 9px; color: #cbd5e1; }}
+    .meta-tbl {{ width: 100%; border-collapse: collapse; margin-bottom: 12px; background-color: #f8fafc; border: 1px solid #e2e8f0; }}
+    .meta-tbl td {{ padding: 5px 8px; font-size: 8.5px; border-right: 1px solid #e2e8f0; }}
+    .meta-lbl {{ color: #64748b; font-weight: bold; text-transform: uppercase; font-size: 7px; display: block; }}
+    .kpi-tbl {{ width: 100%; border-collapse: separate; border-spacing: 5px; margin-bottom: 10px; }}
+    .kpi-cell {{ width: 33.3%; background-color: #ffffff; border: 1px solid #cbd5e1; border-top: 3px solid #0891b2; padding: 8px 10px; vertical-align: top; }}
+    .kpi-lbl {{ font-size: 7px; font-weight: bold; text-transform: uppercase; color: #64748b; }}
+    .kpi-val {{ font-size: 14px; font-weight: bold; color: #0f172a; margin: 2px 0; }}
+    .kpi-sub {{ font-size: 7.5px; color: #64748b; }}
+    .sintesis {{ background-color: #f0f9ff; border: 1px solid #bae6fd; border-left: 4px solid #0891b2; padding: 8px 12px; margin-bottom: 14px; }}
+    .sintesis-tit {{ font-size: 8.5px; font-weight: bold; color: #0e7490; text-transform: uppercase; margin-bottom: 4px; }}
+    .sintesis ul {{ margin: 0; padding-left: 14px; }}
+    .sintesis li {{ margin-bottom: 3px; font-size: 8.5px; color: #1e293b; }}
+    .sec {{ margin-top: 12px; margin-bottom: 10px; }}
+    .sec-tit {{ font-size: 11px; font-weight: bold; color: #0f172a; border-bottom: 2px solid #0891b2; padding-bottom: 3px; margin-bottom: 8px; }}
+    .sub-tit {{ font-size: 9px; font-weight: bold; color: #0e7490; margin: 9px 0 4px 0; }}
+    .chart-box {{ border: 1px solid #e2e8f0; background-color: #ffffff; padding: 6px; margin-bottom: 8px; text-align: center; }}
+    .chart-cap {{ font-size: 8px; font-weight: bold; color: #475569; margin-bottom: 4px; text-align: left; }}
+    .chart-img {{ width: 510px; height: auto; }}
+    .data-table {{ width: 100%; border-collapse: collapse; margin-bottom: 6px; }}
+    .data-table th {{ background-color: #1e293b; color: #ffffff; padding: 5px 7px; text-align: left; font-size: 7.8px; font-weight: bold; }}
+    .data-table td {{ padding: 4.5px 7px; border-bottom: 1px solid #e2e8f0; font-size: 8.2px; }}
+    .data-table tr.fila-total td {{ background-color: #f1f5f9; font-weight: bold; border-top: 1.5px solid #94a3b8; color: #0f172a; }}
+    .tc {{ text-align: center; }}
+    .tr {{ text-align: right; }}
+    .vacio {{ text-align: center; color: #94a3b8; font-style: italic; padding: 10px; }}
+    #footerContent {{ text-align: right; font-size: 7.5px; color: #64748b; border-top: 1px solid #cbd5e1; padding-top: 4px; }}
+</style>
+</head>
+<body>
+    <div class="cab-banner">
+        <div class="cab-marca">TECHDITO · RADIAN — GESTIÓN DE PERSONAL Y ASISTENCIA</div>
+        <div class="cab-titulo">{_h(titulo_doc)}</div>
+        <div class="cab-sub">Período analizado: {_h(_fmt_fecha_pdf(inicio))} al {_h(_fmt_fecha_pdf(fin))}</div>
+    </div>
+
+    <table class="meta-tbl">
+        <tr>
+            <td><span class="meta-lbl">Alcance</span><b>{_h(alcance_txt)}</b></td>
+            <td><span class="meta-lbl">Vista del Dashboard</span><b>{_h(titulo_doc)}</b></td>
+            <td><span class="meta-lbl">Emitido por</span><b>{_h(usuario_emisor)}</b></td>
+            <td style="border-right:none;"><span class="meta-lbl">Fecha de Emisión</span><b>{_h(fecha_generacion)}</b></td>
+        </tr>
+    </table>
+
+    <table class="kpi-tbl">
+        <tr>
+            <td class="kpi-cell" style="border-top-color:#0f172a;">
+                <div class="kpi-lbl">Personal Activo</div>
+                <div class="kpi-val">{total_activos}</div>
+                <div class="kpi-sub">{total_cesados} cesados · {total_activos + total_cesados} total</div>
+            </td>
+            <td class="kpi-cell" style="border-top-color:#16a34a;">
+                <div class="kpi-lbl">Asistencia Efectiva</div>
+                <div class="kpi-val" style="color:#15803d;">{pct_asist:.1f}%</div>
+                <div class="kpi-sub">{asistidos} asistidos de {total_registros} reg.</div>
+            </td>
+            <td class="kpi-cell" style="border-top-color:#d97706;">
+                <div class="kpi-lbl">Tardanzas (T)</div>
+                <div class="kpi-val" style="color:#b45309;">{tard_tot}</div>
+                <div class="kpi-sub">{_fmt_hm_pdf(tard_min)} acumulados en reloj</div>
+            </td>
+        </tr>
+        <tr>
+            <td class="kpi-cell" style="border-top-color:#dc2626;">
+                <div class="kpi-lbl">Faltas y Desc. Médicos</div>
+                <div class="kpi-val" style="color:#b91c1c;">{faltas_tot + dm_tot}</div>
+                <div class="kpi-sub">{conteo['F']} Faltas · {dm_tot} DM</div>
+            </td>
+            <td class="kpi-cell" style="border-top-color:#0891b2;">
+                <div class="kpi-lbl">Sobretiempo / Banco Horas</div>
+                <div class="kpi-val" style="color:#0e7490;">{_fmt_hm_pdf(st_tot_min)}</div>
+                <div class="kpi-sub">Deuda vigente: {_fmt_hm_pdf(deuda_min)}</div>
+            </td>
+            <td class="kpi-cell" style="border-top-color:#2563eb;">
+                <div class="kpi-lbl">Gasto Operativo Total</div>
+                <div class="kpi-val" style="color:#1d4ed8;">S/ {total_gasto:,.2f}</div>
+                <div class="kpi-sub">Pasajes S/ {total_pasajes:,.2f} · Viát. S/ {total_viaticos:,.2f}</div>
+            </td>
+        </tr>
+    </table>
+
+    <div class="sintesis">
+        <div class="sintesis-tit">Síntesis Ejecutiva del Periodo</div>
+        <ul>{hallazgos_html}</ul>
+    </div>
+
+    {''.join(bloques_html)}
+
+    <div id="footerContent">
+        TECHDITO — Informe Gerencial ({_h(_fmt_fecha_pdf(inicio))} al {_h(_fmt_fecha_pdf(fin))}) | Página <pdf:pagenumber> de <pdf:pagecount>
+    </div>
+</body>
+</html>"""
 
     pdf_buffer = io.BytesIO()
-
-    pisa_status = pisa.CreatePDF(
-        html_texto, 
-        dest=pdf_buffer,
-        encoding='utf-8'
-    )
-
+    pisa_status = pisa.CreatePDF(html_texto, dest=pdf_buffer, encoding='utf-8')
     if pisa_status.err:
-        return "Hubo un error al generar el PDF internamente", 500
+        return jsonify({'error': 'Hubo un error al generar el PDF internamente'}), 500
 
+    nombre_archivo = f"Informe_Gerencial_{inicio}_al_{fin}.pdf"
     response = make_response(pdf_buffer.getvalue())
     response.headers['Content-Type'] = 'application/pdf'
-    response.headers['Content-Disposition'] = f'attachment; filename=Informe_Ejecutivo_{inicio}.pdf'
-    
+    response.headers['Content-Disposition'] = f'attachment; filename={nombre_archivo}'
     return response
 
 
@@ -7181,8 +9451,10 @@ def _query_kardex_filtrada(tipo, search, fecha_inicio, fecha_fin):
                 Producto.nombre_prod.ilike(search_term),
                 Categoria.tipo_categoria.ilike(search_term),
                 Proveedor.razon_social.ilike(search_term),
+                EmpleadoSolicitante.apellidos.ilike(search_term),
                 EmpleadoSolicitante.nombres.ilike(search_term),
                 EmpleadoSolicitante.area.ilike(search_term),
+                EmpleadoRetorno.apellidos.ilike(search_term),
                 EmpleadoRetorno.nombres.ilike(search_term)
             ))
  
@@ -7254,9 +9526,9 @@ def api_listar_datos():
                                          Proveedor.direccion, Proveedor.estado)
                        .order_by(Proveedor.razon_social.asc()).all())
  
-        empleados = (db.session.query(Empleado.id_empleado, Empleado.nombres, Empleado.area)
+        empleados = (db.session.query(Empleado.id_empleado, Empleado.expr_nombre_completo().label('nombres'), Empleado.area)
                      .filter(Empleado.estado.in_(['ACTIVO', 'CESADO']))
-                     .order_by(Empleado.nombres.asc()).all())
+                     .order_by(Empleado.expr_nombre_completo().asc()).all())
  
         # ---------- 2. PRODUCTOS + ÚLTIMO PROVEEDOR (2 consultas en total) ----------
         ultimas_entradas_prod = _ultima_entrada_por_producto()
@@ -7394,7 +9666,7 @@ def api_listar_datos():
                                 Entrada.nro_factura,
                                 Entrada.nro_guia,
                                 Proveedor.razon_social,
-                                EmpRecupero.nombres.label('recupero_nombres'))
+                                expr_nombre_empleado(EmpRecupero).label('recupero_nombres'))
                             .join(Producto, MovimientoDetalle.id_producto == Producto.id_producto)
                             .join(Entrada, MovimientoDetalle.id_entrada == Entrada.id_entrada)
                             .outerjoin(Proveedor, Entrada.id_proveedor == Proveedor.id_proveedor)
@@ -7412,7 +9684,7 @@ def api_listar_datos():
                                Producto.codigo_identificador,
                                Producto.nombre_prod,
                                Salida.fecha_salida,
-                               Empleado.nombres,
+                               Empleado.expr_nombre_completo().label('nombres'),
                                Empleado.area)
                            .join(Producto, MovimientoDetalle.id_producto == Producto.id_producto)
                            .outerjoin(Salida, MovimientoDetalle.id_salida == Salida.id_salida)
@@ -7522,10 +9794,10 @@ def _kardex_filas(tipo, search, fecha_inicio, fecha_fin, page=None, limit=None):
             Entrada.nro_guia,
             Proveedor.razon_social,
             Salida.fecha_salida,
-            EmpSolicitante.nombres.label('sol_nombres'),
+            expr_nombre_empleado(EmpSolicitante).label('sol_nombres'),
             EmpSolicitante.area.label('sol_area'),
             EmpSolicitante.cargo.label('sol_cargo'),
-            EmpRetorno.nombres.label('ret_nombres'),
+            expr_nombre_empleado(EmpRetorno).label('ret_nombres'),
             LoteOrigen.talla.label('ori_talla'),
             EntradaOrigen.fecha_factura.label('ori_fecha_factura'),
             EntradaOrigen.nro_factura.label('ori_factura'),
@@ -7553,8 +9825,10 @@ def _kardex_filas(tipo, search, fecha_inicio, fecha_fin, page=None, limit=None):
                 Producto.nombre_prod.ilike(t),
                 Categoria.tipo_categoria.ilike(t),
                 Proveedor.razon_social.ilike(t),
+                EmpSolicitante.apellidos.ilike(t),
                 EmpSolicitante.nombres.ilike(t),
                 EmpSolicitante.area.ilike(t),
+                EmpRetorno.apellidos.ilike(t),
                 EmpRetorno.nombres.ilike(t)
             ))
  
@@ -7718,7 +9992,8 @@ def exportar_excel_kardex():
             f_fac = m.entrada_rel.fecha_factura.strftime('%d-%m-%Y') if m.entrada_rel and m.entrada_rel.fecha_factura else "-"
             guia = m.entrada_rel.nro_guia or "-"
             obs = m.entrada_rel.obs_entrada or "-"
-            emp_retorno = Empleado.query.get(m.id_empleado_recupero).nombres if m.id_empleado_recupero else "-"
+            emp_rec_obj = Empleado.query.get(m.id_empleado_recupero) if m.id_empleado_recupero else None
+            emp_retorno = emp_rec_obj.nombre_completo if emp_rec_obj else "-"
             emp, area, cargo = "-", "-", "-"
             cantidad_str = f"+{m.cantidad}"
             cant_color = "16A34A"
@@ -7731,7 +10006,7 @@ def exportar_excel_kardex():
             f_fac = ultima_entrada.entrada_rel.fecha_factura.strftime('%d-%m-%Y') if (ultima_entrada and ultima_entrada.entrada_rel.fecha_factura) else "-"
             doc = ultima_entrada.entrada_rel.nro_factura if ultima_entrada else "-"
             guia = ultima_entrada.entrada_rel.nro_guia if ultima_entrada else "-"
-            emp = m.salida_rel.empleado.nombres if m.salida_rel and m.salida_rel.empleado else "-"
+            emp = m.salida_rel.empleado.nombre_completo if m.salida_rel and m.salida_rel.empleado else "-"
             area = m.salida_rel.empleado.area if m.salida_rel and m.salida_rel.empleado else "-"
             cargo = m.salida_rel.empleado.cargo if m.salida_rel and m.salida_rel.empleado else "-"
             obs = m.salida_rel.obs_salida or "-"
@@ -8420,7 +10695,7 @@ def guardar_salida_lote():
         fecha_salida = datetime.strptime(fecha_str, '%Y-%m-%d') if fecha_str else ahora_lima()
         id_emp = cabecera.get('id_empleado')
         empleado = Empleado.query.get(id_emp) if id_emp else None
-        nombre_emp = empleado.nombres if empleado else f"ID {id_emp}"
+        nombre_emp = empleado.nombre_completo if empleado else f"ID {id_emp}"
  
         nueva_salida = Salida(
             id_empleado_solicitante=id_emp,   # quien RECIBE el material
@@ -9528,10 +11803,12 @@ def get_matriz_revision():
     page = request.args.get('page', 1, type=int) # Recibimos la página actual
     per_page = 15 # Cantidad de registros por página
 
-    # Lógica de estado
-    estado_busqueda = estado_filtro if estado_filtro else 'POR MODIFICAR'
-
-    query = MatrizValidacion.query.filter(MatrizValidacion.estado == estado_busqueda)
+    # Lógica de estado ('TODOS' devuelve todos los estados; vacío mantiene 'POR MODIFICAR')
+    estado_clean = (estado_filtro or '').strip().upper()
+    query = MatrizValidacion.query
+    if estado_clean != 'TODOS':
+        estado_busqueda = estado_clean if estado_clean else 'POR MODIFICAR'
+        query = query.filter(MatrizValidacion.estado == estado_busqueda)
 
     if fecha_html:
         try:
@@ -9908,7 +12185,7 @@ def analizar_pdf_ocr():
     # --- ANÁLISIS DESHABILITADO TEMPORALMENTE ---
     # Se comenta la lógica de guardado temporal, lectura con PyMuPDF (fitz) y Regex.
     # Se retorna directamente los campos vacíos para forzar el llenado manual en el sistema.
-    """
+    r"""
     temp_path = os.path.join(tempfile.gettempdir(), secure_filename(file.filename))
     file.save(temp_path)
 
@@ -10068,11 +12345,33 @@ def listar_cartas():
         search = request.args.get('search', '').strip()
         tipo = request.args.get('tipo', '').strip()
         estado = request.args.get('estado', '').strip()
+        solo_vencidas = request.args.get('solo_vencidas', '').strip() == '1'
         sort_by = request.args.get('sort_by', 'fecha').strip()
         sort_dir = request.args.get('sort_dir', 'desc').strip()
- 
+
+        hoy_crt = date.today()
+        # Estadísticas globales rápidas para KPIs de Control Documental (1 sola consulta)
+        st_row = db.session.query(
+            func.count(Carta.id).label('total'),
+            func.sum(case((Carta.tipo == 'RECIBIDA', 1), else_=0)).label('recibidas'),
+            func.sum(case((Carta.tipo == 'EMITIDA', 1), else_=0)).label('emitidas'),
+            func.sum(case((Carta.estado == 'PENDIENTE', 1), else_=0)).label('pendientes'),
+            func.sum(case((Carta.estado == 'ATENDIDA', 1), else_=0)).label('atendidas'),
+            func.sum(case((Carta.estado == 'ARCHIVADA', 1), else_=0)).label('archivadas'),
+            func.sum(case((and_(Carta.estado == 'PENDIENTE', Carta.fecha_limite.isnot(None), Carta.fecha_limite < hoy_crt), 1), else_=0)).label('vencidas'),
+        ).first()
+        stats = {
+            "total": int(st_row.total or 0),
+            "recibidas": int(st_row.recibidas or 0),
+            "emitidas": int(st_row.emitidas or 0),
+            "pendientes": int(st_row.pendientes or 0),
+            "atendidas": int(st_row.atendidas or 0),
+            "archivadas": int(st_row.archivadas or 0),
+            "vencidas": int(st_row.vencidas or 0),
+        } if st_row else {"total": 0, "recibidas": 0, "emitidas": 0, "pendientes": 0, "atendidas": 0, "archivadas": 0, "vencidas": 0}
+
         query = Carta.query
- 
+
         if search:
             query = query.filter(db.or_(
                 Carta.numero_carta.ilike(f'%{search}%'),
@@ -10082,7 +12381,13 @@ def listar_cartas():
             query = query.filter(Carta.tipo == tipo)
         if estado:
             query = query.filter(Carta.estado == estado)
- 
+        if solo_vencidas:
+            query = query.filter(
+                Carta.estado == 'PENDIENTE',
+                Carta.fecha_limite.isnot(None),
+                Carta.fecha_limite < hoy_crt
+            )
+
         if sort_by == 'fecha':
             columna_virtual_fecha = case(
                 (Carta.tipo == 'EMITIDA', Carta.fecha_emision),
@@ -10096,10 +12401,10 @@ def listar_cartas():
             query = query.order_by(columna.asc() if sort_dir == 'asc' else columna.desc())
         else:
             query = query.order_by(Carta.id.desc())
- 
+
         paginacion = query.paginate(page=page, per_page=10, error_out=False)
         datos = [carta_to_dict(carta) for carta in paginacion.items]
- 
+
         meta = {
             "total_items": paginacion.total,
             "total_pages": paginacion.pages,
@@ -10107,7 +12412,7 @@ def listar_cartas():
             "has_next": paginacion.has_next,
             "has_prev": paginacion.has_prev
         }
-        return jsonify({"exito": True, "datos": datos, "meta": meta}), 200
+        return jsonify({"exito": True, "datos": datos, "meta": meta, "stats": stats}), 200
  
     except Exception as e:
         return error_interno(e)
@@ -10912,6 +13217,9 @@ REFRIGERIO_DIG = (13, 14)      # de 13:00 a 14:00
  
 # Rango máximo consultable de una vez (para no traer medio año a memoria)
 MAX_DIAS_RANGO_DIG = 92
+
+# Referencia al módulo de Control de Asistencia (se inicializa al final del archivo)
+ASISTENCIA = None
  
  
 @app.route('/api/matriz_digitacion', methods=['POST'])
@@ -10987,7 +13295,7 @@ def api_matriz_digitacion():
              if areas:
                  consulta_otros = (consulta_otros
                                    .join(Empleado, Empleado.id_empleado == Digitacion.id_analista)
-                                   .filter(Empleado.area == areas))
+                                   .filter(Empleado.area.in_(areas)))
 
              if analista_filtro and analista_filtro != 'TODOS':
                  consulta_otros = consulta_otros.filter(Digitacion.analista == analista_filtro)
@@ -11011,9 +13319,11 @@ def api_matriz_digitacion():
                 'nombre': (nombre_an or 'SIN ANALISTA').strip(),
                 'enlazado': bool(id_an),
                 'dias': {},
+                'fechas_dia': {},
             })
  
             etiqueta_dia = fin_dig.strftime('%d/%m')
+            persona['fechas_dia'][etiqueta_dia] = fin_dig.strftime('%d/%m/%Y')
             persona['dias'].setdefault(etiqueta_dia, []).append({
                 'ini': ini_dig,
                 'fin': fin_dig,
@@ -11023,12 +13333,50 @@ def api_matriz_digitacion():
             por_hora_global[fin_dig.hour] = por_hora_global.get(fin_dig.hour, 0) + 1
  
         # ------------------------------------------------------------------
+        # Asistencia real del lote (horario, marcaciones y permisos aprobados)
+        # ------------------------------------------------------------------
+        asist_lote = {}
+        ids_enlazados = [p['id'] for p in personas.values() if p['id']]
+        if ASISTENCIA and ids_enlazados:
+            asist_lote = ASISTENCIA["asistencia_rango_varios"](
+                ids_enlazados, fecha_inicio.date(), fecha_fin.date()
+            )
+
+        # ------------------------------------------------------------------
         # Métricas por persona y día
         # ------------------------------------------------------------------
         def _en_refrigerio(momento):
             if not REFRIGERIO_DIG:
                 return False
             return REFRIGERIO_DIG[0] <= momento.hour < REFRIGERIO_DIG[1]
+
+        def _pausa_justificada(ini_min, fin_min, asist_dia):
+            """True si el hueco corresponde a refrigerio real o permiso aprobado."""
+            if not asist_dia:
+                return False
+            dur = max(fin_min - ini_min, 1)
+            mc = asist_dia.get("marcaciones") or {}
+            # 1) Refrigerio real marcado en quiosco/app
+            sr, rr = mc.get("sal_refrig_min"), mc.get("ret_refrig_min")
+            if sr is not None and rr is not None and rr > sr:
+                solape = min(fin_min, rr + 5) - max(ini_min, sr - 5)
+                if solape >= dur * 0.5:
+                    return True
+            # 2) Permisos marcados (SAL_PERMISO -> RET_PERMISO)
+            for pm in (mc.get("permisos_marcados") or ()):
+                a, b = pm.get("desde_min"), pm.get("hasta_min")
+                if a is not None and b is not None and b > a:
+                    solape = min(fin_min, b + 5) - max(ini_min, a - 5)
+                    if solape >= dur * 0.5:
+                        return True
+            # 3) Permisos aprobados en RRHH
+            for pp in (asist_dia.get("permisos") or ()):
+                a, b = pp.get("desde_min"), pp.get("hasta_min")
+                if a is not None and b is not None and b > a:
+                    solape = min(fin_min, b + 5) - max(ini_min, a - 5)
+                    if solape >= dur * 0.5:
+                        return True
+            return False
  
         analistas = []
         total_fichas_global = 0
@@ -11038,9 +13386,15 @@ def api_matriz_digitacion():
             total_persona = 0
             minutos_perdidos_persona = 0
             pausas_persona = 0
+            asist_persona = asist_lote.get(persona['id'], {}) if persona['id'] else {}
  
             for etiqueta_dia, marcas in persona['dias'].items():
                 marcas.sort(key=lambda m: m['fin'])
+                clave_fecha = persona['fechas_dia'].get(etiqueta_dia)
+                asist_dia = asist_persona.get(clave_fecha) if clave_fecha else None
+                mc = (asist_dia or {}).get("marcaciones") or {}
+                tiene_refrig_real = (mc.get("sal_refrig_min") is not None
+                                     and mc.get("ret_refrig_min") is not None)
  
                 fichas = len(marcas)
                 primera = marcas[0]['ini'] or marcas[0]['fin']
@@ -11052,17 +13406,47 @@ def api_matriz_digitacion():
                     fin_actual = marcas[i]['fin']
                     ini_siguiente = marcas[i + 1]['ini'] or marcas[i + 1]['fin']
                     minutos = int((ini_siguiente - fin_actual).total_seconds() // 60)
- 
-                    if minutos > UMBRAL_PAUSA_DIG_MIN and not _en_refrigerio(fin_actual):
-                        pausas.append({
-                            'desde': fin_actual.strftime('%H:%M'),
-                            'hasta': ini_siguiente.strftime('%H:%M'),
-                            'minutos': minutos,
-                            'indice': i + 1,
-                        })
+                    ini_m = fin_actual.hour * 60 + fin_actual.minute
+                    fin_m = ini_siguiente.hour * 60 + ini_siguiente.minute
+
+                    if minutos <= UMBRAL_PAUSA_DIG_MIN:
+                        continue
+                    if _pausa_justificada(ini_m, fin_m, asist_dia):
+                        continue
+                    if not tiene_refrig_real and _en_refrigerio(fin_actual):
+                        continue
+                    pausas.append({
+                        'desde': fin_actual.strftime('%H:%M'),
+                        'hasta': ini_siguiente.strftime('%H:%M'),
+                        'minutos': minutos,
+                        'indice': i + 1,
+                    })
  
                 minutos_perdidos = sum(p['minutos'] for p in pausas)
                 minutos_efectivos = max(minutos_jornada - minutos_perdidos, 0)
+
+                asist_resumen = None
+                if asist_dia:
+                    prim_m = primera.hour * 60 + primera.minute
+                    ult_m = ultima.hour * 60 + ultima.minute
+                    ent_m = mc.get("entrada_min")
+                    sal_m = mc.get("salida_min")
+                    hueco_ent = (prim_m - ent_m) if (ent_m is not None and prim_m - ent_m > UMBRAL_PAUSA_DIG_MIN) else 0
+                    hueco_sal = (sal_m - ult_m) if (sal_m is not None and sal_m - ult_m > UMBRAL_PAUSA_DIG_MIN) else 0
+                    dig_tras_sal = bool(sal_m is not None and ult_m > sal_m + 5)
+                    sin_marc = bool(asist_dia.get("asistencia_vigente") and ent_m is None)
+                    jd = asist_dia.get("jornada") or {}
+                    asist_resumen = {
+                        'estado': jd.get('estado'),
+                        'entrada': mc.get('entrada'),
+                        'salida': mc.get('salida'),
+                        'tardanza': jd.get('minutos_tardanza', 0),
+                        'sobretiempo': jd.get('minutos_sobretiempo', 0),
+                        'hueco_entrada': hueco_ent,
+                        'hueco_salida': hueco_sal,
+                        'digito_tras_salida': dig_tras_sal,
+                        'sin_marcacion': sin_marc,
+                    }
  
                 dias_calculados[etiqueta_dia] = {
                     'fichas': fichas,
@@ -11073,6 +13457,7 @@ def api_matriz_digitacion():
                     'pausas': len(pausas),
                     'minutos_perdidos': minutos_perdidos,
                     'fichas_hora': round(fichas / (minutos_efectivos / 60), 1) if minutos_efectivos >= 15 else None,
+                    'asistencia': asist_resumen,
                 }
  
                 total_persona += fichas
@@ -11154,6 +13539,7 @@ def api_detalle_digitacion():
             return jsonify({"error": "Falta identificar al analista."}), 400
  
         crudas = []
+        id_analista_resuelto = int(id_analista) if id_analista else None
  
         # ------------------------------------------------------------------
         # Fuente 1: la digitación que viene con la orden de trabajo
@@ -11170,6 +13556,8 @@ def api_detalle_digitacion():
                 consulta = consulta.filter(Produccion.analista == nombre_analista)
  
             for r in consulta.all():
+                if not id_analista_resuelto and r.id_analista:
+                    id_analista_resuelto = int(r.id_analista)
                 ini = r.fecha_ini_dig or r.fecha_fin_dig
                 crudas.append({
                     'orden': r.fecha_fin_dig,
@@ -11200,6 +13588,8 @@ def api_detalle_digitacion():
                 consulta_otros = consulta_otros.filter(Digitacion.analista == nombre_analista)
  
             for r in consulta_otros.all():
+                if not id_analista_resuelto and r.id_analista:
+                    id_analista_resuelto = int(r.id_analista)
                 crudas.append({
                     'orden': r.fecha_dig,
                     'ini': r.fecha_dig,
@@ -11250,9 +13640,16 @@ def api_detalle_digitacion():
             anterior_fin = fin
             anterior_dia = dia
  
+        asistencia_por_dia = {}
+        if ASISTENCIA and id_analista_resuelto:
+            asistencia_por_dia = ASISTENCIA["asistencia_rango_empleado"](
+                id_analista_resuelto, desde.date(), hasta_dia.date()
+            )
+
         return jsonify({
             'fichas': fichas,
             'umbral_pausa': UMBRAL_PAUSA_DIG_MIN,
+            'asistencia_por_dia': asistencia_por_dia,
         })
  
     except Exception:
@@ -11614,7 +14011,7 @@ def generar_matriz():
         # ==================================================================
         # RELLENAR ASISTENCIAS
         # ==================================================================
-        ASISTENCIAS_REMUNERADAS = ['A', 'DT', 'DM', 'FT', 'LG', 'V', 'LSG', 'F', 'R',
+        ASISTENCIAS_REMUNERADAS = ['A', 'T', 'DT', 'DM', 'FT', 'LG', 'V', 'LSG', 'F', 'R',
                                    'SU', 'CE', 'FG', 'LD', 'DC', 'AP', 'LP', 'TC']
  
         for data_op in matriz.values():
@@ -12104,13 +14501,13 @@ def obtener_detalle_rango_operario():
         data = request.get_json() or {}
         id_empleado = data.get('id_empleado')
         operario_csv = data.get('operario_csv')
- 
+
         fecha_inicio = datetime.strptime(data.get('fecha_inicio'), "%Y-%m-%d").date()
         fecha_fin = datetime.strptime(data.get('fecha_fin'), "%Y-%m-%d").date()
- 
+
         trabajos = []
         cobertura_matriz = set()   # (persona, día) que ya resuelve la matriz
- 
+
         # ==================================================================
         # 1. LECTURAS (matriz_validacion)
         # ==================================================================
@@ -12118,15 +14515,15 @@ def obtener_detalle_rango_operario():
             MatrizValidacion.fecha_lectura >= fecha_inicio,
             MatrizValidacion.fecha_lectura <= fecha_fin
         )
- 
+
         if id_empleado:
             q_lec = q_lec.filter(MatrizValidacion.id_empleado == id_empleado)
         else:
             q_lec = q_lec.filter(MatrizValidacion.operador == operario_csv)
- 
+
         lecturas = q_lec.order_by(MatrizValidacion.fecha_lectura,
                                   MatrizValidacion.horalec).all()
- 
+
         # ------------------------------------------------------------------
         # 1a. DIRECCIÓN (y coordenadas de respaldo) DESDE PRODUCCION
         #     matriz_validacion no guarda dirección, así que se recupera del
@@ -12136,7 +14533,7 @@ def obtener_detalle_rango_operario():
         # ------------------------------------------------------------------
         geo_por_suministro_fecha = {}   # (suministro, fecha) -> fila
         geo_por_suministro = {}         # suministro -> fila (cualquier fecha)
- 
+
         suministros = {l.clicodfac for l in lecturas if l.clicodfac}
         if suministros:
             lista_sum = list(suministros)
@@ -12157,26 +14554,37 @@ def obtener_detalle_rango_operario():
                 ).filter(
                     Produccion.suministro.in_(bloque)
                 ).all()
- 
+
                 for g in filas_geo:
                     geo_por_suministro.setdefault(g.suministro, g)
                     if g.fecha_fin:
                         geo_por_suministro_fecha.setdefault((g.suministro, g.fecha_fin), g)
- 
+
         lecturas_sin_geo = 0
- 
+
         for l in lecturas:
             hora_txt = ""
             if l.horalec:
                 h = parse_hora(l.horalec)
                 hora_txt = h.strftime("%H:%M") if h else str(l.horalec).strip()
- 
+
             # 🗺️ Coordenadas propias de la lectura (las del CSV)
             lat_txt = str(l.latitud) if l.latitud is not None else ""
             lon_txt = str(l.longitud) if l.longitud is not None else ""
-            este_txt = este_txt or (str(g.este) if g.este else "")
-            norte_txt = norte_txt or (str(g.norte) if g.norte else "")
- 
+            este_txt = str(l.este) if getattr(l, 'este', None) is not None else ""
+            norte_txt = str(l.norte) if getattr(l, 'norte', None) is not None else ""
+
+            # Datos del mismo suministro en produccion: primero el mismo día
+            g = (geo_por_suministro_fecha.get((l.clicodfac, l.fecha_lectura))
+                 or geo_por_suministro.get(l.clicodfac))
+
+            # Solo se usa como RESPALDO de coordenadas si la lectura no trae
+            if g and (not lat_txt or not lon_txt):
+                lat_txt = str(g.latitud) if g.latitud else ""
+                lon_txt = str(g.longitud) if g.longitud else ""
+                este_txt = este_txt or (str(g.este) if g.este else "")
+                norte_txt = norte_txt or (str(g.norte) if g.norte else "")
+
             if not lat_txt or not lon_txt:
                 lecturas_sin_geo += 1
  
@@ -12275,7 +14683,7 @@ def obtener_detalle_rango_operario():
         # ==================================================================
         # 3. ORDENAR TODO JUNTO Y LIMPIAR LOS AUXILIARES
         # ==================================================================
-        trabajos.sort(key=lambda t: (t["_fecha"] or date.min, t["_hora"] or time.min))
+        trabajos.sort(key=lambda t: (t["_fecha"] or date.min, t["_hora"] or datetime.min.time()))
         for t in trabajos:
             t.pop("_fecha", None)
             t.pop("_hora", None)
@@ -12359,7 +14767,7 @@ def empleados_por_area():
 def empleados_externos():
     """Devuelve los empleados activos que NO pertenecen al área seleccionada"""
     area_actual = request.get_json().get('area')
-    empleados = Empleado.query.filter(Empleado.area != area_actual, Empleado.estado == 'ACTIVO').order_by(Empleado.apellidos).all()
+    empleados = Empleado.query.filter(Empleado.area != area_actual, Empleado.estado == 'ACTIVO').order_by(Empleado.expr_nombre_completo().asc()).all()
     
     lista = []
     for e in empleados:
@@ -17039,15 +19447,464 @@ registrar_monitoreo(
     ),
 )
 
+def _evidencia_digitacion_sobretiempo(id_empleado, fecha, hora_prog_salida=None, hora_salida=None):
+    """
+    Evidencia productiva del módulo de Digitación para respaldar (o alertar)
+    la ratificación de sobretiempo en Control de Asistencia.
+    Solo aplica a personal que digita (fichas hoy, últimos 30 días o cargo).
+    """
+    ini_dia = datetime.combine(fecha, datetime.min.time())
+    fin_dia = datetime.combine(fecha, datetime.max.time())
+
+    crudas = []
+    for r in (db.session.query(Produccion.fecha_ini_dig, Produccion.fecha_fin_dig)
+              .filter(Produccion.id_analista == id_empleado,
+                      Produccion.fecha_fin_dig.isnot(None),
+                      Produccion.fecha_fin_dig >= ini_dia,
+                      Produccion.fecha_fin_dig <= fin_dia).all()):
+        crudas.append((r[0] or r[1], r[1]))
+
+    for r in (db.session.query(Digitacion.fecha_dig)
+              .filter(Digitacion.id_analista == id_empleado,
+                      Digitacion.fecha_dig >= ini_dia,
+                      Digitacion.fecha_dig <= fin_dia).all()):
+        if r[0] is not None:
+            crudas.append((r[0], r[0]))
+
+    es_digitador = bool(crudas)
+    if not es_digitador:
+        emp = Empleado.query.get(id_empleado)
+        cargo = str(getattr(emp, "cargo", "") or "").upper()
+        if any(k in cargo for k in ("DIGIT", "ANALISTA")):
+            es_digitador = True
+        else:
+            hace_30 = datetime.combine(fecha - timedelta(days=30), datetime.min.time())
+            tiene_prod = (db.session.query(Produccion.id_analista)
+                          .filter(Produccion.id_analista == id_empleado,
+                                  Produccion.fecha_fin_dig.isnot(None),
+                                  Produccion.fecha_fin_dig >= hace_30,
+                                  Produccion.fecha_fin_dig <= fin_dia).first())
+            tiene_dig = None if tiene_prod else (
+                db.session.query(Digitacion.id_analista)
+                .filter(Digitacion.id_analista == id_empleado,
+                        Digitacion.fecha_dig >= hace_30,
+                        Digitacion.fecha_dig <= fin_dia).first()
+            )
+            es_digitador = bool(tiene_prod or tiene_dig)
+
+    if not es_digitador:
+        return {"es_digitador": False}
+
+    crudas.sort(key=lambda x: x[1])
+    if hora_prog_salida is not None:
+        corte_extra = datetime.combine(fecha, hora_prog_salida)
+    else:
+        corte_extra = datetime.combine(fecha, datetime.strptime("17:30", "%H:%M").time())
+
+    fichas_jornada = [c for c in crudas if c[1] < corte_extra]
+    fichas_extra = [c for c in crudas if c[1] >= corte_extra]
+
+    # Minutos muertos dentro de la franja de sobretiempo
+    muertos_extra = 0
+    for i in range(1, len(fichas_extra)):
+        gap = int((fichas_extra[i][0] - fichas_extra[i - 1][1]).total_seconds() // 60)
+        if gap > UMBRAL_PAUSA_DIG_MIN:
+            muertos_extra += gap
+
+    # Si hubo hueco grande entre el inicio de hora extra y la primera ficha extra
+    if fichas_extra:
+        ref_inicio_extra = max(corte_extra, fichas_jornada[-1][1]) if fichas_jornada else corte_extra
+        gap_ini = int((fichas_extra[0][0] - ref_inicio_extra).total_seconds() // 60)
+        if gap_ini > UMBRAL_PAUSA_DIG_MIN:
+            muertos_extra += gap_ini
+        # Si marcó salida mucho después de su última ficha extra
+        if hora_salida is not None:
+            gap_fin = int((hora_salida - fichas_extra[-1][1]).total_seconds() // 60)
+            if gap_fin > UMBRAL_PAUSA_DIG_MIN:
+                muertos_extra += gap_fin
+    elif hora_salida is not None and hora_salida > corte_extra:
+        muertos_extra = max(int((hora_salida - corte_extra).total_seconds() // 60), 0)
+
+    # Ritmo normal vs ritmo en hora extra
+    ritmo_jornada = None
+    if len(fichas_jornada) >= 2:
+        span_j = int((fichas_jornada[-1][1] - fichas_jornada[0][0]).total_seconds() // 60)
+        pausas_j = 0
+        for i in range(1, len(fichas_jornada)):
+            g = int((fichas_jornada[i][0] - fichas_jornada[i - 1][1]).total_seconds() // 60)
+            if g > UMBRAL_PAUSA_DIG_MIN:
+                pausas_j += g
+        ef_j = max(span_j - pausas_j, 0)
+        if ef_j >= 15:
+            ritmo_jornada = round(len(fichas_jornada) / (ef_j / 60.0), 1)
+
+    fin_ref = hora_salida if (hora_salida and hora_salida > corte_extra) else (
+        fichas_extra[-1][1] if fichas_extra else corte_extra
+    )
+    min_extra_total = max(int((fin_ref - corte_extra).total_seconds() // 60), 0)
+    ef_extra = max(min_extra_total - muertos_extra, 0)
+    ritmo_extra = round(len(fichas_extra) / (ef_extra / 60.0), 1) if (fichas_extra and ef_extra >= 15) else None
+    eficiencia_extra = (
+        round((ritmo_extra / ritmo_jornada) * 100)
+        if (ritmo_jornada and ritmo_extra) else None
+    )
+
+    corte_txt = corte_extra.strftime("%H:%M")
+    nivel = "ok"
+    alerta = None
+    if len(fichas_extra) == 0:
+        nivel = "critico"
+        alerta = f"0 fichas digitadas después de las {corte_txt} (hizo {len(crudas)} en jornada normal)."
+    elif eficiencia_extra is not None and eficiencia_extra < 60:
+        nivel = "alerta"
+        alerta = f"Ritmo en hora extra al {eficiencia_extra}% de su jornada normal."
+    elif muertos_extra >= 25:
+        nivel = "alerta"
+        alerta = f"{muertos_extra} min sin actividad durante el sobretiempo."
+
+    return {
+        "es_digitador": True,
+        "corte_extra": corte_txt,
+        "fichas_dia": len(crudas),
+        "fichas_extra": len(fichas_extra),
+        "primera_extra": fichas_extra[0][0].strftime("%H:%M") if fichas_extra else None,
+        "ultima_extra": fichas_extra[-1][1].strftime("%H:%M") if fichas_extra else None,
+        "minutos_muertos_extra": muertos_extra,
+        "ritmo_jornada": ritmo_jornada,
+        "ritmo_extra": ritmo_extra,
+        "eficiencia_extra": eficiencia_extra,
+        "nivel": nivel,
+        "alerta": alerta,
+    }
+
+
 # Asistencia con marcación real: marcación desde la app, permisos y banco de horas
 # (ver asistencia_movil.py). No reemplaza a las tablas de planilla: las alimenta.
 from .asistencia_movil import registrar_asistencia
-registrar_asistencia(
+ASISTENCIA = registrar_asistencia(
     app, db, Usuario, Empleado, es_feriado=es_feriado_peru,
     areas=ASISTENCIA_AREAS, bloqueo_periodo=_mensaje_periodo_bloqueado,
-    validador_permiso=lambda u: SEGURIDAD["tiene_permiso"](
-        ("asistencia_control.ver", "asistencia_control.gestionar"),
+    validador_permiso=lambda u, accion="ver": SEGURIDAD["tiene_permiso"](
+        "asistencia_control.gestionar" if accion == "gestionar"
+        else ("asistencia_control.ver", "asistencia_control.gestionar"),
         usuario=u,
     ),
     validador_area=lambda u, clave: SEGURIDAD["tiene_area"](clave, usuario=u),
+    evidencia_sobretiempo=_evidencia_digitacion_sobretiempo,
 )
+
+# Gestión de Equipos Móviles, Cargadores Portátiles, Actas PDF, Incidencias y Descuentos
+from .models import Descuento
+from .equipos_moviles import registrar_equipos_moviles
+EQUIPOS_MOVILES = registrar_equipos_moviles(
+    app, db, Usuario, Empleado, Descuento=Descuento,
+    validador_permiso=lambda u, accion="ver": SEGURIDAD["tiene_permiso"](
+        "equipos_moviles.descuentos" if accion == "descuentos"
+        else ("equipos_moviles.gestionar" if accion == "gestionar"
+              else ("equipos_moviles.ver", "equipos_moviles.gestionar", "equipos_moviles.descuentos")),
+        usuario=u,
+    ),
+)
+
+# Vacaciones, Descansos Médicos (EsSalud 20d) y Licencias Laborales (en Gestión de Empleados)
+from .empleados_ausencias import registrar_empleados_ausencias
+EMPLEADOS_AUSENCIAS = registrar_empleados_ausencias(
+    app, db, Usuario, Empleado, areas=ASISTENCIA_AREAS,
+    validador_permiso=lambda u, accion="ver": SEGURIDAD["tiene_permiso"](
+        "empleados.gestionar" if accion == "gestionar"
+        else ("empleados.ver", "empleados.gestionar"),
+        usuario=u,
+    ),
+)
+
+# Planilla de Pagos y Liquidación de Vacaciones (Perú — Ciclo 26->25, AFP/ONP, Renta 5ta, EsSalud, Cuotas Equipos)
+from .models import EmpleadoPlanillaPerfil
+from .planilla_pagos import registrar_planilla_pagos
+PLANILLA_PAGOS = registrar_planilla_pagos(
+    app, db, Usuario, Empleado, Remuneracion, DatosBancarios, EmpleadoPlanillaPerfil,
+    Descuento=Descuento, areas=ASISTENCIA_AREAS,
+    validador_permiso=lambda u, accion="ver": SEGURIDAD["tiene_permiso"](
+        "planilla.cerrar" if accion == "cerrar"
+        else ("planilla.gestionar" if accion == "gestionar"
+              else ("planilla.ver", "planilla.gestionar", "planilla.cerrar")),
+        usuario=u,
+    ),
+)
+
+# Beneficios Sociales (Gratificaciones Jul/Dic, CTS May/Nov) y Liquidaciones de Beneficios Sociales por Cese
+from .planilla_beneficios import registrar_planilla_beneficios
+PLANILLA_BENEFICIOS = registrar_planilla_beneficios(
+    app, db, Usuario, Empleado, Remuneracion, DatosBancarios, EmpleadoPlanillaPerfil,
+    areas=ASISTENCIA_AREAS,
+    validador_permiso=lambda u, cod="planilla.ver": SEGURIDAD["tiene_permiso"](
+        cod if cod != "planilla.ver" else ("planilla.ver", "planilla.gestionar", "planilla.cerrar"),
+        usuario=u,
+    ),
+)
+
+
+@app.route("/api/inicio/resumen", methods=["GET"])
+def api_inicio_resumen():
+    """
+    Resumen ejecutivo en vivo para la Pantalla de Inicio (Centro de Control).
+    Solo consulta métricas rápidas (COUNT) de los módulos autorizados por RBAC.
+    """
+    perfil = SEGURIDAD["perfil_actual"]() if SEGURIDAD else None
+    if not perfil or not perfil.get("activo"):
+        return jsonify({"error": "Sesión requerida"}), 401
+
+    tiene = lambda *cods: SEGURIDAD["tiene_permiso"](cods[0] if len(cods) == 1 else cods)
+
+    ahora = ahora_lima()
+    hoy = ahora.date()
+    hora_h = ahora.hour
+    saludo = "Buenos días" if hora_h < 12 else ("Buenas tardes" if hora_h < 19 else "Buenas noches")
+
+    dias_sem = ["Lunes", "Martes", "Miércoles", "Jueves", "Viernes", "Sábado", "Domingo"]
+    meses_nom = [
+        "enero", "febrero", "marzo", "abril", "mayo", "junio",
+        "julio", "agosto", "septiembre", "octubre", "noviembre", "diciembre",
+    ]
+    meses_cor = ["Ene", "Feb", "Mar", "Abr", "May", "Jun", "Jul", "Ago", "Sep", "Oct", "Nov", "Dic"]
+    fecha_texto = f"{dias_sem[hoy.weekday()]}, {hoy.day} de {meses_nom[hoy.month - 1]} de {hoy.year}"
+
+    # Periodo de planilla vigente (26 al 25)
+    if hoy.day >= 26:
+        p_ini = date(hoy.year, hoy.month, 26)
+        p_fin = date(hoy.year + 1, 1, 25) if hoy.month == 12 else date(hoy.year, hoy.month + 1, 25)
+    else:
+        p_ini = date(hoy.year - 1, 12, 26) if hoy.month == 1 else date(hoy.year, hoy.month - 1, 26)
+        p_fin = date(hoy.year, hoy.month, 25)
+    dias_cierre = max((p_fin - hoy).days, 0)
+    periodo_info = {
+        "etiqueta": f"{p_ini.day} {meses_cor[p_ini.month - 1]} – {p_fin.day} {meses_cor[p_fin.month - 1]} {p_fin.year}",
+        "fecha_cierre": p_fin.strftime("%d/%m/%Y"),
+        "dias_restantes": dias_cierre,
+    }
+
+    kpis = []
+    pendientes = []
+
+    # 1. Personal / Empleados
+    if tiene("empleados.ver", "empleados.gestionar"):
+        try:
+            emp_act = int(db.session.query(func.count(Empleado.id_empleado)).filter(Empleado.estado == "ACTIVO").scalar() or 0)
+            emp_tot = int(db.session.query(func.count(Empleado.id_empleado)).scalar() or 0)
+            kpis.append({
+                "titulo": "Personal Activo",
+                "valor": emp_act,
+                "subtitulo": f"{emp_tot} registrados en total",
+                "icono": "fa-users",
+                "color": "blue",
+                "seccion": "empleados",
+            })
+        except Exception:
+            db.session.rollback()
+
+    # 2. Control de Asistencia (oficina/quiosco: marcaciones hoy, permisos, sobretiempo)
+    if tiene("asistencia_control.ver", "asistencia_control.gestionar"):
+        try:
+            marc_hoy = int(db.session.execute(
+                text("SELECT COUNT(DISTINCT id_empleado) FROM marcacion WHERE fecha = :hoy AND anulada = 0"),
+                {"hoy": hoy},
+            ).scalar() or 0)
+            perm_pend = int(db.session.execute(
+                text("SELECT COUNT(*) FROM permiso WHERE estado = 'SOLICITADO'")
+            ).scalar() or 0)
+            st_pend = int(db.session.execute(
+                text("SELECT COUNT(*) FROM banco_horas WHERE tipo = 'SOBRETIEMPO' AND estado = 'PENDIENTE'")
+            ).scalar() or 0)
+
+            kpis.append({
+                "titulo": "Marcaciones Hoy",
+                "valor": marc_hoy,
+                "subtitulo": f"{perm_pend} perm. · {st_pend} extra pend.",
+                "icono": "fa-fingerprint",
+                "color": "cyan",
+                "seccion": "asistencia_control",
+            })
+            if perm_pend > 0:
+                pendientes.append({
+                    "titulo": "Permisos solicitados por aprobar",
+                    "valor": perm_pend,
+                    "detalle": "Solicitudes de permiso pendientes de respuesta en Control de Asistencia.",
+                    "icono": "fa-envelope-open-text",
+                    "nivel": "alerta",
+                    "prioridad": 2,
+                    "seccion": "asistencia_control",
+                    "accion": "Revisar permisos",
+                })
+            if st_pend > 0:
+                pendientes.append({
+                    "titulo": "Horas extra por ratificar",
+                    "valor": st_pend,
+                    "detalle": "Sobretiempos pendientes de validación en Control de Asistencia.",
+                    "icono": "fa-clock",
+                    "nivel": "alerta",
+                    "prioridad": 3,
+                    "seccion": "asistencia_control",
+                    "accion": "Ratificar horas",
+                })
+        except Exception:
+            db.session.rollback()
+
+    # 3. Equipos Móviles (celulares, cesados sin devolver, incidencias, descuentos RRHH)
+    if tiene("equipos_moviles.ver", "equipos_moviles.gestionar", "equipos_moviles.descuentos"):
+        try:
+            eq_tot = int(db.session.execute(text("SELECT COUNT(*) FROM em_equipo WHERE estado <> 'DE_BAJA'")).scalar() or 0)
+            eq_asig = int(db.session.execute(text("SELECT COUNT(*) FROM em_equipo WHERE estado = 'ASIGNADO'")).scalar() or 0)
+            ces_sin_dev = int(db.session.execute(text(
+                "SELECT COUNT(*) FROM em_asignacion a "
+                "INNER JOIN empleado e ON e.id_empleado = a.empleado_id "
+                "WHERE a.estado = 'ACTIVA' AND COALESCE(UPPER(e.estado), 'ACTIVO') <> 'ACTIVO'"
+            )).scalar() or 0)
+            inc_abiertas = int(db.session.execute(
+                text("SELECT COUNT(*) FROM em_incidencia WHERE estado <> 'CERRADO'")
+            ).scalar() or 0)
+            desc_pend = int(db.session.execute(
+                text("SELECT COUNT(*) FROM em_incidencia WHERE aplica_descuento = 1 AND estado_descuento = 'PENDIENTE'")
+            ).scalar() or 0)
+
+            kpis.append({
+                "titulo": "Equipos Móviles",
+                "valor": eq_tot,
+                "subtitulo": f"{eq_asig} asignados · {inc_abiertas} incid.",
+                "icono": "fa-mobile-screen-button",
+                "color": "purple",
+                "seccion": "equipos_moviles",
+            })
+            if ces_sin_dev > 0:
+                pendientes.append({
+                    "titulo": "Cesados con equipo sin devolver",
+                    "valor": ces_sin_dev,
+                    "detalle": "Colaboradores cesados que aún figuran con celular o power bank asignado.",
+                    "icono": "fa-user-slash",
+                    "nivel": "critico",
+                    "prioridad": 1,
+                    "seccion": "equipos_moviles",
+                    "subtab": "resumen",
+                    "accion": "Gestionar devolución",
+                })
+            if desc_pend > 0 and tiene("equipos_moviles.descuentos", "equipos_moviles.gestionar"):
+                pendientes.append({
+                    "titulo": "Descuentos de equipos pendientes RRHH",
+                    "valor": desc_pend,
+                    "detalle": "Incidencias evaluadas listas para aprobar descuento en planilla.",
+                    "icono": "fa-file-invoice-dollar",
+                    "nivel": "alerta",
+                    "prioridad": 2,
+                    "seccion": "equipos_moviles",
+                    "subtab": "descuentos",
+                    "accion": "Evaluar descuentos",
+                })
+            if inc_abiertas > 0:
+                pendientes.append({
+                    "titulo": "Incidencias de equipos móviles abiertas",
+                    "valor": inc_abiertas,
+                    "detalle": "Casos de reparación, daño en campo o robo/pérdida en seguimiento.",
+                    "icono": "fa-screwdriver-wrench",
+                    "nivel": "info",
+                    "prioridad": 4,
+                    "seccion": "equipos_moviles",
+                    "subtab": "incidencias",
+                    "accion": "Ver incidencias",
+                })
+        except Exception:
+            db.session.rollback()
+
+    # 4. Gestión de Cartas
+    if tiene("cartas.ver", "cartas.gestionar"):
+        try:
+            cartas_pend = int(db.session.query(func.count(Carta.id)).filter(Carta.estado == "PENDIENTE").scalar() or 0)
+            limite_3d = hoy + timedelta(days=3)
+            cartas_vencer = int(
+                db.session.query(func.count(Carta.id))
+                .filter(Carta.estado == "PENDIENTE", Carta.fecha_limite.isnot(None), Carta.fecha_limite <= limite_3d)
+                .scalar() or 0
+            )
+            kpis.append({
+                "titulo": "Cartas Pendientes",
+                "valor": cartas_pend,
+                "subtitulo": f"{cartas_vencer} próximas a vencer / vencidas",
+                "icono": "fa-file-alt",
+                "color": "amber" if cartas_vencer > 0 else "green",
+                "seccion": "cartas_1",
+            })
+            if cartas_vencer > 0:
+                pendientes.append({
+                    "titulo": "Cartas vencidas o por vencer (≤ 3 días)",
+                    "valor": cartas_vencer,
+                    "detalle": "Documentos con fecha límite cercana o superada en Gestión de Cartas.",
+                    "icono": "fa-calendar-xmark",
+                    "nivel": "critico",
+                    "prioridad": 1,
+                    "seccion": "cartas_1",
+                    "accion": "Atender cartas",
+                })
+            elif cartas_pend > 0:
+                pendientes.append({
+                    "titulo": "Cartas pendientes de atención",
+                    "valor": cartas_pend,
+                    "detalle": "Cartas registradas aún en estado PENDIENTE.",
+                    "icono": "fa-file-signature",
+                    "nivel": "info",
+                    "prioridad": 5,
+                    "seccion": "cartas_1",
+                    "accion": "Ver cartas",
+                })
+        except Exception:
+            db.session.rollback()
+
+    # 5. Almacén e Inventario
+    if tiene("almacen.ver", "almacen.gestionar"):
+        try:
+            prod_act = int(db.session.query(func.count(Producto.id_producto)).filter(Producto.estado == "ACTIVO").scalar() or 0)
+            stock_bajo = int(
+                db.session.query(func.count(Producto.id_producto))
+                .filter(Producto.estado == "ACTIVO", Producto.stock <= 5)
+                .scalar() or 0
+            )
+            kpis.append({
+                "titulo": "Productos Almacén",
+                "valor": prod_act,
+                "subtitulo": f"{stock_bajo} con stock bajo (≤ 5)",
+                "icono": "fa-boxes-stacked",
+                "color": "amber" if stock_bajo > 0 else "green",
+                "seccion": "almacen",
+            })
+            if stock_bajo > 0:
+                pendientes.append({
+                    "titulo": "Productos con stock bajo en Almacén",
+                    "valor": stock_bajo,
+                    "detalle": "Ítems activos con 5 o menos unidades disponibles.",
+                    "icono": "fa-box-open",
+                    "nivel": "alerta",
+                    "prioridad": 3,
+                    "seccion": "almacen",
+                    "accion": "Revisar stock",
+                })
+        except Exception:
+            db.session.rollback()
+
+    pendientes.sort(key=lambda x: (x["prioridad"], -x["valor"]))
+
+    return jsonify({
+        "saludo": saludo,
+        "fecha_texto": fecha_texto,
+        "hora_lima": ahora.strftime("%H:%M"),
+        "periodo": periodo_info,
+        "kpis": kpis,
+        "pendientes": pendientes,
+    })
+
+# Generador de Fotocheck Corporativo (5.4 x 8.5 cm) y Foto Carnet
+from .fotocheck import registrar_fotocheck
+FOTOCHECK = registrar_fotocheck(app, db, Empleado, DocumentoEmpleado)
+
+# Actualizador OTA (la app movil se actualiza sola)
+from .actualizador import registrar_actualizador
+registrar_actualizador(app)
+
+# Regularización temporal web: Separar Apellidos y Nombres (se auto-oculta al llegar a 0 pendientes)
+from .migracion_nombres import registrar_migracion_nombres
+registrar_migracion_nombres(app, db, seguridad=SEGURIDAD, registrar_evento=registrar_evento)

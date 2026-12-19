@@ -72,7 +72,7 @@ MODULOS_CATALOGO = [
         "clave": "asistencias",
         "seccion": "asistencias",
         "nombre": "Asistencias (Planilla)",
-        "descripcion": "Calendario heatmap y registro diario de asistencias por área (periodo 26 al 25).",
+        "descripcion": "Calendario heatmap, navegación por fecha y registro diario de asistencias por área (periodo 26 al 25, incluye Tardanza T).",
         "icono": "fa-calendar-check",
         "categoria": "Personal y Asistencia",
         "permisos": [
@@ -85,7 +85,7 @@ MODULOS_CATALOGO = [
         "clave": "asistencia_control",
         "seccion": "asistencia_control",
         "nombre": "Control de Asistencia",
-        "descripcion": "Marcaciones desde app móvil/quiosco, permisos, banco de horas y gestión de PINs.",
+        "descripcion": "Marcaciones app/quiosco con control de refrigerio, permisos, banco de horas, ratificación de sobretiempo y gestión de PINs.",
         "icono": "fa-fingerprint",
         "categoria": "Personal y Asistencia",
         "permisos": [
@@ -97,7 +97,7 @@ MODULOS_CATALOGO = [
         "clave": "administrativo",
         "seccion": "administrativo",
         "nombre": "Reportes de Asistencia",
-        "descripcion": "Consultas consolidadas de asistencia, pasajes, viáticos, boletas y exportaciones.",
+        "descripcion": "Planilla completa e individual, consolidados con totales de pasajes/viáticos, dashboard gerencial PDF, boletas y Excel.",
         "icono": "fa-file-invoice-dollar",
         "categoria": "Personal y Asistencia",
         "permisos": [
@@ -108,12 +108,25 @@ MODULOS_CATALOGO = [
         "clave": "empleados",
         "seccion": "empleados",
         "nombre": "Gestión de Empleados",
-        "descripcion": "Legajo de personal, datos bancarios, remuneraciones, documentos y ceses.",
+        "descripcion": "Legajo de personal, horarios, pensión AFP/ONP, vacaciones, descansos médicos, licencias, récord y equipos móviles.",
         "icono": "fa-users-cog",
         "categoria": "Personal y Asistencia",
         "permisos": [
-            {"codigo": "empleados.ver",       "etiqueta": "Ver personal",         "descripcion": "Listar y ver ficha completa de empleados.", "es_acceso_modulo": True},
+            {"codigo": "empleados.ver",       "etiqueta": "Ver personal",         "descripcion": "Listar y ver ficha completa de empleados, récord y ubicación.", "es_acceso_modulo": True},
             {"codigo": "empleados.gestionar", "etiqueta": "Crear, editar y cesar","descripcion": "Registrar empleados, actualizar datos, cesar personal y eliminar documentos."},
+        ],
+    },
+    {
+        "clave": "planilla",
+        "seccion": "planilla",
+        "nombre": "Planilla y Vacaciones",
+        "descripcion": "Planilla mensual de remuneraciones (ciclo 26–25), liquidación de vacaciones con promedios 6 meses, AFP/ONP, Renta 5ta, EsSalud 9%, cuotas de equipos y exportación contable/banco.",
+        "icono": "fa-money-check-dollar",
+        "categoria": "Personal y Asistencia",
+        "permisos": [
+            {"codigo": "planilla.ver",       "etiqueta": "Ver planilla y boletas",   "descripcion": "Consultar planillas, vacaciones, boletas y exportar Excel contable/bancario.", "es_acceso_modulo": True},
+            {"codigo": "planilla.gestionar", "etiqueta": "Generar y editar planilla","descripcion": "Generar/sincronizar planillas, editar bonos, horas extras, historial 6m y parámetros SBS."},
+            {"codigo": "planilla.cerrar",    "etiqueta": "Cerrar y reabrir periodos","descripcion": "Cerrar periodos de planilla (aplica cuotas de equipos) o reabrir/eliminar borradores."},
         ],
     },
 
@@ -122,18 +135,18 @@ MODULOS_CATALOGO = [
         "clave": "mapa",
         "seccion": "mapa",
         "nombre": "Mapa",
-        "descripcion": "Visualización en mapa, procesamiento de coordenadas y reportes georreferenciados.",
+        "descripcion": "Mapa interactivo en vivo, procesamiento de coordenadas, consulta fotográfica y descarga de planos/ZIP.",
         "icono": "fa-map-location-dot",
         "categoria": "Operaciones y Campo",
         "permisos": [
-            {"codigo": "mapa.ver", "etiqueta": "Usar módulo Mapa", "descripcion": "Cargar coordenadas, ver ubicaciones y descargar planos/ZIP.", "es_acceso_modulo": True},
+            {"codigo": "mapa.ver", "etiqueta": "Usar módulo Mapa", "descripcion": "Cargar coordenadas, ver ubicaciones, fotos y descargar planos/ZIP.", "es_acceso_modulo": True},
         ],
     },
     {
         "clave": "rutas",
         "seccion": "rutas",
         "nombre": "Rutas y Cargas",
-        "descripcion": "Generador automático y desde Excel de rutas, consulta de suministros y GIS.",
+        "descripcion": "Generador automático y desde Excel de rutas sobre mapa, consulta de suministros y GIS.",
         "icono": "fa-route",
         "categoria": "Operaciones y Campo",
         "permisos": [
@@ -153,17 +166,7 @@ MODULOS_CATALOGO = [
             {"codigo": "monitoreo.gestionar", "etiqueta": "Modo robo y dispositivos","descripcion": "Activar alerta de robo/pérdida y desvincular equipos."},
         ],
     },
-    {
-        "clave": "fotos",
-        "seccion": "fotos",
-        "nombre": "Fotoconsulta",
-        "descripcion": "Búsqueda y visualización de fotografías históricas de lecturas y órdenes.",
-        "icono": "fa-images",
-        "categoria": "Operaciones y Campo",
-        "permisos": [
-            {"codigo": "fotoconsulta.ver", "etiqueta": "Buscar fotos", "descripcion": "Consultar fotografías simples o múltiples de suministros.", "es_acceso_modulo": True},
-        ],
-    },
+    # (Módulo 'Fotoconsulta' oculto globalmente; /buscar e /imagen siguen habilitados para Mapa, Revalidación, Gerencia y Rutas)
 
     # --- LECTURAS Y GERENCIA ---
     # (Módulos 'Validación Lecturas' y 'Dashboard' ocultos globalmente; código conservado en routes.py / inicio.html)
@@ -171,11 +174,11 @@ MODULOS_CATALOGO = [
         "clave": "revalidacion",
         "seccion": "revalidacion",
         "nombre": "Revalidación",
-        "descripcion": "Matriz de revalidación de lecturas, seguimiento de avances y enlace de operarios.",
+        "descripcion": "Matriz de lecturas, visor fotográfico con zoom/lightbox, seguimiento de avances y reportes.",
         "icono": "fa-check-double",
         "categoria": "Lecturas y Gerencia",
         "permisos": [
-            {"codigo": "revalidacion.ver",       "etiqueta": "Ver matriz y avances",  "descripcion": "Consultar lecturas, revisiones, avances y reportes.", "es_acceso_modulo": True},
+            {"codigo": "revalidacion.ver",       "etiqueta": "Ver matriz y avances",  "descripcion": "Consultar lecturas, revisiones, fotos, avances y reportes.", "es_acceso_modulo": True},
             {"codigo": "revalidacion.gestionar", "etiqueta": "Subir CSV y gestionar", "descripcion": "Cargar matriz CSV, cambiar estados de revisión y confirmar operarios."},
         ],
     },
@@ -183,11 +186,11 @@ MODULOS_CATALOGO = [
         "clave": "produccion",
         "seccion": "produccion",
         "nombre": "Gerencia / Producción",
-        "descripcion": "Panel gerencial de producción en campo, digitación y asignación de cargas diarias.",
+        "descripcion": "Panel gerencial de campo y digitación con línea de tiempo real, tiempos muertos, sobretiempo y cargas diarias.",
         "icono": "fa-user-tie",
         "categoria": "Lecturas y Gerencia",
         "permisos": [
-            {"codigo": "produccion.ver",       "etiqueta": "Ver producción y cargas", "descripcion": "Acceder al panel de Producción / Cargas diarias.", "es_acceso_modulo": True},
+            {"codigo": "produccion.ver",       "etiqueta": "Ver producción y cargas", "descripcion": "Acceder al panel de Producción / Digitación / Cargas diarias.", "es_acceso_modulo": True},
             {"codigo": "produccion.gestionar", "etiqueta": "Cargar CSV y asignar",    "descripcion": "Subir archivos de producción/digitación y guardar cargas diarias."},
         ],
     },
@@ -204,6 +207,19 @@ MODULOS_CATALOGO = [
             {"codigo": "almacen.ver",       "etiqueta": "Ver inventario y kardex", "descripcion": "Consultar stock, histórico, bitácora y exportar Excel.", "es_acceso_modulo": True},
             {"codigo": "almacen.gestionar", "etiqueta": "Operar almacén",          "descripcion": "Crear/editar productos, proveedores, entradas, salidas y conteos."},
             {"codigo": "almacen.eliminar",  "etiqueta": "Eliminar registros",      "descripcion": "Eliminar movimientos, productos o proveedores del almacén."},
+        ],
+    },
+    {
+        "clave": "equipos_moviles",
+        "seccion": "equipos_moviles",
+        "nombre": "Equipos Móviles",
+        "descripcion": "Control de celulares empresariales, cargadores portátiles, líneas, actas PDF, incidencias en campo y descuentos.",
+        "icono": "fa-mobile-screen-button",
+        "categoria": "Almacén y Documentos",
+        "permisos": [
+            {"codigo": "equipos_moviles.ver",        "etiqueta": "Ver inventario y actas",     "descripcion": "Consultar celulares, power banks, líneas, trazabilidad, incidencias y descargar actas PDF.", "es_acceso_modulo": True},
+            {"codigo": "equipos_moviles.gestionar",  "etiqueta": "Asignar y gestionar soporte","descripcion": "Registrar equipos, entregas, cambios, devoluciones, vacaciones, incidencias, adjuntos e importar Excel."},
+            {"codigo": "equipos_moviles.descuentos", "etiqueta": "Aprobar descuentos RRHH",    "descripcion": "Evaluar y aprobar descuentos en planilla y medidas disciplinarias por pérdida, robo o daño."},
         ],
     },
     # (Módulos 'Control de Materiales' y 'Generar Carga' ocultos globalmente; código conservado en routes.py / inicio.html)
@@ -246,11 +262,11 @@ MODULOS_CATALOGO = [
         "clave": "dbf",
         "seccion": "dbf",
         "nombre": "Convertir DBF",
-        "descripcion": "Conversión y previsualización de archivos DBF y reportes de persuasivas.",
+        "descripcion": "Conversión y previsualización FoxPro DBF para Inspecciones Comerciales, Reaperturas/Persuasivas y Cierres Simples.",
         "icono": "fa-file-code",
         "categoria": "Almacén y Documentos",
         "permisos": [
-            {"codigo": "dbf.ver", "etiqueta": "Convertir DBF", "descripcion": "Previsualizar y descargar archivos DBF y persuasivas.", "es_acceso_modulo": True},
+            {"codigo": "dbf.ver", "etiqueta": "Convertir DBF", "descripcion": "Previsualizar y descargar archivos DBF de inspecciones, reaperturas y cierres simples.", "es_acceso_modulo": True},
         ],
     },
     {
@@ -281,15 +297,14 @@ MODULOS_CATALOGO = [
 
 TODOS_PERMISOS = {p["codigo"] for m in MODULOS_CATALOGO for p in m["permisos"]}
 
-# Sección HTML -> permiso(s) que habilitan mostrarla
+# Sección HTML -> tupla de permisos que habilitan mostrarla (basta tener UNO del módulo)
 SECCION_A_PERMISO = {}
 for _m in MODULOS_CATALOGO:
-    _acc = next((p["codigo"] for p in _m["permisos"] if p.get("es_acceso_modulo")), _m["permisos"][0]["codigo"])
-    SECCION_A_PERMISO[_m["seccion"]] = _acc
+    SECCION_A_PERMISO[_m["seccion"]] = tuple(p["codigo"] for p in _m["permisos"])
 # Subsecciones de asistencias y boletas
 for _a in AREAS_CATALOGO:
-    SECCION_A_PERMISO[_a["clave"]] = "asistencias.ver"
-SECCION_A_PERMISO["boletas"] = "reportes_asistencia.ver"
+    SECCION_A_PERMISO[_a["clave"]] = ("asistencias.ver", "asistencias.editar", "asistencias.periodo_admin")
+SECCION_A_PERMISO["boletas"] = ("reportes_asistencia.ver",)
 
 
 # =============================================================================
@@ -324,6 +339,7 @@ RUTAS_SOLO_SESION = {
     "/inicio",
     "/registrar-modulo",
     "/api/detalle_alerta",
+    "/api/inicio/resumen",
     "/api/seguridad/mi-perfil",
     "/api/seguridad/recientes",
 }
@@ -348,7 +364,7 @@ POLITICAS_EXACTAS = {
     "/auditar-cambio-pasajes":            ("asistencias.editar",),
     "/auditar-agregar-empleado":          ("asistencias.editar",),
     "/auditar-guardar-asistencia":        ("asistencias.editar",),
-    "/auditar-busqueda-fecha":            ("asistencias.ver",),
+    "/auditar-busqueda-fecha":            ("asistencias.ver", "reportes_asistencia.ver"),
     "/asistencia/periodo":                ("asistencias.ver", "asistencias.periodo_admin"),  # POST exige periodo_admin abajo
     "/asistencia/periodos-mes":           ("asistencias.ver", "asistencias.periodo_admin"),
 
@@ -366,6 +382,7 @@ POLITICAS_EXACTAS = {
     "/api/asistencia/anular_marcacion":      ("asistencia_control.gestionar",),
     "/api/asistencia/resolver_permiso":      ("asistencia_control.gestionar",),
     "/api/asistencia/confirmar_dia":         ("asistencia_control.gestionar",),
+    "/api/asistencia/guardar_gastos":        ("asistencia_control.gestionar",),
     "/api/asistencia/pin":                   ("asistencia_control.gestionar",),
     "/api/asistencia/kiosco":                ("asistencia_control.gestionar",),
 
@@ -383,12 +400,12 @@ POLITICAS_EXACTAS = {
     # Empleados / RRHH
     "/api/empleados/listar":              ("empleados.ver", "empleados.gestionar"),
     "/api/empleados/registrar_todo":      ("empleados.gestionar",),
-    "/api/empleados/select":              ("empleados.ver", "empleados.gestionar", "almacen.ver", "almacen.gestionar", "asistencias.ver", "reportes_asistencia.ver", "seguridad.gestionar"),
+    "/api/empleados/select":              ("empleados.ver", "empleados.gestionar", "almacen.ver", "almacen.gestionar", "equipos_moviles.ver", "equipos_moviles.gestionar", "asistencias.ver", "reportes_asistencia.ver", "seguridad.gestionar"),
 
-    # Fotoconsulta
-    "/buscar":                            ("fotoconsulta.ver",),
-    "/buscar-multiples-coincidencias-v1": ("fotoconsulta.ver",),
-    "/buscar-multiples-coincidencias":    ("fotoconsulta.ver",),
+    # Consulta interna de fotografías (usada por Revalidación, Mapa, Gerencia y Rutas; Fotoconsulta oculta)
+    "/buscar":                            ("revalidacion.ver", "revalidacion.gestionar", "mapa.ver", "produccion.ver", "produccion.gestionar", "rutas.ver"),
+    "/buscar-multiples-coincidencias-v1": ("revalidacion.ver", "revalidacion.gestionar", "mapa.ver", "produccion.ver", "produccion.gestionar", "rutas.ver"),
+    "/buscar-multiples-coincidencias":    ("revalidacion.ver", "revalidacion.gestionar", "mapa.ver", "produccion.ver", "produccion.gestionar", "rutas.ver"),
 
     # Documentos / Fichas
     "/procesar-levantamiento":            ("documentos.ver",),
@@ -408,6 +425,8 @@ POLITICAS_EXACTAS = {
     "/descargar-dbf":                     ("dbf.ver",),
     "/api/persuasivas/previsualizar":     ("dbf.ver",),
     "/api/persuasivas/descargar":         ("dbf.ver",),
+    "/api/cierres/previsualizar":         ("dbf.ver",),
+    "/api/cierres/descargar":             ("dbf.ver",),
 
     # Recibos
     "/generar_cartas_pdf":                ("recibos.ver",),
@@ -490,13 +509,32 @@ POLITICAS_EXACTAS = {
     "/api/monitoreo/recorrido":           ("monitoreo.ver", "monitoreo.gestionar"),
     "/api/monitoreo/alerta":              ("monitoreo.gestionar",),
     "/api/monitoreo/desvincular":         ("monitoreo.gestionar",),
+
+    # Equipos Móviles y Activos TI
+    "/api/equipos_moviles/resumen":                ("equipos_moviles.ver", "equipos_moviles.gestionar", "equipos_moviles.descuentos"),
+    "/api/equipos_moviles/exportar_excel":         ("equipos_moviles.ver", "equipos_moviles.gestionar", "equipos_moviles.descuentos"),
+    "/api/equipos_moviles/importar_excel":         ("equipos_moviles.gestionar",),
+    "/api/equipos_moviles/asignaciones/entregar":  ("equipos_moviles.gestionar",),
+    "/api/equipos_moviles/documentos/subir":       ("equipos_moviles.gestionar",),
+
+    # Planilla de Pagos y Liquidación de Vacaciones
+    "/api/planilla/config":                        ("planilla.ver", "planilla.gestionar", "planilla.cerrar"),
+    "/api/planilla/periodos":                      ("planilla.ver", "planilla.gestionar", "planilla.cerrar"),
+    "/api/planilla/generar":                       ("planilla.gestionar", "planilla.cerrar"),
+    "/api/planilla/historial_variable":            ("planilla.ver", "planilla.gestionar", "planilla.cerrar"),
 }
 
 # Reglas para rutas con parámetros variables (prefijos)
 POLITICAS_PREFIJOS = [
     ("/api/seguridad/",                  ("seguridad.gestionar",)),
+    ("/api/planilla/",                   ("planilla.ver", "planilla.gestionar", "planilla.cerrar")),
+    ("/api/equipos_moviles/por_empleado/", ("equipos_moviles.ver", "equipos_moviles.gestionar", "equipos_moviles.descuentos", "empleados.ver", "empleados.gestionar")),
+    ("/api/equipos_moviles/",            ("equipos_moviles.ver", "equipos_moviles.gestionar", "equipos_moviles.descuentos")),
+    ("/api/asistencia/selfie/",          ("asistencia_control.ver", "asistencia_control.gestionar")),
     ("/api/empleados/actualizar/",       ("empleados.gestionar",)),
     ("/api/empleados/",                  ("empleados.ver", "empleados.gestionar")),
+    ("/api/fotocheck/",                  ("empleados.ver", "empleados.gestionar")),
+    ("/uploads/documentos_empleados/",   ("empleados.ver", "empleados.gestionar")),
     ("/empleado/cesar/",                 ("empleados.gestionar",)),
     ("/api/documentos/",                 ("empleados.gestionar",)),
     ("/almacen/siguiente-codigo/",       ("almacen.ver", "almacen.gestionar")),
@@ -504,7 +542,7 @@ POLITICAS_PREFIJOS = [
     ("/api/cartas/eliminar/",            ("cartas.eliminar",)),
     ("/api/cartas/actualizar/",          ("cartas.gestionar",)),
     ("/api/cartas/",                     ("cartas.ver", "cartas.gestionar")),
-    ("/imagen/",                         ("fotoconsulta.ver",)),
+    ("/imagen/",                         ("revalidacion.ver", "revalidacion.gestionar", "mapa.ver", "produccion.ver", "produccion.gestionar", "rutas.ver")),
     ("/ver-pdf-generado/",               ("mapa.ver", "documentos.ver")),
 ]
 
@@ -592,7 +630,9 @@ _ROLES_SEMILLA = [
             "asistencia_control.ver", "asistencia_control.gestionar",
             "reportes_asistencia.ver",
             "empleados.ver", "empleados.gestionar",
-            "fotoconsulta.ver", "cartas.ver", "cartas.gestionar",
+            "planilla.ver", "planilla.gestionar", "planilla.cerrar",
+            "equipos_moviles.ver", "equipos_moviles.descuentos",
+            "cartas.ver", "cartas.gestionar",
         ],
     },
     {
@@ -606,7 +646,7 @@ _ROLES_SEMILLA = [
             "asistencias.ver", "asistencias.editar",
             "asistencia_control.ver", "asistencia_control.gestionar",
             "reportes_asistencia.ver",
-            "mapa.ver", "fotoconsulta.ver",
+            "mapa.ver",
             "rutas.ver", "rutas.editar",
             "monitoreo.ver", "monitoreo.gestionar",
         ],
@@ -614,25 +654,23 @@ _ROLES_SEMILLA = [
     {
         "codigo": "ALMACEN",
         "nombre": "Almacén e Inventario",
-        "descripcion": "Operación completa de almacén, entradas, salidas, conteos, proveedores y kardex.",
+        "descripcion": "Operación completa de almacén, equipos móviles, entradas, salidas, conteos, proveedores y kardex.",
         "color": "#d97706",
         "es_superadmin": False,
         "es_sistema": False,
         "permisos": [
             "almacen.ver", "almacen.gestionar", "almacen.eliminar",
-            "fotoconsulta.ver",
+            "equipos_moviles.ver", "equipos_moviles.gestionar",
         ],
     },
     {
         "codigo": "ANALISTA",
         "nombre": "Analista / Administrativo",
-        "descripcion": "Acceso básico a fotoconsulta y módulos asignados según necesidad.",
+        "descripcion": "Rol base configurable con acceso a los módulos asignados según necesidad.",
         "color": "#475569",
         "es_superadmin": False,
         "es_sistema": False,
-        "permisos": [
-            "fotoconsulta.ver",
-        ],
+        "permisos": [],
     },
     {
         "codigo": "OPERARIO",
@@ -817,6 +855,12 @@ def registrar_seguridad(app, db, Usuario, Empleado, AuditoriaAcceso=None, regist
                     db.session.add(SegRolPermiso(id_rol=r.id_rol, permiso=p))
                 cambios = True
 
+        # 1b. Limpiar permisos obsoletos (de módulos ocultos como fotoconsulta.ver) en tablas existentes
+        obsoletos_rp = SegRolPermiso.query.filter(~SegRolPermiso.permiso.in_(TODOS_PERMISOS)).delete(synchronize_session=False)
+        obsoletos_up = SegUsuarioPermiso.query.filter(~SegUsuarioPermiso.permiso.in_(TODOS_PERMISOS)).delete(synchronize_session=False)
+        if obsoletos_rp or obsoletos_up:
+            cambios = True
+
         # 2. Migrar usuarios existentes que todavía no tienen fila en seg_usuario_acceso
         existentes_ua = {x.id_usuario for x in SegUsuarioAcceso.query.all()}
         # Solo migramos automáticamente en el primer arranque (cuando aún no hay usuarios migrados)
@@ -953,10 +997,11 @@ def registrar_seguridad(app, db, Usuario, Empleado, AuditoriaAcceso=None, regist
                     if bd_nom not in areas_bd:
                         areas_bd.append(bd_nom)
 
-        # Secciones HTML permitidas
+        # Secciones HTML permitidas (basta tener cualquiera de los permisos del módulo)
         secciones = set()
         for sec, req_p in SECCION_A_PERMISO.items():
-            if req_p in permisos:
+            req_tuple = (req_p,) if isinstance(req_p, str) else req_p
+            if any(rp in permisos for rp in req_tuple):
                 if sec in AREAS_POR_CLAVE and sec not in areas_set:
                     continue
                 secciones.add(sec)
@@ -964,7 +1009,7 @@ def registrar_seguridad(app, db, Usuario, Empleado, AuditoriaAcceso=None, regist
         emp = getattr(u, "empleado", None)
         nombre = ""
         if emp is not None:
-            nombre = ("%s %s" % (emp.nombres or "", emp.apellidos or "")).strip()
+            nombre = getattr(emp, "nombre_completo", None) or ("%s %s" % (emp.apellidos or "", emp.nombres or "")).strip()
         if not nombre:
             nombre = u.user or ("Usuario %s" % u.id_usuario)
 
@@ -1102,6 +1147,11 @@ def registrar_seguridad(app, db, Usuario, Empleado, AuditoriaAcceso=None, regist
             return ("asistencias.periodo_admin",), None
         if path == "/almacen/api/unidades" and method == "POST":
             return ("almacen.gestionar",), None
+        if path.startswith("/api/equipos_moviles/"):
+            if path.endswith("/aplicar_descuento"):
+                return ("equipos_moviles.descuentos",), None
+            if method in ("POST", "PUT", "DELETE"):
+                return ("equipos_moviles.gestionar",), None
 
         # 3. Coincidencia exacta
         if path in POLITICAS_EXACTAS:
@@ -1384,7 +1434,11 @@ def registrar_seguridad(app, db, Usuario, Empleado, AuditoriaAcceso=None, regist
 
             salida = []
             for r in roles:
-                p_list = sorted(TODOS_PERMISOS) if r.es_superadmin else sorted(perms_por_rol.get(r.id_rol, []))
+                p_list = (
+                    sorted(TODOS_PERMISOS)
+                    if r.es_superadmin
+                    else sorted({p for p in perms_por_rol.get(r.id_rol, []) if p in TODOS_PERMISOS})
+                )
                 salida.append({
                     "id_rol": r.id_rol,
                     "codigo": r.codigo,
@@ -1538,7 +1592,7 @@ def registrar_seguridad(app, db, Usuario, Empleado, AuditoriaAcceso=None, regist
                 todas_areas = bool(ua.todas_areas) if ua else False
                 solo_cargas = bool(ua.solo_cargas) if ua else False
                 areas = [x.strip() for x in str(ua.areas or "").split(",") if x.strip() in AREAS_POR_CLAVE] if ua else []
-                overrides = up_map.get(u.id_usuario, {})
+                overrides = {k: v for k, v in up_map.get(u.id_usuario, {}).items() if k in TODOS_PERMISOS}
 
                 es_sa = bool(activo and rol and rol.activo and rol.es_superadmin)
                 if not activo:
@@ -1547,7 +1601,7 @@ def registrar_seguridad(app, db, Usuario, Empleado, AuditoriaAcceso=None, regist
                     efectivos = set(TODOS_PERMISOS)
                     todas_areas = True
                 else:
-                    efectivos = set(rps_map.get(rol.id_rol, set())) if (rol and rol.activo) else set()
+                    efectivos = {p for p in rps_map.get(rol.id_rol, set()) if p in TODOS_PERMISOS} if (rol and rol.activo) else set()
                     for perm_c, ef in overrides.items():
                         if perm_c not in TODOS_PERMISOS:
                             continue
@@ -1558,12 +1612,12 @@ def registrar_seguridad(app, db, Usuario, Empleado, AuditoriaAcceso=None, regist
 
                 modulos_activos = [
                     m["clave"] for m in MODULOS_CATALOGO
-                    if any(p["codigo"] in efectivos for p in m["permisos"] if p.get("es_acceso_modulo"))
+                    if any(p["codigo"] in efectivos for p in m["permisos"])
                 ]
 
                 nombre_emp = ""
                 if emp:
-                    nombre_emp = ("%s %s" % (emp.nombres or "", emp.apellidos or "")).strip()
+                    nombre_emp = getattr(emp, "nombre_completo", None) or ("%s %s" % (emp.apellidos or "", emp.nombres or "")).strip()
 
                 lista.append({
                     "id_usuario": u.id_usuario,
@@ -1596,12 +1650,12 @@ def registrar_seguridad(app, db, Usuario, Empleado, AuditoriaAcceso=None, regist
             empleados_select = [
                 {
                     "id_empleado": e.id_empleado,
-                    "nombre": ("%s %s" % (e.nombres or "", e.apellidos or "")).strip(),
+                    "nombre": getattr(e, "nombre_completo", None) or ("%s %s" % (e.apellidos or "", e.nombres or "")).strip(),
                     "dni": e.dni or "",
                     "area": e.area or "",
                     "estado": e.estado or "",
                 }
-                for e in sorted(emps.values(), key=lambda x: ((x.nombres or "") + " " + (x.apellidos or "")).upper())
+                for e in sorted(emps.values(), key=lambda x: (getattr(x, "nombre_completo", None) or ("%s %s" % (x.apellidos or "", x.nombres or "")).strip()).upper())
             ]
 
             return jsonify({

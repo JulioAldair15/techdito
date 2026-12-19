@@ -47,7 +47,7 @@ import traceback
 from datetime import date, datetime, time as hora_t, timedelta
 from zoneinfo import ZoneInfo
 
-from flask import jsonify, request, session
+from flask import jsonify, request, send_file, session
 
 log = logging.getLogger(__name__)
 LIMA = ZoneInfo("America/Lima")
@@ -77,12 +77,13 @@ ESTADOS_CESE = ("CESADO", "CESE", "INACTIVO", "RENUNCIO")
 # Las letras de la planilla, tal como están en la leyenda del sistema web.
 # El módulo SUGIERE una; la que vale es la que confirma el supervisor o RRHH.
 LETRAS = (
-    ("A", "DÍA ASISTIDO"), ("MJ", "MEDIA JORNADA"), ("DT", "DOMINGO TRABAJADO"),
+    ("A", "DÍA ASISTIDO"), ("T", "TARDANZA"), ("MJ", "MEDIA JORNADA"), ("DT", "DOMINGO TRABAJADO"),
     ("FT", "FERIADO TRABAJADO"), ("LG", "LICENCIA CON GOCE DE HABER"),
     ("DM", "DESCANSO MÉDICO"), ("V", "VACACIONES"), ("LSG", "LICENCIA SIN GOCE DE HABER"),
     ("F", "FALTA"), ("R", "RENUNCIÓ"), ("SU", "SUSP. PERFECTA LABORES"), ("CE", "CESE"),
     ("FG", "FERIADO GANADO"), ("LD", "LICENCIA POR DEFUNCION"), ("DC", "DIA COMPENSADO"),
     ("AP", "ASISTENCIA PROYECTADA"), ("LP", "LICENCIA PATERNIDAD"),
+    ("LM", "LICENCIA MATERNIDAD"), ("LFG", "LIC. FAMILIAR GRAVE"),
     ("TC", "TERMINO DE CONTRATO"),
 )
 LETRAS_VALIDAS = tuple(x[0] for x in LETRAS)
@@ -103,8 +104,9 @@ MESES = ("Enero", "Febrero", "Marzo", "Abril", "Mayo", "Junio", "Julio", "Agosto
 # y pisan a estos, así se cambian sin tocar el programa.
 CFG_ASISTENCIA = {
     "TOKEN_DIAS": 120,
-    "TOLERANCIA_INGRESO_MIN": 5,
+    "TOLERANCIA_INGRESO_MIN": 10,
     "TOLERANCIA_SALIDA_MIN": 5,
+    "TOLERANCIA_REFRIGERIO_MIN": 10,   # minutos de gracia sobre el refrigerio programado antes de contar exceso/tardanza
     "SOBRETIEMPO_MINIMO_MIN": 15,
     "SOBRETIEMPO_REQUIERE_OK": 1,      # el sobretiempo entra al banco solo si el supervisor lo ratifica
     "REFRIGERIO_MIN": 60,
@@ -239,16 +241,17 @@ def unir(fecha, hora, dia_siguiente=False):
 
 
 def texto_minutos(minutos):
-    """125 -> '2 h 5 min'. Para los mensajes que ve el trabajador."""
+    """125 -> '2 h 5 min', -90 -> '-1 h 30 min'. Para los mensajes que ve el trabajador."""
     minutos = int(minutos or 0)
-    if minutos <= 0:
+    if minutos == 0:
         return "0 min"
-    h, m = divmod(minutos, 60)
+    signo = "-" if minutos < 0 else ""
+    h, m = divmod(abs(minutos), 60)
     if h and m:
-        return "%d h %d min" % (h, m)
+        return "%s%d h %d min" % (signo, h, m)
     if h:
-        return "%d h" % h
-    return "%d min" % m
+        return "%s%d h" % (signo, h)
+    return "%s%d min" % (signo, m)
 
 
 def tipo_por_permiso(permisos, ahora, margen_min=20):
@@ -499,6 +502,14 @@ def calcular_jornada(fecha, prog, marcaciones, permisos=None, es_feriado=False, 
     minutos_refrigerio = minutos_entre(sal_ref, ret_ref) if (sal_ref and ret_ref) else 0
     minutos_permiso = minutos_entre(sal_per, ret_per) if (sal_per and ret_per) else 0
 
+    # --- Exceso de refrigerio (configurable vía TOLERANCIA_REFRIGERIO_MIN) ---
+    exceso_refrigerio = 0
+    if sal_ref and ret_ref:
+        limite_ref = refrig_prog or int(c["REFRIGERIO_MIN"])
+        tol_ref = int(c.get("TOLERANCIA_REFRIGERIO_MIN", 10))
+        if limite_ref and minutos_refrigerio > limite_ref + tol_ref:
+            exceso_refrigerio = minutos_refrigerio - limite_ref
+
     # --- Tardanza -----------------------------------------------------------
     minutos_tardanza = 0
     if entrada and prog_ing:
@@ -509,6 +520,8 @@ def calcular_jornada(fecha, prog, marcaciones, permisos=None, es_feriado=False, 
             p = permiso_del_dia(permisos, ("INGRESO_TARDE", "DIA_COMPLETO"), fecha)
             if p is not None:
                 minutos_tardanza = max(0, min(bruta, minutos_entre(p["hasta"], entrada)))
+    if exceso_refrigerio > 0:
+        minutos_tardanza += exceso_refrigerio
 
     # --- Salida antes de hora ----------------------------------------------
     minutos_salida_antes = 0
@@ -549,9 +562,14 @@ def calcular_jornada(fecha, prog, marcaciones, permisos=None, es_feriado=False, 
         estado = "DT"
     elif entrada and salida:
         tope = jornada_prog * int(c["MEDIA_JORNADA_PORCENTAJE"]) / 100.0
-        estado = "MJ" if (jornada_prog and minutos_trabajados < tope) else "A"
+        if jornada_prog and minutos_trabajados < tope:
+            estado = "MJ"
+        elif minutos_tardanza > 0:
+            estado = "T"
+        else:
+            estado = "A"
     else:
-        estado = "A"
+        estado = "T" if minutos_tardanza > 0 else "A"
 
     # --- ¿Hay que revisarlo a mano? ----------------------------------------
     motivos = []
@@ -565,8 +583,8 @@ def calcular_jornada(fecha, prog, marcaciones, permisos=None, es_feriado=False, 
         motivos.append("no marcó el retorno de refrigerio")
     if sal_per and not ret_per:
         motivos.append("no marcó el retorno del permiso")
-    if minutos_refrigerio and refrig_prog and minutos_refrigerio > refrig_prog + 15:
-        motivos.append("refrigerio excedido en %s" % texto_minutos(minutos_refrigerio - refrig_prog))
+    if exceso_refrigerio > 0:
+        motivos.append("refrigerio excedido en %s" % texto_minutos(exceso_refrigerio))
     if minutos_sobretiempo:
         motivos.append("sobretiempo de %s por ratificar" % texto_minutos(minutos_sobretiempo))
     if minutos_salida_antes:
@@ -583,6 +601,7 @@ def calcular_jornada(fecha, prog, marcaciones, permisos=None, es_feriado=False, 
         "hora_salida": salida,
         "minutos_trabajados": minutos_trabajados,
         "minutos_refrigerio": minutos_refrigerio,
+        "exceso_refrigerio": exceso_refrigerio,
         "minutos_tardanza": minutos_tardanza,
         "minutos_salida_antes": minutos_salida_antes,
         "minutos_sobretiempo": minutos_sobretiempo,
@@ -801,7 +820,8 @@ def puede_supervisar(usuario, cfg=None):
 # =============================================================================
 def registrar_asistencia(app, db, Usuario, Empleado, es_feriado=None, cfg=None,
                          areas=None, bloqueo_periodo=None,
-                         validador_permiso=None, validador_area=None):
+                         validador_permiso=None, validador_area=None,
+                         evidencia_sobretiempo=None):
     """
     es_feriado: función fecha -> bool. En este sistema ya existe es_feriado_peru;
                 pásala al registrar para que FT y DT salgan bien.
@@ -819,7 +839,8 @@ def registrar_asistencia(app, db, Usuario, Empleado, es_feriado=None, cfg=None,
     firmador = URLSafeTimedSerializer(app.secret_key, salt="techdito-asistencia")
     feriado_de = es_feriado or (lambda f: False)
 
-    CARPETA_SELFIES = os.path.join(app.root_path, "static", "uploads", "asistencia")
+    CARPETA_SELFIES = os.path.abspath(os.path.join(app.root_path, "..", "uploads", "asistencia"))
+    CARPETA_SELFIES_LEGACY = os.path.abspath(os.path.join(app.root_path, "static", "uploads", "asistencia"))
 
     # ------------------------------------------------------------------ tablas
     class Marcacion(db.Model):
@@ -1210,6 +1231,38 @@ def registrar_asistencia(app, db, Usuario, Empleado, es_feriado=None, cfg=None,
         return total
 
 
+    def deuda_activa_de(id_empleado, hoy=None):
+        """
+        Reconstruye la deuda VIGENTE del empleado recorriendo su banco ratificado
+        en orden cronológico. Cada vez que el saldo acumulado vuelve a >= 0, las
+        deudas previas quedaron saldadas y el reloj del plazo se reinicia.
+        Devuelve (saldo_neto, fecha_primera_deuda_activa, filas_deuda_activas).
+        """
+        hoy = hoy or ahora_lima().date()
+        try:
+            filas = (BancoHoras.query
+                     .filter(BancoHoras.id_empleado == id_empleado,
+                             BancoHoras.estado == "RATIFICADO")
+                     .order_by(BancoHoras.fecha.asc(), BancoHoras.id.asc()).all())
+        except Exception:
+            db.session.rollback()
+            return 0, None, []
+        acum = 0
+        deudas_activas = []
+        for f in filas:
+            m = int(f.minutos or 0)
+            if m > 0 and f.vence and f.vence < hoy:
+                continue                            # ganado y vencido: ya no suma
+            acum += m
+            if acum >= 0:
+                deudas_activas = []
+            elif f.tipo == "DEUDA":
+                deudas_activas.append(f)
+        if acum >= 0:
+            return acum, None, []
+        primera_fecha = deudas_activas[0].fecha if deudas_activas else None
+        return acum, primera_fecha, deudas_activas
+
     def saldo_detalle(id_empleado, hoy=None):
         """
         El saldo partido en dos, porque "saldo: -40 min" no le dice nada a
@@ -1225,7 +1278,7 @@ def registrar_asistencia(app, db, Usuario, Empleado, es_feriado=None, cfg=None,
         trabajando no necesita ningun mecanismo aparte, es la misma cuenta.
         """
         hoy = hoy or ahora_lima().date()
-        neto = saldo_minutos(id_empleado, hoy)
+        neto, primera_fecha, _activas = deuda_activa_de(id_empleado, hoy)
         debe = max(0, -neto)
         d = {
             "saldo_minutos": neto,
@@ -1239,19 +1292,11 @@ def registrar_asistencia(app, db, Usuario, Empleado, es_feriado=None, cfg=None,
         }
         if not debe:
             return d
-        # El plazo se cuenta desde la PRIMERA deuda sin reponer, no desde la
-        # ultima: si no, pedir un permiso nuevo le reiniciaria el reloj.
-        try:
-            primera = (BancoHoras.query
-                       .filter(BancoHoras.id_empleado == id_empleado,
-                               BancoHoras.tipo == "DEUDA")
-                       .order_by(BancoHoras.fecha.asc()).first())
-        except Exception:
-            db.session.rollback()
-            primera = None
+        # El plazo se cuenta desde la PRIMERA deuda del ciclo actual sin reponer
+        # (desde el último cruce en que el saldo fue >= 0).
         plazo = int(reglas().get("DEUDA_PLAZO_DIAS") or 0)
-        if primera is not None and plazo:
-            tope = primera.fecha + timedelta(days=plazo)
+        if primera_fecha is not None and plazo:
+            tope = primera_fecha + timedelta(days=plazo)
             d["vence_el"] = tope.strftime("%Y-%m-%d")
             d["dias_para_reponer"] = (tope - hoy).days
             d["vencida"] = tope < hoy
@@ -1442,14 +1487,22 @@ def registrar_asistencia(app, db, Usuario, Empleado, es_feriado=None, cfg=None,
         return bool(fila[0]) if fila else False
 
     def guardar_selfie(id_empleado, fecha, tipo, selfie_b64):
-        """Guarda la foto de evidencia en static/uploads/asistencia/AAAA/MM/."""
-        if not selfie_b64:
+        """Guarda la foto de evidencia fuera de /static/ validando cabecera JPEG."""
+        if not selfie_b64 or not isinstance(selfie_b64, str):
             return None
         try:
-            datos = selfie_b64.split(",", 1)[-1]
-            crudo = base64.b64decode(datos, validate=False)
-            if len(crudo) > 3 * 1024 * 1024:
-                log.warning("Asistencia: selfie demasiado grande de empleado %s", id_empleado)
+            datos = selfie_b64.split(",", 1)[-1].strip()
+            # Límite previo a decodificar (~3 MB binarios ≈ 4.2 MB base64)
+            if not datos or len(datos) > 4_400_000:
+                log.warning("Asistencia: selfie demasiado grande (base64) de empleado %s", id_empleado)
+                return None
+            crudo = base64.b64decode(datos, validate=True)
+            if len(crudo) < 4 or len(crudo) > 3 * 1024 * 1024:
+                log.warning("Asistencia: selfie tamaño inválido (%s B) de empleado %s", len(crudo), id_empleado)
+                return None
+            # Validación estricta de magic bytes JPEG (SOI + marcador 0xFF)
+            if crudo[:3] != b"\xff\xd8\xff":
+                log.warning("Asistencia: selfie rechazada (no es JPEG válido) de empleado %s", id_empleado)
                 return None
             carpeta = os.path.join(CARPETA_SELFIES, "%04d" % fecha.year, "%02d" % fecha.month)
             os.makedirs(carpeta, exist_ok=True)
@@ -1459,7 +1512,7 @@ def registrar_asistencia(app, db, Usuario, Empleado, es_feriado=None, cfg=None,
                 f.write(crudo)
             return "uploads/asistencia/%04d/%02d/%s" % (fecha.year, fecha.month, nombre)
         except Exception:
-            log.error("Asistencia: no se pudo guardar la selfie:\n%s", traceback.format_exc())
+            log.warning("Asistencia: selfie inválida o no se pudo guardar para empleado %s", id_empleado)
             return None
 
     def recalcular_dia(emp, fecha, c=None):
@@ -1485,8 +1538,22 @@ def registrar_asistencia(app, db, Usuario, Empleado, es_feriado=None, cfg=None,
         fila.minutos_salida_antes = calc["minutos_salida_antes"]
         fila.minutos_sobretiempo = calc["minutos_sobretiempo"]
         fila.estado_sugerido = calc["estado_sugerido"]
-        fila.requiere_revision = calc["requiere_revision"]
-        fila.motivo_revision = calc["motivo_revision"]
+        motivo_rev = calc["motivo_revision"]
+        req_rev = calc["requiere_revision"]
+        if calc["minutos_sobretiempo"] and motivo_rev and "por ratificar" in motivo_rev:
+            try:
+                st = BancoHoras.query.filter_by(
+                    id_empleado=emp.id_empleado, fecha=fecha, tipo="SOBRETIEMPO"
+                ).first()
+                if st is not None and st.estado in ("RATIFICADO", "RECHAZADO"):
+                    partes = [pt.strip() for pt in motivo_rev.split(";")
+                              if pt.strip() and "por ratificar" not in pt]
+                    motivo_rev = "; ".join(partes)[:255] or None
+                    req_rev = bool(partes)
+            except Exception:
+                db.session.rollback()
+        fila.requiere_revision = req_rev
+        fila.motivo_revision = motivo_rev
         fila.calculado_el = ahora_lima()
         return fila
 
@@ -1501,9 +1568,10 @@ def registrar_asistencia(app, db, Usuario, Empleado, es_feriado=None, cfg=None,
             vence = fecha + timedelta(days=int(c["SALDO_VENCE_DIAS"]))
         estado = "PENDIENTE" if int(c["SOBRETIEMPO_REQUIERE_OK"]) else "RATIFICADO"
         if ya is not None:
-            ya.minutos = minutos
-            ya.id_marcacion = id_marcacion
-            ya.vence = vence
+            if ya.estado == "PENDIENTE":
+                ya.minutos = minutos
+                ya.id_marcacion = id_marcacion
+                ya.vence = vence
             return ya
         fila = BancoHoras(id_empleado=emp.id_empleado, fecha=fecha, minutos=minutos,
                           tipo="SOBRETIEMPO", estado=estado, vence=vence,
@@ -1511,6 +1579,65 @@ def registrar_asistencia(app, db, Usuario, Empleado, es_feriado=None, cfg=None,
                           nota="Detectado al marcar la salida")
         db.session.add(fila)
         return fila
+
+    def sincronizar_sobretiempo(emp, fecha, j, c, quien_id=None, id_marcacion=None):
+        """
+        Mantiene banco_horas alineado cuando cambia o se anula la salida del día.
+        - Si desaparece el sobretiempo: rechaza el PENDIENTE o registra AJUSTE
+          negativo por el saldo neto si ya había sido RATIFICADO.
+        - Si surge o cambia el sobretiempo: crea/actualiza el registro PENDIENTE.
+        """
+        if emp is None or j is None:
+            return
+        minimo = int(c["SOBRETIEMPO_MINIMO_MIN"])
+        ya = BancoHoras.query.filter_by(id_empleado=emp.id_empleado, fecha=fecha,
+                                        tipo="SOBRETIEMPO").first()
+        if j.minutos_sobretiempo >= minimo:
+            if ya is None:
+                anotar_sobretiempo(emp, fecha, j.minutos_sobretiempo, id_marcacion, c)
+            elif ya.estado == "PENDIENTE":
+                ya.minutos = j.minutos_sobretiempo
+                if id_marcacion is not None:
+                    ya.id_marcacion = id_marcacion
+            elif ya.estado == "RATIFICADO":
+                ajustes = (BancoHoras.query
+                           .filter_by(id_empleado=emp.id_empleado, fecha=fecha,
+                                      tipo="AJUSTE", id_marcacion=ya.id_marcacion,
+                                      estado="RATIFICADO").all())
+                neto_actual = int(ya.minutos or 0) + sum(int(a.minutos or 0) for a in ajustes)
+                diff = int(j.minutos_sobretiempo) - neto_actual
+                if diff != 0:
+                    ahora = ahora_lima()
+                    db.session.add(BancoHoras(
+                        id_empleado=emp.id_empleado, fecha=fecha, minutos=diff,
+                        tipo="AJUSTE", estado="RATIFICADO", vence=None,
+                        id_marcacion=ya.id_marcacion,
+                        registrado_por=quien_id, registrado_el=ahora,
+                        ratificado_por=quien_id, ratificado_el=ahora,
+                        nota="Ajuste por recálculo tras modificar marcación"))
+        else:
+            if ya is None:
+                return
+            if ya.estado == "PENDIENTE":
+                ya.estado = "RECHAZADO"
+                ya.ratificado_por = quien_id
+                ya.ratificado_el = ahora_lima()
+                ya.nota = ((ya.nota or "Sobretiempo") + " | Anulada marcación de salida")[:255]
+            elif ya.estado == "RATIFICADO":
+                ajustes = (BancoHoras.query
+                           .filter_by(id_empleado=emp.id_empleado, fecha=fecha,
+                                      tipo="AJUSTE", id_marcacion=ya.id_marcacion,
+                                      estado="RATIFICADO").all())
+                neto_actual = int(ya.minutos or 0) + sum(int(a.minutos or 0) for a in ajustes)
+                if neto_actual > 0:
+                    ahora = ahora_lima()
+                    db.session.add(BancoHoras(
+                        id_empleado=emp.id_empleado, fecha=fecha, minutos=-neto_actual,
+                        tipo="AJUSTE", estado="RATIFICADO", vence=None,
+                        id_marcacion=ya.id_marcacion,
+                        registrado_por=quien_id, registrado_el=ahora,
+                        ratificado_por=quien_id, ratificado_el=ahora,
+                        nota="Reverso: se anuló la marcación de salida que originó el sobretiempo"))
 
     def marcacion_a_dict(m, con_evidencia=False):
         d = {
@@ -1520,12 +1647,23 @@ def registrar_asistencia(app, db, Usuario, Empleado, es_feriado=None, cfg=None,
             "metodo": m.metodo, "diferida": bool(m.diferida),
             "dentro_zona": None if m.dentro_zona is None else bool(m.dentro_zona),
             "banderas": [b for b in (m.banderas or "").split(",") if b],
+            "anulada": bool(m.anulada),
         }
         if con_evidencia:
+            selfie_url = None
+            if m.selfie:
+                rel = str(m.selfie).lstrip("/")
+                if rel.startswith("uploads/asistencia/"):
+                    rel = rel[len("uploads/asistencia/"):]
+                selfie_url = "/api/asistencia/selfie/" + rel
             d.update({"lat": m.lat, "lon": m.lon, "precision_m": m.precision_m,
                       "distancia_m": m.distancia_m, "selfie": m.selfie,
+                      "selfie_url": selfie_url,
                       "firma_ok": m.firma_ok, "nota": m.nota,
                       "registrado_por": m.registrado_por,
+                      "anulada_por": m.anulada_por,
+                      "anulada_el": (m.anulada_el.strftime("%Y-%m-%d %H:%M") if m.anulada_el else None),
+                      "anulada_motivo": m.anulada_motivo,
                       "avisos": [BANDERAS.get(b, b) for b in (m.banderas or "").split(",") if b]})
         return d
 
@@ -1542,6 +1680,7 @@ def registrar_asistencia(app, db, Usuario, Empleado, es_feriado=None, cfg=None,
             "entrada": j.hora_entrada.strftime("%H:%M") if j.hora_entrada else None,
             "salida": j.hora_salida.strftime("%H:%M") if j.hora_salida else None,
             "minutos_trabajados": j.minutos_trabajados,
+            "minutos_refrigerio": j.minutos_refrigerio,
             "minutos_tardanza": j.minutos_tardanza,
             "minutos_salida_antes": j.minutos_salida_antes,
             "minutos_sobretiempo": j.minutos_sobretiempo,
@@ -1675,7 +1814,7 @@ def registrar_asistencia(app, db, Usuario, Empleado, es_feriado=None, cfg=None,
             return None
         fila = M.query.filter(M.fec_asist == fecha, M.id_empleado == emp.id_empleado).first()
         if fila is None:
-            campos = dict(id_empleado=emp.id_empleado, nombres=emp.nombres, dni=emp.dni,
+            campos = dict(id_empleado=emp.id_empleado, nombres=emp.nombre_completo, dni=emp.dni,
                           cargo=emp.cargo, area=emp.area,
                           mes=MESES[fecha.month - 1], fec_asist=fecha, estado=letra)
             if hasattr(M, "cod_ope"):
@@ -1690,15 +1829,97 @@ def registrar_asistencia(app, db, Usuario, Empleado, es_feriado=None, cfg=None,
                 fila.justificacion = justificacion[:250] or None
         return fila
 
-    def _puede_sup(yo, c=None):
+    def resolver_area_planilla(emp, clave_area=None):
+        """Resuelve la configuración de planilla del empleado priorizando area_filtro."""
+        if not areas:
+            return None
+        ca = cfg_area(clave_area)
+        if ca is not None:
+            return ca
+        if emp is None:
+            return None
+        suya = str(getattr(emp, "area", "") or "").strip().upper()
+        if not suya:
+            return None
+        for posible in areas.values():
+            filtro = str(posible.get("area_filtro") or "").strip().upper()
+            if filtro and suya == filtro:
+                return posible
+        for posible in areas.values():
+            if suya in areas_de(posible):
+                return posible
+        return None
+
+    def sincronizar_planilla_auto(emp, fecha, j, clave_area=None):
+        """
+        Guarda directamente en la tabla de planilla del área la letra sugerida
+        (A, T, MJ, DT, FT, etc.) al registrar una marcación o recalcular el día.
+        - No sobreescribe una letra ya confirmada manualmente por RRHH (estado_final).
+        - No bloquea la marcación si el periodo 26->25 está cerrado o hay choque en otra área.
+        - No toca pasajes, ruta ni viáticos si la fila ya existía.
+        """
+        if emp is None or j is None or not areas:
+            return None
+        if j.estado_final:
+            return None
+        letra = j.estado_sugerido
+        if not letra or letra not in LETRAS_VALIDAS:
+            return None
+        ca = resolver_area_planilla(emp, clave_area)
+        if ca is None:
+            return None
+        if bloqueo_periodo is not None:
+            try:
+                if bloqueo_periodo({fecha}):
+                    return None
+            except Exception:
+                return None
+        if conflicto_otra_area(ca, emp.id_empleado, fecha):
+            log.warning("[ASISTENCIA] auto-planilla omitida: empleado %s ya tiene asistencia el %s en otra área",
+                        emp.id_empleado, fecha)
+            return None
+        return escribir_planilla(ca, emp, fecha, letra)
+
+    def _puede_sup(yo, c=None, accion="ver"):
         if validador_permiso is not None:
-            return bool(validador_permiso(yo))
+            try:
+                return bool(validador_permiso(yo, accion))
+            except TypeError:
+                return bool(validador_permiso(yo))
         return puede_supervisar(yo, c)
 
     def _puede_area(yo, clave_area):
         if validador_area is not None:
             return bool(validador_area(yo, clave_area))
         return True
+
+    def _claves_permitidas(yo):
+        if not areas:
+            return []
+        return [k for k in areas.keys() if _puede_area(yo, k)]
+
+    def _nombres_areas_permitidas(yo):
+        """None = sin restricción de áreas; set() = no tiene áreas permitidas."""
+        if validador_area is None or not areas:
+            return None
+        permitidas = set()
+        for k in _claves_permitidas(yo):
+            permitidas.update(areas_de(areas[k]))
+        return permitidas
+
+    def _puede_empleado(yo, emp):
+        if validador_area is None or not areas:
+            return True
+        if emp is None:
+            return False
+        claves_ok = _claves_permitidas(yo)
+        if len(claves_ok) == len(areas):
+            return True
+        permitidas = set()
+        for k in claves_ok:
+            permitidas.update(areas_de(areas[k]))
+        area_emp = str(getattr(emp, "area", "") or "").strip().upper()
+        return bool(area_emp and area_emp in permitidas)
 
     def sin_permiso():
         return jsonify({"success": False, "error": "No tienes permiso para ver o corregir asistencia."}), 403
@@ -1852,7 +2073,7 @@ def registrar_asistencia(app, db, Usuario, Empleado, es_feriado=None, cfg=None,
                 "success": True,
                 "ahora": ahora.strftime("%Y-%m-%d %H:%M:%S"),
                 "empleado": {"id_empleado": emp.id_empleado,
-                             "nombres": ("%s %s" % (emp.nombres or "", emp.apellidos or "")).strip(),
+                             "nombres": emp.nombre_completo,
                              "area": emp.area, "cargo": emp.cargo},
                 "hoy": {
                     "laborable": bool(prog.get("laborable")) and not feriado_de(hoy),
@@ -2095,6 +2316,7 @@ def registrar_asistencia(app, db, Usuario, Empleado, es_feriado=None, cfg=None,
             for fecha in sorted(fechas_tocadas):
                 j = recalcular_dia(emp, fecha, c)
                 db.session.flush()
+                sincronizar_planilla_auto(emp, fecha, j)
                 if j.minutos_sobretiempo:
                     ultima_salida = next((m for m in reversed(marcaciones_de(emp.id_empleado, fecha))
                                           if m.tipo == "SALIDA"), None)
@@ -2156,16 +2378,21 @@ def registrar_asistencia(app, db, Usuario, Empleado, es_feriado=None, cfg=None,
             opcion = opciones_salida_temprana(
                 saldo, pedidos, c,
                 debe_minutos=det_saldo["debe_minutos"], deuda_vencida=det_saldo["vencida"])
-            compensar = opcion["minutos_compensables"] if quiere_compensar else 0
+            compensar_solicitado = opcion["minutos_compensables"] if quiere_compensar else 0
 
             estado = "SOLICITADO"
-            if compensar >= pedidos and opcion["automatico"]:
+            if compensar_solicitado >= pedidos and opcion["automatico"]:
                 estado = "APROBADO"                 # le alcanzó el saldo y la política lo permite
+            # Solo se registra en minutos_compensados lo que efectivamente se
+            # descontó del banco de horas (estado == APROBADO). Si queda SOLICITADO
+            # debe guardarse en 0 para evitar que resolver_permiso asuma un cobro
+            # previo inexistente o acredite devoluciones falsas al rechazarlo.
+            compensar = compensar_solicitado if estado == "APROBADO" else 0
 
             p = Permiso(id_empleado=emp.id_empleado, tipo=tipo, desde=desde, hasta=hasta,
                         con_goce=bool(datos.get("con_goce", True)),
                         minutos_compensados=compensar,
-                        estado_planilla=("DC" if compensar >= pedidos else None),
+                        estado_planilla=("DC" if (estado == "APROBADO" and compensar >= pedidos) else None),
                         motivo=(str(datos.get("motivo"))[:255] if datos.get("motivo") else None),
                         estado=estado, origen="APP",
                         solicitado_por=u.id_usuario, solicitado_el=ahora_lima(),
@@ -2175,12 +2402,22 @@ def registrar_asistencia(app, db, Usuario, Empleado, es_feriado=None, cfg=None,
             db.session.add(p)
             db.session.flush()
 
-            if compensar and estado == "APROBADO":
-                db.session.add(BancoHoras(
-                    id_empleado=emp.id_empleado, fecha=desde.date(), minutos=-compensar,
-                    tipo="COMPENSACION", estado="RATIFICADO", id_permiso=p.id,
-                    registrado_por=u.id_usuario, registrado_el=ahora_lima(),
-                    nota="Salida temprana compensada desde la app"))
+            if estado == "APROBADO":
+                if compensar:
+                    db.session.add(BancoHoras(
+                        id_empleado=emp.id_empleado, fecha=desde.date(), minutos=-compensar,
+                        tipo="COMPENSACION", estado="RATIFICADO", id_permiso=p.id,
+                        registrado_por=u.id_usuario, registrado_el=ahora_lima(),
+                        ratificado_por=u.id_usuario, ratificado_el=ahora_lima(),
+                        nota="Salida temprana compensada desde la app"))
+                db.session.flush()
+                f_dia = desde.date()
+                ultimo = hasta.date()
+                if (ultimo - f_dia).days <= 31:
+                    while f_dia <= ultimo:
+                        j_p = recalcular_dia(emp, f_dia, c)
+                        sincronizar_planilla_auto(emp, f_dia, j_p)
+                        f_dia = f_dia + timedelta(days=1)
             db.session.commit()
 
             return jsonify({
@@ -2271,9 +2508,12 @@ def registrar_asistencia(app, db, Usuario, Empleado, es_feriado=None, cfg=None,
             "tipos": list(TIPOS),
             "banderas": BANDERAS,
             "puede_planilla": bool(areas),
+            "puede_gestionar": _puede_sup(yo, c, "gestionar"),
             "reglas": {
                 "tolerancia_ingreso_min": int(c["TOLERANCIA_INGRESO_MIN"]),
                 "tolerancia_salida_min": int(c["TOLERANCIA_SALIDA_MIN"]),
+                "tolerancia_refrigerio_min": int(c.get("TOLERANCIA_REFRIGERIO_MIN", 10)),
+                "refrigerio_min": int(c["REFRIGERIO_MIN"]),
                 "sobretiempo_minimo_min": int(c["SOBRETIEMPO_MINIMO_MIN"]),
                 "sobretiempo_requiere_ok": bool(int(c["SOBRETIEMPO_REQUIERE_OK"])),
                 "compensacion_automatica": bool(int(c["COMPENSACION_AUTOMATICA"])),
@@ -2306,6 +2546,7 @@ def registrar_asistencia(app, db, Usuario, Empleado, es_feriado=None, cfg=None,
             if clave and not _puede_area(yo, clave):
                 return sin_permiso()
             ca = cfg_area(clave)
+            permitidas_usuario = _nombres_areas_permitidas(yo)
 
             # Toda la nómina del área (así se ve quién no marcó), más cualquiera
             # que tenga jornada calculada ese día aunque haya cambiado de área.
@@ -2313,10 +2554,19 @@ def registrar_asistencia(app, db, Usuario, Empleado, es_feriado=None, cfg=None,
             if ca is not None:
                 for e in nomina(ca, fecha):
                     empleados[e.id_empleado] = e
+            elif permitidas_usuario is not None:
+                for k_ok in _claves_permitidas(yo):
+                    for e in nomina(areas[k_ok], fecha):
+                        empleados[e.id_empleado] = e
 
             q = JornadaDia.query.filter(JornadaDia.fecha == fecha)
             if ca is not None:
                 q = q.filter(db.func.upper(JornadaDia.area).in_(areas_de(ca)))
+            elif permitidas_usuario is not None:
+                if permitidas_usuario:
+                    q = q.filter(db.func.upper(JornadaDia.area).in_(permitidas_usuario))
+                else:
+                    q = q.filter(db.text("1 = 0"))
             jornadas = {j.id_empleado: j for j in q.all()}
 
             faltan = [i for i in jornadas.keys() if i not in empleados]
@@ -2357,6 +2607,11 @@ def registrar_asistencia(app, db, Usuario, Empleado, es_feriado=None, cfg=None,
                                                             hhmm(prog.get("refrigerio_fin"))))
                                               if (prog.get("refrigerio_inicio") and
                                                   prog.get("refrigerio_fin")) else None,
+                                "refrigerio_min": (minutos_entre(
+                                    unir(fecha, parse_hora(prog.get("refrigerio_inicio"))),
+                                    unir(fecha, parse_hora(prog.get("refrigerio_fin"))))
+                                    if (prog.get("refrigerio_inicio") and
+                                        prog.get("refrigerio_fin")) else 0),
                                 "laborable": bool(prog.get("laborable")) and not feriado,
                                 "origen": prog.get("origen")},
                     "jornada": jornada_a_dict(j),
@@ -2382,6 +2637,32 @@ def registrar_asistencia(app, db, Usuario, Empleado, es_feriado=None, cfg=None,
                     db.session.rollback()
             nombres = {f["id_empleado"]: f["nombre"] for f in filas}
 
+            sobretiempo_items = []
+            for b in pendientes:
+                j_b = jornadas.get(b.id_empleado)
+                emp_b = empleados.get(b.id_empleado)
+                prog_b = programacion(emp_b, fecha) if emp_b else {}
+                h_prog_sal = (j_b.hora_prog_salida if (j_b and j_b.hora_prog_salida)
+                              else parse_hora(prog_b.get("salida")))
+                h_sal = j_b.hora_salida if j_b else None
+                evidencia = None
+                if evidencia_sobretiempo is not None:
+                    try:
+                        evidencia = evidencia_sobretiempo(b.id_empleado, b.fecha, h_prog_sal, h_sal)
+                    except Exception:
+                        db.session.rollback()
+                        log.warning("Asistencia: fallo evidencia_sobretiempo emp %s:\n%s",
+                                    b.id_empleado, traceback.format_exc())
+                sobretiempo_items.append({
+                    "id": b.id, "id_empleado": b.id_empleado,
+                    "nombre": nombres.get(b.id_empleado, ""),
+                    "minutos": b.minutos, "texto": texto_minutos(b.minutos),
+                    "nota": b.nota,
+                    "hora_prog_salida": hhmm(h_prog_sal),
+                    "hora_salida": h_sal.strftime("%H:%M") if h_sal else None,
+                    "digitacion": evidencia,
+                })
+
             return jsonify({
                 "success": True,
                 "fecha": fecha.strftime("%Y-%m-%d"),
@@ -2401,12 +2682,7 @@ def registrar_asistencia(app, db, Usuario, Empleado, es_feriado=None, cfg=None,
                     "permisos_pendientes": sum(1 for f in filas for pp in f["permisos"]
                                                if pp["estado"] == "SOLICITADO"),
                 },
-                "sobretiempo_pendiente": [
-                    {"id": b.id, "id_empleado": b.id_empleado,
-                     "nombre": nombres.get(b.id_empleado, ""),
-                     "minutos": b.minutos, "texto": texto_minutos(b.minutos),
-                     "nota": b.nota}
-                    for b in pendientes],
+                "sobretiempo_pendiente": sobretiempo_items,
             }), 200
         except Exception:
             db.session.rollback()
@@ -2438,8 +2714,11 @@ def registrar_asistencia(app, db, Usuario, Empleado, es_feriado=None, cfg=None,
         try:
             ahora = ahora_lima()
             hoy = ahora.date()
-            ca = cfg_area((request.args.get("area") or "").strip().lower())
-            permitidas = areas_de(ca) if ca is not None else None
+            clave = (request.args.get("area") or "").strip().lower()
+            if clave and not _puede_area(yo, clave):
+                return sin_permiso()
+            ca = cfg_area(clave)
+            permitidas = areas_de(ca) if ca is not None else _nombres_areas_permitidas(yo)
 
             def del_area(ids):
                 """Filtra por área. Sin área pedida, pasan todos."""
@@ -2579,8 +2858,11 @@ def registrar_asistencia(app, db, Usuario, Empleado, es_feriado=None, cfg=None,
             return jsonify({"success": False, "error": "El servidor no tiene listas las tablas."}), 503
         try:
             hoy = ahora_lima().date()
-            ca = cfg_area((request.args.get("area") or "").strip().lower())
-            permitidas = areas_de(ca) if ca is not None else None
+            clave = (request.args.get("area") or "").strip().lower()
+            if clave and not _puede_area(yo, clave):
+                return sin_permiso()
+            ca = cfg_area(clave)
+            permitidas = areas_de(ca) if ca is not None else _nombres_areas_permitidas(yo)
 
             # Solo hay que mirar a quien alguna vez se fue a cuenta.
             try:
@@ -2602,22 +2884,17 @@ def registrar_asistencia(app, db, Usuario, Empleado, es_feriado=None, cfg=None,
                 gente = {}
 
             plazo = int(reglas().get("DEUDA_PLAZO_DIAS") or 0)
-            primera = {}
-            for f in filas:
-                i = int(f.id_empleado)
-                if i not in primera or f.fecha < primera[i]:
-                    primera[i] = f.fecha
-
             deudores = []
             for i in ids:
-                debe = max(0, -int(netos.get(i, 0)))
+                neto, primera_fecha, _activas = deuda_activa_de(i, hoy)
+                debe = max(0, -neto)
                 if not debe:
                     continue                     # ya la repuso: no es deudor
                 e = gente.get(i)
                 if permitidas is not None:
                     if e is None or str(getattr(e, "area", "") or "").strip().upper() not in permitidas:
                         continue
-                vence = (primera[i] + timedelta(days=plazo)) if (plazo and i in primera) else None
+                vence = (primera_fecha + timedelta(days=plazo)) if (plazo and primera_fecha) else None
                 deudores.append({
                     "id_empleado": i,
                     "nombre": ("%s %s" % (getattr(e, "nombres", "") or "",
@@ -2625,7 +2902,7 @@ def registrar_asistencia(app, db, Usuario, Empleado, es_feriado=None, cfg=None,
                     "area": getattr(e, "area", None),
                     "debe_minutos": debe,
                     "debe_texto": texto_minutos(debe),
-                    "desde": primera[i].strftime("%Y-%m-%d") if i in primera else None,
+                    "desde": primera_fecha.strftime("%Y-%m-%d") if primera_fecha else None,
                     "vence_el": vence.strftime("%Y-%m-%d") if vence else None,
                     "dias_para_reponer": (vence - hoy).days if vence else None,
                     "vencida": bool(vence and vence < hoy),
@@ -2670,7 +2947,7 @@ def registrar_asistencia(app, db, Usuario, Empleado, es_feriado=None, cfg=None,
         yo = usuario_web()
         if yo is None:
             return jsonify({"success": False, "error": "Sesión expirada. Inicia sesión nuevamente."}), 401
-        if not _puede_sup(yo, reglas()):
+        if not _puede_sup(yo, reglas(), "gestionar"):
             return sin_permiso()
         if not asegurar_tablas():
             return jsonify({"success": False, "error": "El servidor no tiene listas las tablas."}), 503
@@ -2679,14 +2956,16 @@ def registrar_asistencia(app, db, Usuario, Empleado, es_feriado=None, cfg=None,
             emp = Empleado.query.get(int(datos.get("id_empleado") or 0))
             if emp is None:
                 return jsonify({"success": False, "error": "No se encontró al empleado."}), 404
+            if not _puede_empleado(yo, emp):
+                return sin_permiso()
             como = str(datos.get("como") or "").strip().lower()
             if como not in ("descontar", "perdonar"):
                 return jsonify({"success": False,
                                 "error": "Di qué hacer con la deuda: descontar o perdonar."}), 400
 
             ahora = ahora_lima()
-            det = saldo_detalle(emp.id_empleado)
-            debe = det["debe_minutos"]
+            neto_act, _primera_act, deudas_activas = deuda_activa_de(emp.id_empleado, ahora.date())
+            debe = max(0, -neto_act)
             if not debe:
                 return jsonify({"success": False,
                                 "error": "Este trabajador no debe horas."}), 400
@@ -2694,19 +2973,17 @@ def registrar_asistencia(app, db, Usuario, Empleado, es_feriado=None, cfg=None,
             minutos = min(pedido, debe) if pedido > 0 else debe
 
             nota = str(datos.get("nota") or "").strip()[:200]
+            permisos_tocados = []
             if como == "descontar":
-                # Los permisos que la originaron quedan sin goce, para que
-                # quede escrito POR QUE se descuenta y no solo cuanto.
+                # Solo se marcan SIN GOCE los permisos que pertenecen a la deuda
+                # VIGENTE (no deudas históricas ya repuestas), y en proporción
+                # FIFO hasta cubrir los minutos que se están descontando.
                 tocados = []
-                try:
-                    deudas = (BancoHoras.query
-                              .filter(BancoHoras.id_empleado == emp.id_empleado,
-                                      BancoHoras.tipo == "DEUDA")
-                              .order_by(BancoHoras.fecha.asc()).all())
-                except Exception:
-                    db.session.rollback()
-                    deudas = []
-                for d in deudas:
+                restante = minutos
+                for d in deudas_activas:
+                    if restante <= 0:
+                        break
+                    monto_d = -int(d.minutos or 0)
                     if d.id_permiso:
                         pp = Permiso.query.get(d.id_permiso)
                         if pp is not None and pp.con_goce:
@@ -2714,6 +2991,8 @@ def registrar_asistencia(app, db, Usuario, Empleado, es_feriado=None, cfg=None,
                             if pp.tipo == "DIA_COMPLETO":
                                 pp.estado_planilla = "LSG"
                             tocados.append(int(pp.id))
+                            permisos_tocados.append(pp)
+                    restante -= max(0, monto_d)
                 texto = ("Descontado de planilla por %s%s"
                          % (yo.user, (": " + nota) if nota else ""))
             else:
@@ -2726,6 +3005,19 @@ def registrar_asistencia(app, db, Usuario, Empleado, es_feriado=None, cfg=None,
                 registrado_por=yo.id_usuario, registrado_el=ahora,
                 ratificado_por=yo.id_usuario, ratificado_el=ahora,
                 nota=texto[:255]))
+            db.session.flush()
+            if permisos_tocados:
+                c = reglas()
+                fechas_recalc = set()
+                for pp in permisos_tocados:
+                    f_dia = pp.desde.date()
+                    ultimo = pp.hasta.date()
+                    if (ultimo - f_dia).days <= 31:
+                        while f_dia <= ultimo:
+                            fechas_recalc.add(f_dia)
+                            f_dia = f_dia + timedelta(days=1)
+                for f_dia in sorted(fechas_recalc):
+                    recalcular_dia(emp, f_dia, c)
             db.session.commit()
 
             log.info("[ASISTENCIA] %s %s %s min de deuda del empleado %s",
@@ -2758,19 +3050,34 @@ def registrar_asistencia(app, db, Usuario, Empleado, es_feriado=None, cfg=None,
         yo = usuario_web()
         if yo is None:
             return jsonify({"success": False, "error": "Sesión expirada. Inicia sesión nuevamente."}), 401
-        if not _puede_sup(yo, reglas()):
+        if not _puede_sup(yo, reglas(), "gestionar"):
             return sin_permiso()
+        if not asegurar_tablas():
+            return jsonify({"success": False, "error": "El servidor no tiene listas las tablas."}), 503
         try:
             datos = request.get_json(silent=True) or {}
             fila = BancoHoras.query.get(int(datos.get("id") or 0))
             if fila is None:
                 return jsonify({"success": False, "error": "No se encontró ese sobretiempo."}), 404
+            emp = Empleado.query.get(fila.id_empleado)
+            if not _puede_empleado(yo, emp):
+                return sin_permiso()
+            if fila.tipo != "SOBRETIEMPO":
+                return jsonify({"success": False,
+                                "error": "Solo se pueden ratificar o rechazar registros de sobretiempo."}), 400
+            if fila.estado != "PENDIENTE":
+                return jsonify({"success": False,
+                                "error": "Ese sobretiempo ya fue resuelto anteriormente."}), 409
             aprueba = bool(datos.get("aprueba", True))
             fila.estado = "RATIFICADO" if aprueba else "RECHAZADO"
             fila.ratificado_por = yo.id_usuario
             fila.ratificado_el = ahora_lima()
             if datos.get("nota"):
                 fila.nota = str(datos.get("nota"))[:255]
+            db.session.flush()
+            emp = Empleado.query.get(fila.id_empleado)
+            if emp is not None and fila.fecha is not None:
+                recalcular_dia(emp, fila.fecha, reglas())
             db.session.commit()
             log.info("[ASISTENCIA] %s %s sobretiempo %s del empleado %s", yo.user,
                      "ratificó" if aprueba else "rechazó", fila.id, fila.id_empleado)
@@ -2793,7 +3100,7 @@ def registrar_asistencia(app, db, Usuario, Empleado, es_feriado=None, cfg=None,
         yo = usuario_web()
         if yo is None:
             return jsonify({"success": False, "error": "Sesión expirada. Inicia sesión nuevamente."}), 401
-        if not _puede_sup(yo, reglas()):
+        if not _puede_sup(yo, reglas(), "gestionar"):
             return sin_permiso()
         if not asegurar_tablas():
             return jsonify({"success": False, "error": "El servidor no tiene listas las tablas."}), 503
@@ -2802,6 +3109,8 @@ def registrar_asistencia(app, db, Usuario, Empleado, es_feriado=None, cfg=None,
             emp = Empleado.query.get(int(datos.get("id_empleado") or 0))
             if emp is None:
                 return jsonify({"success": False, "error": "No se encontró al empleado."}), 404
+            if not _puede_empleado(yo, emp):
+                return sin_permiso()
             tipo = str(datos.get("tipo") or "").strip().upper()
             if tipo not in TIPOS:
                 return jsonify({"success": False, "error": "Tipo de marcación no válido."}), 400
@@ -2825,6 +3134,9 @@ def registrar_asistencia(app, db, Usuario, Empleado, es_feriado=None, cfg=None,
             db.session.add(fila)
             db.session.flush()
             j = recalcular_dia(emp, fecha, c)
+            sincronizar_planilla_auto(emp, fecha, j)
+            if tipo == "SALIDA" and j.minutos_sobretiempo:
+                anotar_sobretiempo(emp, fecha, j.minutos_sobretiempo, fila.id, c)
             db.session.commit()
             log.warning("[ASISTENCIA] %s marcó %s por el empleado %s (%s)",
                         yo.user, tipo, emp.id_empleado, motivo)
@@ -2843,13 +3155,18 @@ def registrar_asistencia(app, db, Usuario, Empleado, es_feriado=None, cfg=None,
         yo = usuario_web()
         if yo is None:
             return jsonify({"success": False, "error": "Sesión expirada. Inicia sesión nuevamente."}), 401
-        if not _puede_sup(yo, reglas()):
+        if not _puede_sup(yo, reglas(), "gestionar"):
             return sin_permiso()
+        if not asegurar_tablas():
+            return jsonify({"success": False, "error": "El servidor no tiene listas las tablas."}), 503
         try:
             datos = request.get_json(silent=True) or {}
             fila = Marcacion.query.get(int(datos.get("id") or 0))
             if fila is None:
                 return jsonify({"success": False, "error": "No se encontró la marcación."}), 404
+            emp = Empleado.query.get(fila.id_empleado)
+            if not _puede_empleado(yo, emp):
+                return sin_permiso()
             motivo = str(datos.get("motivo") or "").strip()
             if not motivo:
                 return jsonify({"success": False, "error": "Escribe el motivo de la anulación."}), 400
@@ -2857,8 +3174,15 @@ def registrar_asistencia(app, db, Usuario, Empleado, es_feriado=None, cfg=None,
             fila.anulada_por = yo.id_usuario
             fila.anulada_el = ahora_lima()
             fila.anulada_motivo = motivo[:255]
+            db.session.flush()
+            c = reglas()
             emp = Empleado.query.get(fila.id_empleado)
-            j = recalcular_dia(emp, fila.fecha, reglas()) if emp else None
+            j = recalcular_dia(emp, fila.fecha, c) if emp else None
+            if emp is not None and j is not None:
+                sincronizar_sobretiempo(emp, fila.fecha, j, c,
+                                        quien_id=yo.id_usuario, id_marcacion=fila.id)
+                j = recalcular_dia(emp, fila.fecha, c)
+                sincronizar_planilla_auto(emp, fila.fecha, j)
             db.session.commit()
             log.warning("[ASISTENCIA] %s anuló la marcación %s (%s)", yo.user, fila.id, motivo)
             return jsonify({"success": True, "jornada": jornada_a_dict(j)}), 200
@@ -2888,7 +3212,11 @@ def registrar_asistencia(app, db, Usuario, Empleado, es_feriado=None, cfg=None,
             estado = (request.args.get("estado") or "SOLICITADO").strip().upper()
             desde = parse_fecha(request.args.get("desde")) or (hoy - timedelta(days=30))
             hasta = parse_fecha(request.args.get("hasta")) or (hoy + timedelta(days=30))
-            ca = cfg_area((request.args.get("area") or "").strip().lower())
+            clave = (request.args.get("area") or "").strip().lower()
+            if clave and not _puede_area(yo, clave):
+                return sin_permiso()
+            ca = cfg_area(clave)
+            permitidas = areas_de(ca) if ca is not None else _nombres_areas_permitidas(yo)
 
             q = Permiso.query.filter(Permiso.desde >= datetime.combine(desde, hora_t(0, 0)),
                                      Permiso.desde <= datetime.combine(hasta, hora_t(23, 59, 59)))
@@ -2904,8 +3232,7 @@ def registrar_asistencia(app, db, Usuario, Empleado, es_feriado=None, cfg=None,
                         empleados[e.id_empleado] = e
                 except Exception:
                     db.session.rollback()
-            if ca is not None:
-                permitidas = areas_de(ca)
+            if permitidas is not None:
                 filas = [f for f in filas
                          if str(getattr(empleados.get(f.id_empleado), "area", "") or "").strip().upper()
                          in permitidas]
@@ -2952,7 +3279,7 @@ def registrar_asistencia(app, db, Usuario, Empleado, es_feriado=None, cfg=None,
         yo = usuario_web()
         if yo is None:
             return jsonify({"success": False, "error": "Sesión expirada. Inicia sesión nuevamente."}), 401
-        if not _puede_sup(yo, reglas()):
+        if not _puede_sup(yo, reglas(), "gestionar"):
             return sin_permiso()
         if not asegurar_tablas():
             return jsonify({"success": False, "error": "El servidor no tiene listas las tablas."}), 503
@@ -2969,6 +3296,8 @@ def registrar_asistencia(app, db, Usuario, Empleado, es_feriado=None, cfg=None,
             pedidos = minutos_entre(pp.desde, pp.hasta)
             antes = int(pp.minutos_compensados or 0)
             emp = Empleado.query.get(pp.id_empleado)
+            if not _puede_empleado(yo, emp):
+                return sin_permiso()
 
             # Las cuatro salidas cuando el saldo no alcanza. Antes habia una
             # sola, y era la mas cara: se aprobaba y el tiempo salia gratis.
@@ -3076,6 +3405,7 @@ def registrar_asistencia(app, db, Usuario, Empleado, es_feriado=None, cfg=None,
                 ultimo = pp.hasta.date()
                 while fecha <= ultimo and (ultimo - pp.desde.date()).days <= 31:
                     j = recalcular_dia(emp, fecha, c)
+                    sincronizar_planilla_auto(emp, fecha, j)
                     jornadas[fecha.strftime("%Y-%m-%d")] = jornada_a_dict(j)
                     fecha = fecha + timedelta(days=1)
             db.session.commit()
@@ -3110,7 +3440,7 @@ def registrar_asistencia(app, db, Usuario, Empleado, es_feriado=None, cfg=None,
         yo = usuario_web()
         if yo is None:
             return jsonify({"success": False, "error": "Sesión expirada. Inicia sesión nuevamente."}), 401
-        if not _puede_sup(yo, reglas()):
+        if not _puede_sup(yo, reglas(), "gestionar"):
             return sin_permiso()
         if not asegurar_tablas():
             return jsonify({"success": False, "error": "El servidor no tiene listas las tablas."}), 503
@@ -3119,6 +3449,8 @@ def registrar_asistencia(app, db, Usuario, Empleado, es_feriado=None, cfg=None,
             emp = Empleado.query.get(int(datos.get("id_empleado") or 0))
             if emp is None:
                 return jsonify({"success": False, "error": "No se encontró al empleado."}), 404
+            if not _puede_empleado(yo, emp):
+                return sin_permiso()
             fecha = parse_fecha(datos.get("fecha"))
             if fecha is None:
                 return jsonify({"success": False, "error": "Falta la fecha."}), 400
@@ -3144,18 +3476,23 @@ def registrar_asistencia(app, db, Usuario, Empleado, es_feriado=None, cfg=None,
                     db.session.rollback()
                     return jsonify({"success": False,
                                     "error": "Este servidor no tiene conectadas las tablas de planilla."}), 503
-                ca = cfg_area(datos.get("area"))
+                clave_dest = (str(datos.get("area") or "").strip().lower() or None)
+                ca = cfg_area(clave_dest)
                 if ca is None:
                     suya = str(emp.area or "").strip().upper()
-                    for clave, posible in areas.items():
+                    for clave_k, posible in areas.items():
                         if suya in areas_de(posible):
                             ca = posible
+                            clave_dest = clave_k
                             break
                 if ca is None:
                     db.session.rollback()
                     return jsonify({"success": False,
                                     "error": "No se pudo saber a qué área de planilla pertenece "
                                              "este empleado. Elige el área arriba."}), 400
+                if clave_dest and not _puede_area(yo, clave_dest):
+                    db.session.rollback()
+                    return sin_permiso()
 
                 if bloqueo_periodo is not None:
                     aviso = bloqueo_periodo({fecha})
@@ -3192,12 +3529,375 @@ def registrar_asistencia(app, db, Usuario, Empleado, es_feriado=None, cfg=None,
             log.error("Asistencia: error confirmando el día:\n%s", traceback.format_exc())
             return jsonify({"success": False, "error": "No se pudo confirmar el día."}), 500
 
+    @app.route("/api/asistencia/guardar_gastos", methods=["POST"])
+    def asistencia_guardar_gastos():
+        """
+        Registra o actualiza pasajes, viáticos y motivo/ruta directamente desde
+        Control de Asistencia (pensado para que RRHH registre movilidad puntual
+        de administrativos o ajustes rápidos sin salir de Control de Asistencia).
+        """
+        yo = usuario_web()
+        if yo is None:
+            return jsonify({"success": False, "error": "Sesión expirada. Inicia sesión nuevamente."}), 401
+        if not _puede_sup(yo, reglas(), "gestionar"):
+            return sin_permiso()
+        if not asegurar_tablas():
+            return jsonify({"success": False, "error": "El servidor no tiene listas las tablas."}), 503
+        try:
+            datos = request.get_json(silent=True) or {}
+            emp = Empleado.query.get(int(datos.get("id_empleado") or 0))
+            if emp is None:
+                return jsonify({"success": False, "error": "No se encontró al empleado."}), 404
+            if not _puede_empleado(yo, emp):
+                return sin_permiso()
+            fecha = parse_fecha(datos.get("fecha"))
+            if fecha is None:
+                return jsonify({"success": False, "error": "Falta la fecha."}), 400
+
+            if not areas:
+                return jsonify({"success": False, "error": "Este servidor no tiene conectadas las tablas de planilla."}), 503
+
+            clave_dest = (str(datos.get("area") or "").strip().lower() or None)
+            ca = resolver_area_planilla(emp, clave_dest)
+            if ca is None:
+                return jsonify({
+                    "success": False,
+                    "error": "No se pudo identificar el área de planilla del colaborador. Selecciona un área arriba."
+                }), 400
+
+            # Verificar permiso sobre el área destino
+            for ck, posible in areas.items():
+                if posible is ca:
+                    if not _puede_area(yo, ck):
+                        return sin_permiso()
+                    break
+
+            if bloqueo_periodo is not None:
+                aviso = bloqueo_periodo({fecha})
+                if aviso:
+                    return jsonify({"success": False, "bloqueado": True, "message": aviso, "error": aviso}), 403
+
+            choque = conflicto_otra_area(ca, emp.id_empleado, fecha)
+            if choque:
+                return jsonify({
+                    "success": False,
+                    "error": "Este colaborador ya tiene registro ese día en otra área (%s)." % choque
+                }), 409
+
+            raw_pas = datos.get("pasajes")
+            raw_via = datos.get("viaticos")
+            pas_val = num(raw_pas, minimo=0, maximo=9999) if str(raw_pas if raw_pas is not None else "").strip() != "" else 0.0
+            via_val = num(raw_via, minimo=0, maximo=9999) if str(raw_via if raw_via is not None else "").strip() != "" else 0.0
+            if pas_val is None or via_val is None:
+                return jsonify({"success": False, "error": "Los montos de pasajes y viáticos deben ser números válidos (≥ 0)."}), 400
+            ruta_txt = str(datos.get("ruta") or "").strip()[:250] or None
+
+            M = ca.get("modelo")
+            fila = M.query.filter(M.fec_asist == fecha, M.id_empleado == emp.id_empleado).first()
+            if fila is None:
+                # Si aún no existe fila en planilla para ese día, usar la letra de la jornada o 'A'
+                j_ex = JornadaDia.query.filter_by(id_empleado=emp.id_empleado, fecha=fecha).first()
+                letra_base = (j_ex.estado_final or j_ex.estado_sugerido) if j_ex else None
+                if not letra_base or letra_base not in LETRAS_VALIDAS:
+                    letra_base = "A"
+                fila = escribir_planilla(ca, emp, fecha, letra_base)
+
+            # Guardar pasajes respetando tipo de columna (Numeric en empleado_administrativo vs String en otras)
+            try:
+                col_pas = M.__table__.columns.get("pasajes")
+                es_num_pas = col_pas is not None and ("NUMERIC" in str(col_pas.type).upper() or "DECIMAL" in str(col_pas.type).upper() or "FLOAT" in str(col_pas.type).upper())
+            except Exception:
+                es_num_pas = False
+
+            if es_num_pas:
+                fila.pasajes = round(pas_val, 2) if pas_val > 0 else 0.0
+            else:
+                fila.pasajes = (f"{pas_val:.2f}" if pas_val % 1 else str(int(pas_val))) if pas_val > 0 else None
+
+            fila.viaticos = round(via_val, 2) if via_val > 0 else None
+            if hasattr(fila, "ruta"):
+                fila.ruta = ruta_txt
+
+            db.session.commit()
+            log.info("[ASISTENCIA] %s registró gastos (pasajes=%.2f, viaticos=%.2f) para emp %s el %s",
+                     yo.user, pas_val, via_val, emp.id_empleado, fecha)
+            return jsonify({
+                "success": True,
+                "gastos": {
+                    "pasajes": round(pas_val, 2),
+                    "viaticos": round(via_val, 2),
+                    "ruta": ruta_txt or "",
+                    "estado": fila.estado,
+                }
+            }), 200
+        except (TypeError, ValueError):
+            db.session.rollback()
+            return jsonify({"success": False, "error": "Datos no válidos."}), 400
+        except Exception:
+            db.session.rollback()
+            log.error("Asistencia: error guardando pasajes/viáticos:\n%s", traceback.format_exc())
+            return jsonify({"success": False, "error": "No se pudieron guardar los pasajes/viáticos."}), 500
+
+    @app.route("/api/asistencia/selfie/<path:ruta>", methods=["GET"])
+    def asistencia_ver_selfie(ruta):
+        """Sirve una selfie de marcación solo a usuarios autenticados con RBAC y permiso sobre el área."""
+        yo = usuario_web()
+        if yo is None:
+            return jsonify({"success": False, "error": "Sesión expirada. Inicia sesión nuevamente."}), 401
+        if not _puede_sup(yo, reglas(), "ver"):
+            return sin_permiso()
+        if not asegurar_tablas():
+            return jsonify({"success": False, "error": "El servidor no tiene listas las tablas."}), 503
+        try:
+            limpia = str(ruta or "").replace("\\", "/").lstrip("/")
+            if limpia.startswith("uploads/asistencia/"):
+                limpia = limpia[len("uploads/asistencia/"):]
+            partes = [pt for pt in limpia.split("/") if pt]
+            if not partes or any(pt in (".", "..") for pt in partes):
+                return jsonify({"success": False, "error": "Ruta de imagen no válida."}), 400
+            rel_norm = "/".join(partes)
+            clave_bd = "uploads/asistencia/" + rel_norm
+
+            marca = Marcacion.query.filter(Marcacion.selfie == clave_bd).first()
+            if marca is None:
+                return jsonify({"success": False, "error": "Foto no encontrada."}), 404
+            emp = Empleado.query.get(marca.id_empleado)
+            if not _puede_empleado(yo, emp):
+                return sin_permiso()
+
+            archivo = None
+            for base in (CARPETA_SELFIES, CARPETA_SELFIES_LEGACY):
+                candidato = os.path.abspath(os.path.join(base, *partes))
+                if (candidato == base or candidato.startswith(base + os.sep)) and os.path.isfile(candidato):
+                    archivo = candidato
+                    break
+            if archivo is None:
+                return jsonify({"success": False, "error": "Archivo de foto no encontrado."}), 404
+
+            resp = send_file(archivo, mimetype="image/jpeg")
+            resp.headers["Cache-Control"] = "private, max-age=300"
+            return resp
+        except Exception:
+            db.session.rollback()
+            log.error("Asistencia: error sirviendo selfie:\n%s", traceback.format_exc())
+            return jsonify({"success": False, "error": "No se pudo cargar la foto."}), 500
+
     @app.context_processor
     def _contexto_asistencia():
         try:
             return {"puede_asistencia": _puede_sup(usuario_web(), conf)}
         except Exception:
             return {"puede_asistencia": False}
+
+    # ---------------------------------------------- consultas en rango (Gerencia)
+    def _min_hora(v):
+        h = parse_hora(v)
+        return (h.hour * 60 + h.minute) if h else None
+
+    def _min_dt(dt):
+        return (dt.hour * 60 + dt.minute) if dt else None
+
+    def asistencia_rango_varios(ids_empleados, desde_date, hasta_date):
+        """
+        Devuelve la asistencia real (horario programado, marcaciones, jornada
+        calculada y permisos aprobados) para un lote de empleados en un rango
+        de fechas. Pensado para cruzar Control de Asistencia con Gerencia /
+        Digitación en pocas consultas SQL, sin N+1.
+
+        Formato: { id_empleado: { "DD/MM/YYYY": { ... } } }
+        """
+        ids = sorted({int(x) for x in (ids_empleados or []) if x})
+        if not ids or not desde_date or not hasta_date or hasta_date < desde_date:
+            return {}
+        try:
+            emps = {e.id_empleado: e
+                    for e in Empleado.query.filter(Empleado.id_empleado.in_(ids)).all()}
+            if not emps:
+                return {}
+
+            # 1) Fechas del rango en que el sistema de marcación tuvo actividad global
+            #    (evita falsas alertas "sin marcación" en meses previos al despliegue)
+            fechas_activas = {
+                r[0] for r in (db.session.query(Marcacion.fecha)
+                               .filter(Marcacion.fecha >= desde_date,
+                                       Marcacion.fecha <= hasta_date,
+                                       Marcacion.anulada.is_(False))
+                               .distinct().all())
+                if r and r[0] is not None
+            }
+
+            # 2) Marcaciones del lote
+            marcas_map = {}
+            marcas = (Marcacion.query
+                      .filter(Marcacion.id_empleado.in_(ids),
+                              Marcacion.fecha >= desde_date,
+                              Marcacion.fecha <= hasta_date,
+                              Marcacion.anulada.is_(False))
+                      .order_by(Marcacion.fecha_hora.asc()).all())
+            for m in marcas:
+                marcas_map.setdefault((m.id_empleado, m.fecha), []).append(m)
+
+            # 3) Jornadas calculadas
+            jornadas_map = {}
+            for j in (JornadaDia.query
+                      .filter(JornadaDia.id_empleado.in_(ids),
+                              JornadaDia.fecha >= desde_date,
+                              JornadaDia.fecha <= hasta_date).all()):
+                jornadas_map[(j.id_empleado, j.fecha)] = j
+
+            # 4) Permisos aprobados que intersectan el rango
+            ini_rango = datetime.combine(desde_date, datetime.min.time())
+            fin_rango = datetime.combine(hasta_date, datetime.max.time())
+            perms_por_emp = {}
+            for p in (Permiso.query
+                      .filter(Permiso.id_empleado.in_(ids),
+                              Permiso.estado == "APROBADO",
+                              Permiso.hasta >= ini_rango,
+                              Permiso.desde <= fin_rango)
+                      .order_by(Permiso.desde.asc()).all()):
+                perms_por_emp.setdefault(p.id_empleado, []).append(p)
+
+            # 5) Horarios vigentes (propios + generales) en lote
+            horarios_emp = {}
+            horarios_gen = []
+            cabs = (Horario.query
+                    .filter(Horario.activo.is_(True),
+                            Horario.desde <= hasta_date,
+                            or_(Horario.hasta.is_(None), Horario.hasta >= desde_date),
+                            or_(Horario.id_empleado.in_(ids), Horario.id_empleado.is_(None)))
+                    .order_by(Horario.desde.desc()).all())
+            cab_ids = [c.id for c in cabs]
+            det_map = {}
+            if cab_ids:
+                for det in HorarioDetalle.query.filter(HorarioDetalle.id_horario.in_(cab_ids)).all():
+                    det_map[(det.id_horario, det.dia_semana)] = det
+            for c in cabs:
+                if c.id_empleado is None:
+                    horarios_gen.append(c)
+                else:
+                    horarios_emp.setdefault(c.id_empleado, []).append(c)
+
+            def _prog_lote(emp, d):
+                dia_sem = d.weekday()
+                for lista_cabs in (horarios_emp.get(emp.id_empleado, ()), horarios_gen):
+                    for c in lista_cabs:
+                        if c.desde <= d and (c.hasta is None or c.hasta >= d):
+                            det = det_map.get((c.id, dia_sem))
+                            if det is not None:
+                                return {
+                                    "laborable": bool(det.laborable),
+                                    "ingreso": det.hora_ingreso,
+                                    "salida": det.hora_salida,
+                                    "refrigerio_inicio": det.refrigerio_inicio,
+                                    "refrigerio_fin": det.refrigerio_fin,
+                                }
+                            break
+                return {
+                    "laborable": dia_sem != 6,
+                    "ingreso": parse_hora(emp.hora_ingreso),
+                    "salida": parse_hora(emp.hora_salida),
+                    "refrigerio_inicio": parse_hora(emp.refrigerio_inicio),
+                    "refrigerio_fin": parse_hora(emp.refrigerio_fin),
+                }
+
+            salida = {}
+            for id_emp, emp in emps.items():
+                por_dia = {}
+                cursor = desde_date
+                while cursor <= hasta_date:
+                    prog = _prog_lote(emp, cursor)
+                    mm = marcas_map.get((id_emp, cursor), [])
+                    j = jornadas_map.get((id_emp, cursor))
+
+                    entrada = next((m for m in mm if m.tipo == "ENTRADA"), None)
+                    sal_list = [m for m in mm if m.tipo == "SALIDA"]
+                    sal = sal_list[-1] if sal_list else None
+                    sal_r = next((m for m in mm if m.tipo == "SAL_REFRIG"), None)
+                    ret_r_list = [m for m in mm if m.tipo == "RET_REFRIG"]
+                    ret_r = ret_r_list[-1] if ret_r_list else None
+
+                    # Emparejar SAL_PERMISO -> RET_PERMISO
+                    pares_perm = []
+                    abierto_p = None
+                    for m in mm:
+                        if m.tipo == "SAL_PERMISO":
+                            abierto_p = m.fecha_hora
+                        elif m.tipo == "RET_PERMISO" and abierto_p is not None:
+                            if m.fecha_hora > abierto_p:
+                                pares_perm.append({
+                                    "desde": abierto_p.strftime("%H:%M"),
+                                    "hasta": m.fecha_hora.strftime("%H:%M"),
+                                    "desde_min": _min_dt(abierto_p),
+                                    "hasta_min": _min_dt(m.fecha_hora),
+                                })
+                            abierto_p = None
+
+                    # Permisos aprobados que caen en este día
+                    d_ini = datetime.combine(cursor, datetime.min.time())
+                    d_fin = datetime.combine(cursor, datetime.max.time())
+                    perms_dia = []
+                    for p in perms_por_emp.get(id_emp, ()):
+                        if p.hasta < d_ini or p.desde > d_fin:
+                            continue
+                        pi = max(p.desde, d_ini)
+                        pf = min(p.hasta, d_fin)
+                        perms_dia.append({
+                            "tipo": p.tipo,
+                            "desde": pi.strftime("%H:%M"),
+                            "hasta": pf.strftime("%H:%M"),
+                            "desde_min": _min_dt(pi),
+                            "hasta_min": _min_dt(pf),
+                            "motivo": p.motivo or "",
+                        })
+
+                    clave_dia = cursor.strftime("%d/%m/%Y")
+                    por_dia[clave_dia] = {
+                        "fecha": cursor.strftime("%Y-%m-%d"),
+                        "asistencia_vigente": cursor in fechas_activas,
+                        "tiene_marcaciones": bool(mm),
+                        "horario": {
+                            "laborable": bool(prog["laborable"]) and not feriado_de(cursor),
+                            "ingreso": hhmm(prog["ingreso"]),
+                            "salida": hhmm(prog["salida"]),
+                            "ingreso_min": _min_hora(prog["ingreso"]),
+                            "salida_min": _min_hora(prog["salida"]),
+                            "refrigerio_inicio": hhmm(prog["refrigerio_inicio"]),
+                            "refrigerio_fin": hhmm(prog["refrigerio_fin"]),
+                            "refrigerio_inicio_min": _min_hora(prog["refrigerio_inicio"]),
+                            "refrigerio_fin_min": _min_hora(prog["refrigerio_fin"]),
+                        },
+                        "marcaciones": {
+                            "entrada": entrada.fecha_hora.strftime("%H:%M") if entrada else None,
+                            "entrada_min": _min_dt(entrada.fecha_hora) if entrada else None,
+                            "salida": sal.fecha_hora.strftime("%H:%M") if sal else None,
+                            "salida_min": _min_dt(sal.fecha_hora) if sal else None,
+                            "sal_refrig": sal_r.fecha_hora.strftime("%H:%M") if sal_r else None,
+                            "sal_refrig_min": _min_dt(sal_r.fecha_hora) if sal_r else None,
+                            "ret_refrig": ret_r.fecha_hora.strftime("%H:%M") if ret_r else None,
+                            "ret_refrig_min": _min_dt(ret_r.fecha_hora) if ret_r else None,
+                            "permisos_marcados": pares_perm,
+                        },
+                        "jornada": {
+                            "estado": (j.estado_final or j.estado_sugerido),
+                            "minutos_tardanza": int(j.minutos_tardanza or 0),
+                            "minutos_refrigerio": int(j.minutos_refrigerio or 0),
+                            "minutos_sobretiempo": int(j.minutos_sobretiempo or 0),
+                            "minutos_trabajados": int(j.minutos_trabajados or 0),
+                        } if j else None,
+                        "permisos": perms_dia,
+                    }
+                    cursor += timedelta(days=1)
+                salida[id_emp] = por_dia
+            return salida
+        except Exception:
+            db.session.rollback()
+            log.warning("Asistencia: fallo asistencia_rango_varios:\n%s", traceback.format_exc())
+            return {}
+
+    def asistencia_rango_empleado(id_empleado, desde_date, hasta_date):
+        if not id_empleado:
+            return {}
+        return asistencia_rango_varios([id_empleado], desde_date, hasta_date).get(int(id_empleado), {})
 
     # -------------------------------------------------------------- quiosco
     # Un solo celular en la caseta para todos los administrativos. Ahi la
@@ -3219,9 +3919,14 @@ def registrar_asistencia(app, db, Usuario, Empleado, es_feriado=None, cfg=None,
             "olvidar_reglas": olvidar_reglas,
             "check_password_hash": check_password_hash, "huella_clave": huella_clave,
             "usuario_web": usuario_web, "puede_supervisar": _puede_sup,
+            "puede_area": _puede_area, "puede_empleado": _puede_empleado,
+            "claves_permitidas": _claves_permitidas,
+            "tiene_restriccion_area": (validador_area is not None and bool(areas)),
             "sin_permiso": sin_permiso, "revisar_vinculo": revisar_vinculo,
             "esta_cesado": esta_cesado, "marcaciones_de": marcaciones_de,
             "validar_orden": validar_orden, "recalcular_dia": recalcular_dia,
+            "anotar_sobretiempo": anotar_sobretiempo,
+            "sincronizar_planilla_auto": sincronizar_planilla_auto,
             "guardar_selfie": guardar_selfie, "marcacion_a_dict": marcacion_a_dict,
             "jornada_a_dict": jornada_a_dict, "programacion": programacion,
             "hhmm": hhmm, "cercas_activas": cercas_activas,
@@ -3238,6 +3943,336 @@ def registrar_asistencia(app, db, Usuario, Empleado, es_feriado=None, cfg=None,
         log.error("Asistencia: no se pudo registrar el quiosco:\n%s",
                   traceback.format_exc())
 
+    def resumen_asistencia_empleados(ids_empleados, dias=30):
+        """
+        Resumen compacto de Control de Asistencia por empleado (últimos N días)
+        para mostrar en Gestión de Empleados: acceso Quiosco/PIN, huella,
+        saldo/deuda de banco de horas, asistencia/tardanzas y última marcación.
+        Todo en lote (sin N+1) y tolerante a tablas vacías.
+        """
+        ids = sorted({int(x) for x in (ids_empleados or []) if x})
+        if not ids:
+            return {}
+        try:
+            ahora = ahora_lima()
+            hoy = ahora.date()
+            desde = hoy - timedelta(days=max(int(dias or 30) - 1, 0))
+
+            # 1) Estado de PIN de quiosco
+            pins = {}
+            if piezas_kiosco and piezas_kiosco.get("PinEmpleado"):
+                PinEmpleado = piezas_kiosco["PinEmpleado"]
+                try:
+                    for p in PinEmpleado.query.filter(PinEmpleado.id_empleado.in_(ids)).all():
+                        if p.bloqueado_hasta and p.bloqueado_hasta > ahora:
+                            est = "bloqueado"
+                        elif p.debe_cambiar:
+                            est = "temporal"
+                        else:
+                            est = "activo"
+                        pins[p.id_empleado] = est
+                except Exception:
+                    db.session.rollback()
+
+            # 2) Llaves biométricas activas (app móvil)
+            huellas = set()
+            try:
+                for row in (db.session.query(LlaveBiometrica.id_empleado)
+                            .filter(LlaveBiometrica.id_empleado.in_(ids),
+                                    LlaveBiometrica.activa.is_(True))
+                            .distinct().all()):
+                    if row and row[0]:
+                        huellas.add(int(row[0]))
+            except Exception:
+                db.session.rollback()
+
+            # 3) Saldos y sobretiempo pendiente en BancoHoras
+            saldos = saldos_de(ids, hoy)
+            st_pend = {}
+            try:
+                for b in (BancoHoras.query
+                          .filter(BancoHoras.id_empleado.in_(ids),
+                                  BancoHoras.tipo == "SOBRETIEMPO",
+                                  BancoHoras.estado == "PENDIENTE").all()):
+                    st_pend[b.id_empleado] = st_pend.get(b.id_empleado, 0) + int(b.minutos or 0)
+            except Exception:
+                db.session.rollback()
+
+            # 4) Jornadas últimos N días (asistidos y tardanzas)
+            asist_30 = {}
+            tard_cnt = {}
+            tard_min = {}
+            try:
+                for j in (JornadaDia.query
+                          .filter(JornadaDia.id_empleado.in_(ids),
+                                  JornadaDia.fecha >= desde,
+                                  JornadaDia.fecha <= hoy).all()):
+                    est_j = (j.estado_final or j.estado_sugerido or "").upper()
+                    if est_j in ("A", "T", "DT", "FT", "MJ"):
+                        asist_30[j.id_empleado] = asist_30.get(j.id_empleado, 0) + 1
+                    mt = int(j.minutos_tardanza or 0)
+                    if mt > 0 or est_j == "T":
+                        tard_cnt[j.id_empleado] = tard_cnt.get(j.id_empleado, 0) + 1
+                        tard_min[j.id_empleado] = tard_min.get(j.id_empleado, 0) + mt
+            except Exception:
+                db.session.rollback()
+
+            # 5) Permisos pendientes
+            perm_pend = {}
+            try:
+                for p in (Permiso.query
+                          .filter(Permiso.id_empleado.in_(ids),
+                                  Permiso.estado == "SOLICITADO").all()):
+                    perm_pend[p.id_empleado] = perm_pend.get(p.id_empleado, 0) + 1
+            except Exception:
+                db.session.rollback()
+
+            # 6) Última marcación no anulada (últimos 60 días)
+            ult_marca = {}
+            try:
+                desde_m = hoy - timedelta(days=60)
+                for m in (Marcacion.query
+                          .filter(Marcacion.id_empleado.in_(ids),
+                                  Marcacion.fecha >= desde_m,
+                                  Marcacion.anulada.is_(False))
+                          .order_by(Marcacion.fecha_hora.desc()).all()):
+                    if m.id_empleado not in ult_marca:
+                        ult_marca[m.id_empleado] = (
+                            m.fecha_hora.strftime("%d/%m/%Y %H:%M") if m.fecha_hora else None,
+                            m.tipo,
+                        )
+            except Exception:
+                db.session.rollback()
+
+            out = {}
+            for i in ids:
+                saldo_m = int(saldos.get(i, 0))
+                pin_est = pins.get(i, "sin_pin")
+                um = ult_marca.get(i)
+                out[i] = {
+                    "pin_estado": pin_est,
+                    "tiene_pin": pin_est in ("activo", "temporal"),
+                    "tiene_huella": i in huellas,
+                    "saldo_minutos": saldo_m,
+                    "saldo_texto": texto_minutos(saldo_m),
+                    "debe_minutos": max(0, -saldo_m),
+                    "dias_asistidos_30d": asist_30.get(i, 0),
+                    "tardanzas_30d": tard_cnt.get(i, 0),
+                    "minutos_tardanza_30d": tard_min.get(i, 0),
+                    "sobretiempo_pendiente_min": st_pend.get(i, 0),
+                    "permisos_pendientes": perm_pend.get(i, 0),
+                    "ultima_marcacion": um[0] if um else None,
+                    "ultima_marcacion_tipo": um[1] if um else None,
+                }
+            return out
+        except Exception:
+            db.session.rollback()
+            log.warning("Asistencia: fallo resumen_asistencia_empleados:\n%s", traceback.format_exc())
+            return {}
+
+    def record_asistencia_empleado(id_empleado, desde_date, hasta_date):
+        """
+        Historial detallado de Control de Asistencia de un empleado en un rango:
+        jornadas reales, marcaciones (entrada/salida/refrigerio), permisos y
+        movimientos de banco de horas + saldo vigente.
+        """
+        if not id_empleado or not desde_date or not hasta_date or hasta_date < desde_date:
+            return {
+                "jornadas": {}, "permisos": [], "banco_horas": [],
+                "saldo": saldo_detalle(id_empleado) if id_empleado else None,
+            }
+        try:
+            id_emp = int(id_empleado)
+            ini_dt = datetime.combine(desde_date, datetime.min.time())
+            fin_dt = datetime.combine(hasta_date, datetime.max.time())
+
+            jornadas_db = (JornadaDia.query
+                           .filter(JornadaDia.id_empleado == id_emp,
+                                   JornadaDia.fecha >= desde_date,
+                                   JornadaDia.fecha <= hasta_date)
+                           .order_by(JornadaDia.fecha.desc()).all())
+
+            marcas_por_dia = {}
+            for m in (Marcacion.query
+                      .filter(Marcacion.id_empleado == id_emp,
+                              Marcacion.fecha >= desde_date,
+                              Marcacion.fecha <= hasta_date,
+                              Marcacion.anulada.is_(False))
+                      .order_by(Marcacion.fecha_hora.asc()).all()):
+                marcas_por_dia.setdefault(m.fecha, []).append(m)
+
+            jornadas_map = {}
+            for j in jornadas_db:
+                f_iso = j.fecha.strftime("%Y-%m-%d")
+                mm = marcas_por_dia.get(j.fecha, [])
+                sal_r = next((m for m in mm if m.tipo == "SAL_REFRIG"), None)
+                ret_r_l = [m for m in mm if m.tipo == "RET_REFRIG"]
+                ret_r = ret_r_l[-1] if ret_r_l else None
+                jornadas_map[f_iso] = {
+                    "fecha": f_iso,
+                    "estado_sugerido": j.estado_sugerido,
+                    "estado_final": j.estado_final,
+                    "entrada": j.hora_entrada.strftime("%H:%M") if j.hora_entrada else None,
+                    "salida": j.hora_salida.strftime("%H:%M") if j.hora_salida else None,
+                    "sal_refrig": sal_r.fecha_hora.strftime("%H:%M") if sal_r else None,
+                    "ret_refrig": ret_r.fecha_hora.strftime("%H:%M") if ret_r else None,
+                    "minutos_trabajados": int(j.minutos_trabajados or 0),
+                    "minutos_refrigerio": int(j.minutos_refrigerio or 0),
+                    "minutos_tardanza": int(j.minutos_tardanza or 0),
+                    "minutos_salida_antes": int(j.minutos_salida_antes or 0),
+                    "minutos_sobretiempo": int(j.minutos_sobretiempo or 0),
+                    "requiere_revision": bool(j.requiere_revision),
+                    "motivo_revision": j.motivo_revision or "",
+                }
+
+            for f_d, mm in marcas_por_dia.items():
+                f_iso = f_d.strftime("%Y-%m-%d")
+                if f_iso in jornadas_map:
+                    continue
+                ent = next((m for m in mm if m.tipo == "ENTRADA"), None)
+                sal_l = [m for m in mm if m.tipo == "SALIDA"]
+                sal = sal_l[-1] if sal_l else None
+                sal_r = next((m for m in mm if m.tipo == "SAL_REFRIG"), None)
+                ret_r_l = [m for m in mm if m.tipo == "RET_REFRIG"]
+                ret_r = ret_r_l[-1] if ret_r_l else None
+                jornadas_map[f_iso] = {
+                    "fecha": f_iso,
+                    "estado_sugerido": None,
+                    "estado_final": None,
+                    "entrada": ent.fecha_hora.strftime("%H:%M") if ent else None,
+                    "salida": sal.fecha_hora.strftime("%H:%M") if sal else None,
+                    "sal_refrig": sal_r.fecha_hora.strftime("%H:%M") if sal_r else None,
+                    "ret_refrig": ret_r.fecha_hora.strftime("%H:%M") if ret_r else None,
+                    "minutos_trabajados": 0,
+                    "minutos_refrigerio": 0,
+                    "minutos_tardanza": 0,
+                    "minutos_salida_antes": 0,
+                    "minutos_sobretiempo": 0,
+                    "requiere_revision": False,
+                    "motivo_revision": "",
+                }
+
+            perms_out = []
+            for p in (Permiso.query
+                      .filter(Permiso.id_empleado == id_emp,
+                              Permiso.hasta >= ini_dt,
+                              Permiso.desde <= fin_dt)
+                      .order_by(Permiso.desde.desc()).all()):
+                perms_out.append({
+                    "id": p.id,
+                    "tipo": p.tipo,
+                    "desde": p.desde.strftime("%d/%m/%Y %H:%M") if p.desde else "",
+                    "hasta": p.hasta.strftime("%d/%m/%Y %H:%M") if p.hasta else "",
+                    "con_goce": bool(p.con_goce),
+                    "minutos_compensados": int(p.minutos_compensados or 0),
+                    "estado_planilla": p.estado_planilla,
+                    "estado": p.estado,
+                    "motivo": p.motivo or "",
+                    "respuesta": p.respuesta or "",
+                })
+
+            banco_out = []
+            for b in (BancoHoras.query
+                      .filter(BancoHoras.id_empleado == id_emp,
+                              BancoHoras.fecha >= desde_date,
+                              BancoHoras.fecha <= hasta_date)
+                      .order_by(BancoHoras.fecha.desc(), BancoHoras.id.desc()).all()):
+                banco_out.append({
+                    "id": b.id,
+                    "fecha": b.fecha.strftime("%d/%m/%Y") if b.fecha else "",
+                    "tipo": b.tipo,
+                    "minutos": int(b.minutos or 0),
+                    "texto": texto_minutos(int(b.minutos or 0)),
+                    "estado": b.estado,
+                    "vence": b.vence.strftime("%d/%m/%Y") if b.vence else None,
+                    "nota": b.nota or "",
+                })
+
+            return {
+                "jornadas": jornadas_map,
+                "permisos": perms_out,
+                "banco_horas": banco_out,
+                "saldo": saldo_detalle(id_emp),
+            }
+        except Exception:
+            db.session.rollback()
+            log.warning("Asistencia: fallo record_asistencia_empleado:\n%s", traceback.format_exc())
+            return {"jornadas": {}, "permisos": [], "banco_horas": [], "saldo": None}
+
+    def resumen_gerencial_asistencia(desde_date, hasta_date, id_empleado=None):
+        """
+        Indicadores agregados de Control de Asistencia para el Dashboard Gerencial
+        (minutos de tardanza, sobretiempo ratificado/pendiente, deuda vigente y permisos).
+        """
+        vacio = {
+            "minutos_tardanza": 0, "minutos_trabajados": 0,
+            "sobretiempo_pendiente_min": 0, "sobretiempo_ratificado_min": 0,
+            "deuda_total_min": 0, "permisos_pendientes": 0, "permisos_aprobados": 0,
+        }
+        if not desde_date or not hasta_date or hasta_date < desde_date:
+            return vacio
+        try:
+            emp_id = int(id_empleado) if id_empleado else None
+            ini_dt = datetime.combine(desde_date, datetime.min.time())
+            fin_dt = datetime.combine(hasta_date, datetime.max.time())
+
+            qj = JornadaDia.query.filter(JornadaDia.fecha >= desde_date, JornadaDia.fecha <= hasta_date)
+            if emp_id:
+                qj = qj.filter(JornadaDia.id_empleado == emp_id)
+            min_tard = 0
+            min_trab = 0
+            for j in qj.all():
+                min_tard += int(j.minutos_tardanza or 0)
+                min_trab += int(j.minutos_trabajados or 0)
+
+            qb = BancoHoras.query.filter(
+                BancoHoras.fecha >= desde_date, BancoHoras.fecha <= hasta_date,
+                BancoHoras.tipo == "SOBRETIEMPO"
+            )
+            if emp_id:
+                qb = qb.filter(BancoHoras.id_empleado == emp_id)
+            st_pend = 0
+            st_rat = 0
+            for b in qb.all():
+                if b.estado == "PENDIENTE":
+                    st_pend += int(b.minutos or 0)
+                elif b.estado == "RATIFICADO":
+                    st_rat += int(b.minutos or 0)
+
+            # Deuda vigente actual
+            hoy = ahora_lima().date()
+            if emp_id:
+                saldos_m = saldos_de([emp_id], hoy)
+            else:
+                activos_ids = [r[0] for r in db.session.query(Empleado.id_empleado).filter(Empleado.estado == "ACTIVO").all()]
+                saldos_m = saldos_de(activos_ids, hoy)
+            deuda_tot = sum(max(0, -int(v or 0)) for v in saldos_m.values())
+
+            qp = Permiso.query.filter(Permiso.hasta >= ini_dt, Permiso.desde <= fin_dt)
+            if emp_id:
+                qp = qp.filter(Permiso.id_empleado == emp_id)
+            p_pend = 0
+            p_ap = 0
+            for p in qp.all():
+                if p.estado == "SOLICITADO":
+                    p_pend += 1
+                elif p.estado == "APROBADO":
+                    p_ap += 1
+
+            return {
+                "minutos_tardanza": min_tard,
+                "minutos_trabajados": min_trab,
+                "sobretiempo_pendiente_min": st_pend,
+                "sobretiempo_ratificado_min": st_rat,
+                "deuda_total_min": deuda_tot,
+                "permisos_pendientes": p_pend,
+                "permisos_aprobados": p_ap,
+            }
+        except Exception:
+            db.session.rollback()
+            log.warning("Asistencia: fallo resumen_gerencial_asistencia:\n%s", traceback.format_exc())
+            return vacio
+
     log.info("Asistencia: módulo de marcación registrado")
     return {
         "Marcacion": Marcacion, "JornadaDia": JornadaDia, "Permiso": Permiso,
@@ -3252,5 +4287,10 @@ def registrar_asistencia(app, db, Usuario, Empleado, es_feriado=None, cfg=None,
         "permisos_para_ver": permisos_para_ver,
         "tipo_permiso_ok": tipo_permiso_ok, "TIPOS_PERMISO": TIPOS_PERMISO,
         "olvidar_reglas": olvidar_reglas,
+        "asistencia_rango_empleado": asistencia_rango_empleado,
+        "asistencia_rango_varios": asistencia_rango_varios,
+        "resumen_asistencia_empleados": resumen_asistencia_empleados,
+        "record_asistencia_empleado": record_asistencia_empleado,
+        "resumen_gerencial_asistencia": resumen_gerencial_asistencia,
         "kiosco": piezas_kiosco,
     }

@@ -561,12 +561,81 @@ def registrar_monitoreo(app, db, Usuario, cfg=None, validador_permiso=None):
             usuarios = {x.id_usuario: x for x in Usuario.query.filter(Usuario.id_usuario.in_(ids)).all()} if ids else {}
             vinculos = {x.id_usuario: x for x in VinculoDispositivo.query.filter(VinculoDispositivo.id_usuario.in_(ids)).all()} if ids else {}
             salida = []
+            # Enriquecer con inventario corporativo (Equipos Móviles: celular, IMEI, línea y Power Bank)
+            equipos_por_emp = {}
+            try:
+                emp_ids = [u.id_empleado for u in usuarios.values() if getattr(u, "id_empleado", None)]
+                if emp_ids:
+                    rows_em = db.session.execute(text(
+                        "SELECT a.empleado_id, e.id, e.codigo_interno, e.tipo, e.marca, e.modelo, "
+                        "       e.imei1, e.numero_serie, l.numero "
+                        "FROM em_asignacion a "
+                        "INNER JOIN em_equipo e ON e.id = a.equipo_id "
+                        "LEFT JOIN em_linea l ON l.id = a.linea_id "
+                        "WHERE a.estado IN ('ACTIVA', 'EN_VACACIONES') AND a.empleado_id IN :eids "
+                        "ORDER BY a.id DESC"
+                    ), {"eids": tuple(set(emp_ids))}).fetchall()
+                    for r in rows_em:
+                        eid, eq_id, cod, tipo_eq, marca, mod, im1, ser, lin_num = r
+                        slot = equipos_por_emp.setdefault(int(eid), {
+                            "equipo_id": None, "codigo": "", "marca": "", "marca_modelo": "",
+                            "imei": "", "serie": "", "linea": "",
+                            "tiene_powerbank": False, "powerbank_serie": "",
+                        })
+                        if tipo_eq == "CARGADOR_PORTATIL":
+                            slot["tiene_powerbank"] = True
+                            if not slot["powerbank_serie"]:
+                                slot["powerbank_serie"] = ser or cod or ""
+                        elif slot["equipo_id"] is None:
+                            slot["equipo_id"] = int(eq_id)
+                            slot["codigo"] = cod or ""
+                            slot["marca"] = (marca or "").upper()
+                            slot["marca_modelo"] = f"{marca or ''} {mod or ''}".strip()
+                            slot["imei"] = im1 or ""
+                            slot["serie"] = ser or ""
+                            slot["linea"] = lin_num or ""
+            except Exception:
+                db.session.rollback()
+
+            def _hay_discrepancia_marca(marca_inv, modelo_app):
+                if not marca_inv or not modelo_app:
+                    return False
+                m_inv = marca_inv.upper()
+                m_app = str(modelo_app).upper()
+                alias_marcas = {
+                    "XIAOMI": ("XIAOMI", "REDMI", "POCO", "23", "24", "25", "M2"),
+                    "MOTOROLA": ("MOTO", "MOTOROLA", "XT"),
+                    "SAMSUNG": ("SAMSUNG", "SM-", "GALAXY"),
+                    "OPPO": ("OPPO", "CPH"),
+                    "VIVO": ("VIVO", "V2"),
+                    "ZTE": ("ZTE", "BLADE"),
+                    "HONOR": ("HONOR",),
+                    "HUAWEI": ("HUAWEI",),
+                    "REALME": ("REALME", "RMX"),
+                }
+                # Detectar si modelo_app menciona explícitamente otra marca conocida
+                for otra_marca, tokens in alias_marcas.items():
+                    if otra_marca == m_inv:
+                        continue
+                    if any(m_app.startswith(t) or (" " + t) in m_app for t in tokens if len(t) >= 3):
+                        return True
+                return False
+
             for e in estados:
                 u = usuarios.get(e.id_usuario)
                 if u is None:
                     continue
+                eq_asig = equipos_por_emp.get(getattr(u, "id_empleado", None))
+                v_obj = vinculos.get(e.id_usuario)
+                modelo_real = (v_obj.modelo if v_obj and v_obj.modelo else None) or e.modelo
+                if eq_asig:
+                    eq_info = dict(eq_asig)
+                    eq_info["discrepancia_modelo"] = _hay_discrepancia_marca(eq_asig.get("marca"), modelo_real)
+                else:
+                    eq_info = None
                 salida.append({
                     "id": e.id_usuario,
+                    "id_empleado": getattr(u, "id_empleado", None),
                     "nombre": nombre_de(u),
                     "usuario": u.user,
                     "lat": e.lat, "lon": e.lon,
@@ -581,9 +650,10 @@ def registrar_monitoreo(app, db, Usuario, cfg=None, validador_permiso=None):
                     "gps": e.gps_activo, "red": e.red, "version": e.version_app, "modelo": e.modelo,
                     "alerta": bool(e.alerta),
                     "alerta_desde": e.alerta_desde.strftime("%Y-%m-%d %H:%M") if e.alerta_desde else None,
-                    "vinculo_modelo": vinculos[e.id_usuario].modelo if e.id_usuario in vinculos else None,
-                    "vinculado_el": (vinculos[e.id_usuario].vinculado_el.strftime("%Y-%m-%d %H:%M")
-                                     if e.id_usuario in vinculos and vinculos[e.id_usuario].vinculado_el else None),
+                    "vinculo_modelo": v_obj.modelo if v_obj else None,
+                    "vinculado_el": (v_obj.vinculado_el.strftime("%Y-%m-%d %H:%M")
+                                     if v_obj and v_obj.vinculado_el else None),
+                    "equipo_asignado": eq_info,
                 })
             salida.sort(key=lambda x: (not x["alerta"], x["estado"] != "en_linea", x["nombre"]))
             return jsonify({"success": True, "ahora": ahora.strftime("%Y-%m-%d %H:%M:%S"),

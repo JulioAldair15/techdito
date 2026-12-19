@@ -163,13 +163,25 @@ def registrar_kiosco(app, db, p):
     huella_clave = p["huella_clave"]
     usuario_web = p["usuario_web"]
     puede_supervisar = p["puede_supervisar"]
+    puede_area = p.get("puede_area") or (lambda u, cl: True)
+    puede_empleado = p.get("puede_empleado") or (lambda u, e: True)
+    claves_permitidas = p.get("claves_permitidas")
+    tiene_restriccion_area = bool(p.get("tiene_restriccion_area"))
     sin_permiso = p["sin_permiso"]
     revisar_vinculo = p["revisar_vinculo"]
     esta_cesado = p["esta_cesado"]
     marcaciones_de = p["marcaciones_de"]
     validar_orden = p["validar_orden"]
     recalcular_dia = p["recalcular_dia"]
+    anotar_sobretiempo = p.get("anotar_sobretiempo")
+    sincronizar_planilla_auto = p.get("sincronizar_planilla_auto")
     guardar_selfie = p["guardar_selfie"]
+
+    def _sup(yo, c=None, accion="ver"):
+        try:
+            return bool(puede_supervisar(yo, c, accion))
+        except TypeError:
+            return bool(puede_supervisar(yo, c))
     marcacion_a_dict = p["marcacion_a_dict"]
     jornada_a_dict = p["jornada_a_dict"]
     programacion = p["programacion"]
@@ -236,33 +248,83 @@ def registrar_kiosco(app, db, p):
         datos.update(reglas() or {})
         return datos
 
-    def usuario_kiosco():
-        """Devuelve (Kiosco, Usuario) si el pase es de un puesto activo."""
-        cab = request.headers.get("Authorization") or ""
-        token = cab[7:].strip() if cab[:7].lower() == "bearer " else ""
-        if not token:
-            return None, None
+    def _vinculo_vigente(id_usuario):
+        """Lee el vínculo activo en vinculo_dispositivo sin crear uno nuevo."""
         try:
-            datos = firmador.loads(token, max_age=int(reglas()["TOKEN_DIAS"]) * 86400)
-        except BadSignature:
-            return None, None
-        except Exception:
-            return None, None
-        try:
-            u = Usuario.query.get(int(datos.get("u")))
+            from sqlalchemy import text
+            fila = db.session.execute(text(
+                "SELECT device_id, vinculado_el FROM vinculo_dispositivo WHERE id_usuario = :u"),
+                {"u": id_usuario}).first()
+            if fila is None:
+                return None, None
+            return str(fila[0] or "").strip(), str(fila[1] or "")
         except Exception:
             db.session.rollback()
             return None, None
-        if u is None or datos.get("h") != huella_clave(u):
-            return None, None
+
+    def _device_id_req(datos=None):
+        val = ""
+        if isinstance(datos, dict):
+            val = str(datos.get("device_id") or "").strip()
+        if not val:
+            val = str(request.headers.get("X-Device-Id") or "").strip()
+        if not val:
+            val = str(request.args.get("device_id") or "").strip()
+        return val
+
+    def usuario_kiosco(datos=None):
+        """
+        Valida pase del puesto + vínculo vigente + device_id de la petición.
+        Devuelve (Kiosco, Usuario, device_id, error_response).
+        Si el supervisor soltó el celular (se borró vinculo_dispositivo) o
+        cambió el equipo, el token anterior queda invalidado al instante.
+        """
+        cab = request.headers.get("Authorization") or ""
+        token = cab[7:].strip() if cab[:7].lower() == "bearer " else ""
+        if not token:
+            return None, None, "", sin_pase()
+        try:
+            info = firmador.loads(token, max_age=int(reglas()["TOKEN_DIAS"]) * 86400)
+        except BadSignature:
+            return None, None, "", sin_pase()
+        except Exception:
+            return None, None, "", sin_pase()
+        try:
+            u = Usuario.query.get(int(info.get("u")))
+        except Exception:
+            db.session.rollback()
+            return None, None, "", sin_pase()
+        if u is None or info.get("h") != huella_clave(u):
+            return None, None, "", sin_pase()
         try:
             k = Kiosco.query.get(u.id_usuario)
         except Exception:
             db.session.rollback()
-            return None, None
+            return None, None, "", sin_pase()
         if k is None or not k.activo:
-            return None, None
-        return k, u
+            return None, None, "", sin_pase()
+
+        dev_v, vinc_el = _vinculo_vigente(u.id_usuario)
+        if not dev_v:
+            # El celular fue liberado desde la web -> token revocado
+            return None, None, "", sin_pase()
+        if info.get("d") and info.get("d") != dev_v:
+            return None, None, "", sin_pase()
+        if info.get("v") and info.get("v") != vinc_el:
+            return None, None, "", sin_pase()
+
+        enviado = _device_id_req(datos)
+        if not enviado:
+            return None, None, "", (jsonify({
+                "success": False,
+                "error": "La app no envió el identificador del celular. Actualízala.",
+            }), 400)
+        if enviado != dev_v:
+            return None, None, "", (jsonify({
+                "success": False, "estado": "otro",
+                "error": "Esta petición no vino del celular registrado para este puesto.",
+            }), 403)
+        return k, u, enviado, None
 
     def claves_areas(k):
         """Las áreas del puesto. Si no tiene nada puesto, las del valor por defecto."""
@@ -451,8 +513,14 @@ def registrar_kiosco(app, db, p):
             k.ultimo_uso = ahora
             db.session.commit()
 
+            dev_v, vinc_el = _vinculo_vigente(u.id_usuario)
             c = c_kiosco()
-            token = firmador.dumps({"u": u.id_usuario, "h": huella_clave(u)})
+            token = firmador.dumps({
+                "u": u.id_usuario,
+                "h": huella_clave(u),
+                "d": dev_v or enviado,
+                "v": vinc_el or "",
+            })
             log.info("[QUIOSCO] pase entregado al puesto %s (%s)", k.nombre, u.user)
             return jsonify({
                 "success": True, "token": token, "es_kiosco": True,
@@ -472,9 +540,9 @@ def registrar_kiosco(app, db, p):
     @app.route("/api/movil/asistencia/kiosco/empleados", methods=["GET"])
     def kiosco_empleados():
         """La lista del puesto, con lo que a cada uno le toca marcar ahora."""
-        k, u = usuario_kiosco()
-        if k is None:
-            return sin_pase()
+        k, u, _dev, err = usuario_kiosco()
+        if err is not None:
+            return err
         if not listo():
             return jsonify({"success": False, "error": "El servidor no tiene listas las tablas."}), 503
         try:
@@ -503,30 +571,16 @@ def registrar_kiosco(app, db, p):
         foto. Queda con metodo KIOSCO y la bandera "kiosco": a la vista, nunca
         disfrazada de marcación hecha con huella propia.
         """
-        k, u = usuario_kiosco()
-        if k is None:
-            return sin_pase()
+        datos = request.get_json(silent=True) or {}
+        k, u, enviado, err = usuario_kiosco(datos)
+        if err is not None:
+            return err
         if not listo():
             return jsonify({"success": False, "error": "El servidor no tiene listas las tablas."}), 503
         try:
-            datos = request.get_json(silent=True) or {}
             c = c_kiosco()
             ahora = ahora_lima()
             fecha = ahora.date()
-
-            enviado = str(datos.get("device_id") or "").strip()
-            estado_v, _modelo = revisar_vinculo(u.id_usuario, enviado, datos.get("modelo"))
-            if estado_v == "otro":
-                return jsonify({"success": False, "estado": "otro",
-                                "error": "Esta marcación no vino del celular registrado para este puesto."}), 403
-            if estado_v == "falta":
-                return jsonify({"success": False,
-                                "error": "La app no envio el identificador del celular. "
-                                         "Actualizala."}), 400
-            if estado_v == "error":
-                return jsonify({"success": False,
-                                "error": "No se pudo comprobar el celular del puesto. "
-                                         "Intenta de nuevo."}), 503
 
             # --- el empleado tiene que ser de este puesto ---------------------
             try:
@@ -634,7 +688,11 @@ def registrar_kiosco(app, db, p):
                     fh_disp = None
 
             ruta_selfie = guardar_selfie(emp.id_empleado, fecha, tipo, selfie_b64) if selfie_b64 else None
-            if selfie_b64 and not ruta_selfie:
+            if not ruta_selfie and int(c["KIOSCO_EXIGE_SELFIE"]):
+                return jsonify({"success": False, "falta_foto": True,
+                                "error": "La foto no es válida o está dañada. Tómala nuevamente: "
+                                         "en este puesto la foto es obligatoria."}), 400
+            if not ruta_selfie and "sin_selfie" not in banderas:
                 banderas.append("sin_selfie")
 
             nota = str(datos.get("nota"))[:255] if datos.get("nota") else None
@@ -658,6 +716,10 @@ def registrar_kiosco(app, db, p):
             fila.intentos = 0
             k.ultimo_uso = ahora
             j = recalcular_dia(emp, fecha, c)
+            if sincronizar_planilla_auto is not None:
+                sincronizar_planilla_auto(emp, fecha, j)
+            if tipo == "SALIDA" and j.minutos_sobretiempo and anotar_sobretiempo is not None:
+                anotar_sobretiempo(emp, fecha, j.minutos_sobretiempo, marca.id, c)
             db.session.commit()
 
             marcas = marcaciones_de(emp.id_empleado, fecha)
@@ -688,13 +750,13 @@ def registrar_kiosco(app, db, p):
         El empleado cambia su PIN en el propio puesto. Esto es lo que hace que
         el PIN sea SUYO: después de este paso, Recursos Humanos ya no lo sabe.
         """
-        k, u = usuario_kiosco()
-        if k is None:
-            return sin_pase()
+        datos = request.get_json(silent=True) or {}
+        k, u, _dev, err = usuario_kiosco(datos)
+        if err is not None:
+            return err
         if not listo():
             return jsonify({"success": False, "error": "El servidor no tiene listas las tablas."}), 503
         try:
-            datos = request.get_json(silent=True) or {}
             c = c_kiosco()
             ahora = ahora_lima()
             fecha = ahora.date()
@@ -727,6 +789,14 @@ def registrar_kiosco(app, db, p):
                                              % int(c["PIN_BLOQUEO_MIN"])}), 429
                 return jsonify({"success": False,
                                 "error": "El PIN actual no es correcto. Te quedan %d intento(s)." % quedan}), 401
+
+            # Modo solo verificación: la app comprueba que el PIN temporal es
+            # auténtico ANTES de mostrar la pantalla "Crea tu PIN".
+            if bool(datos.get("solo_verificar")):
+                fila.intentos = 0
+                db.session.commit()
+                return jsonify({"success": True, "valido": True,
+                                "debe_cambiar": bool(fila.debe_cambiar)}), 200
 
             nuevo = str(datos.get("pin_nuevo") or "").strip()
             bien, motivo = pin_forma_ok(nuevo, int(c["PIN_LARGO"]))
@@ -772,13 +842,13 @@ def registrar_kiosco(app, db, p):
         Con "consultar": true no crea nada, solo responde qué le ofrece el
         sistema. Así el trabajador ve el trato ANTES de aceptarlo.
         """
-        k, u = usuario_kiosco()
-        if k is None:
-            return sin_pase()
+        datos = request.get_json(silent=True) or {}
+        k, u, _dev, err = usuario_kiosco(datos)
+        if err is not None:
+            return err
         if not listo():
             return jsonify({"success": False, "error": "El servidor no tiene listas las tablas."}), 503
         try:
-            datos = request.get_json(silent=True) or {}
             c = c_kiosco()
             ahora = ahora_lima()
             fecha = ahora.date()
@@ -916,16 +986,20 @@ def registrar_kiosco(app, db, p):
 
             # --- crearlo de verdad ---------------------------------------------
             quiere_compensar = bool(datos.get("compensar"))
-            compensar = opcion["minutos_compensables"] if quiere_compensar else 0
+            compensar_solicitado = opcion["minutos_compensables"] if quiere_compensar else 0
             estado = "SOLICITADO"
-            if compensar >= pedidos and opcion["automatico"]:
+            if compensar_solicitado >= pedidos and opcion["automatico"]:
                 estado = "APROBADO"     # le alcanzó el saldo y la política lo permite
+            # Solo se graba en minutos_compensados lo realmente descontado en
+            # banco_horas (estado == APROBADO). Si queda SOLICITADO debe ser 0
+            # para evitar devoluciones falsas o cobros omitidos en RRHH.
+            compensar = compensar_solicitado if estado == "APROBADO" else 0
 
             pz = Permiso(
                 id_empleado=emp.id_empleado, tipo=tipo, desde=desde, hasta=hasta,
                 con_goce=bool(datos.get("con_goce", True)),
                 minutos_compensados=compensar,
-                estado_planilla=("DC" if compensar >= pedidos else None),
+                estado_planilla=("DC" if (estado == "APROBADO" and compensar >= pedidos) else None),
                 motivo=(str(datos.get("motivo"))[:255] if datos.get("motivo") else None),
                 estado=estado, origen="KIOSCO",
                 solicitado_por=u.id_usuario, solicitado_el=ahora,
@@ -935,18 +1009,25 @@ def registrar_kiosco(app, db, p):
             db.session.add(pz)
             db.session.flush()
 
-            if compensar and estado == "APROBADO":
-                db.session.add(BancoHoras(
-                    id_empleado=emp.id_empleado, fecha=desde.date(), minutos=-compensar,
-                    tipo="COMPENSACION", estado="RATIFICADO", id_permiso=pz.id,
-                    registrado_por=u.id_usuario, registrado_el=ahora,
-                    nota="Compensado desde el puesto de marcación"))
+            if estado == "APROBADO":
+                if compensar:
+                    db.session.add(BancoHoras(
+                        id_empleado=emp.id_empleado, fecha=desde.date(), minutos=-compensar,
+                        tipo="COMPENSACION", estado="RATIFICADO", id_permiso=pz.id,
+                        registrado_por=u.id_usuario, registrado_el=ahora,
+                        ratificado_por=u.id_usuario, ratificado_el=ahora,
+                        nota="Compensado desde el puesto de marcación"))
+                db.session.flush()
+                j_p = recalcular_dia(emp, fecha, c)
+                if sincronizar_planilla_auto is not None:
+                    sincronizar_planilla_auto(emp, fecha, j_p)
 
             fila.ultimo_uso = ahora
             fila.intentos = 0
             k.ultimo_uso = ahora
             db.session.commit()
 
+            det_post = saldo_detalle(emp.id_empleado, fecha)
             log.info("[QUIOSCO] %s pidió %s (%s min, %s compensados) en el puesto %s",
                      emp.id_empleado, tipo, pedidos, compensar, k.nombre)
             return jsonify({
@@ -954,13 +1035,13 @@ def registrar_kiosco(app, db, p):
                 "minutos_pedidos": pedidos,
                 "minutos_compensados": compensar,
                 "minutos_a_rrhh": max(0, pedidos - compensar),
-                "saldo_minutos": saldo_minutos(emp.id_empleado, fecha),
-                "debe_minutos": det["debe_minutos"],
-                "debe_texto": det["debe_texto"],
+                "saldo_minutos": det_post["saldo_minutos"],
+                "debe_minutos": det_post["debe_minutos"],
+                "debe_texto": det_post["debe_texto"],
                 "mensaje": (pz.respuesta or
                             ("Tu solicitud quedó registrada. Recursos Humanos la revisará."
                              + (" Si te la aprueban a cuenta, quedas debiendo %s."
-                                % texto_minutos(max(0, pedidos - compensar))
+                                % texto_minutos(max(0, pedidos - compensar_solicitado))
                                 if opcion.get("puede_deber") else ""))),
             }), 200
         except (TypeError, ValueError):
@@ -980,7 +1061,7 @@ def registrar_kiosco(app, db, p):
         yo = usuario_web()
         if yo is None:
             return jsonify({"success": False, "error": "Sesión expirada. Inicia sesión nuevamente."}), 401
-        if not puede_supervisar(yo, reglas()):
+        if not _sup(yo, reglas(), "ver"):
             return sin_permiso()
         if not listo():
             return jsonify({"success": False, "error": "El servidor no tiene listas las tablas."}), 503
@@ -988,9 +1069,17 @@ def registrar_kiosco(app, db, p):
             ahora = ahora_lima()
             fecha = ahora.date()
             clave = str(request.args.get("area") or "").strip().lower()
-            claves = [clave] if clave else [x.strip().lower() for x
-                                            in str(c_kiosco()["KIOSCO_AREAS"] or "").split(",")
-                                            if x.strip()]
+            if clave and not puede_area(yo, clave):
+                return sin_permiso()
+            if clave:
+                claves = [clave]
+            else:
+                defecto = [x.strip().lower() for x
+                           in str(c_kiosco()["KIOSCO_AREAS"] or "").split(",")
+                           if x.strip()]
+                claves = [x for x in defecto if puede_area(yo, x)]
+                if not claves and claves_permitidas is not None:
+                    claves = list(claves_permitidas(yo))
             vistos = {}
             for cl in claves:
                 ca = cfg_area(cl)
@@ -1030,7 +1119,7 @@ def registrar_kiosco(app, db, p):
         yo = usuario_web()
         if yo is None:
             return jsonify({"success": False, "error": "Sesión expirada. Inicia sesión nuevamente."}), 401
-        if not puede_supervisar(yo, reglas()):
+        if not _sup(yo, reglas(), "gestionar"):
             return sin_permiso()
         if not listo():
             return jsonify({"success": False, "error": "El servidor no tiene listas las tablas."}), 503
@@ -1040,6 +1129,8 @@ def registrar_kiosco(app, db, p):
             emp = Empleado.query.get(int(datos.get("id_empleado") or 0))
             if emp is None:
                 return jsonify({"success": False, "error": "No se encontró al empleado."}), 404
+            if not puede_empleado(yo, emp):
+                return sin_permiso()
             c = c_kiosco()
             ahora = ahora_lima()
             fila = pin_de(emp.id_empleado)
@@ -1100,18 +1191,21 @@ def registrar_kiosco(app, db, p):
         yo = usuario_web()
         if yo is None:
             return jsonify({"success": False, "error": "Sesión expirada. Inicia sesión nuevamente."}), 401
-        if not puede_supervisar(yo, reglas()):
+        if not _sup(yo, reglas(), "ver"):
             return sin_permiso()
         if not listo():
             return jsonify({"success": False, "error": "El servidor no tiene listas las tablas."}), 503
         try:
             lista = []
             for k in Kiosco.query.all():
+                areas_k = claves_areas(k)
+                if tiene_restriccion_area and areas_k and not any(puede_area(yo, a) for a in areas_k):
+                    continue
                 u = Usuario.query.get(k.id_usuario)
                 lista.append({
                     "id_usuario": int(k.id_usuario),
                     "user": getattr(u, "user", None),
-                    "nombre": k.nombre, "areas": claves_areas(k),
+                    "nombre": k.nombre, "areas": areas_k,
                     "activo": bool(k.activo),
                     "device_id": (k.device_id[-6:] if k.device_id else None),
                     "ultimo_uso": k.ultimo_uso.strftime("%Y-%m-%d %H:%M") if k.ultimo_uso else None,
@@ -1133,7 +1227,7 @@ def registrar_kiosco(app, db, p):
         yo = usuario_web()
         if yo is None:
             return jsonify({"success": False, "error": "Sesión expirada. Inicia sesión nuevamente."}), 401
-        if not puede_supervisar(yo, reglas()):
+        if not _sup(yo, reglas(), "gestionar"):
             return sin_permiso()
         if not listo():
             return jsonify({"success": False, "error": "El servidor no tiene listas las tablas."}), 503
@@ -1152,6 +1246,10 @@ def registrar_kiosco(app, db, p):
 
             ahora = ahora_lima()
             k = Kiosco.query.get(u.id_usuario)
+            if k is not None and tiene_restriccion_area:
+                areas_existentes = claves_areas(k)
+                if areas_existentes and not all(puede_area(yo, a) for a in areas_existentes):
+                    return sin_permiso()
             if datos.get("soltar_celular"):
                 if k is None:
                     return jsonify({"success": False, "error": "Ese puesto no está registrado."}), 404
@@ -1169,6 +1267,21 @@ def registrar_kiosco(app, db, p):
                                 "mensaje": "Celular liberado. El próximo equipo que inicie sesión "
                                            "con esa cuenta queda registrado como el puesto."}), 200
 
+            nuevas_areas_val = None
+            if datos.get("areas") is not None:
+                crudo = datos.get("areas")
+                if isinstance(crudo, (list, tuple)):
+                    crudo = ",".join(str(x) for x in crudo)
+                nuevas_areas_val = [x.strip().lower() for x in str(crudo).split(",")
+                                    if x.strip() and cfg_area(x.strip().lower())]
+            areas_objetivo = (nuevas_areas_val if nuevas_areas_val
+                              else [x.strip().lower() for x
+                                    in str(c_kiosco()["KIOSCO_AREAS"] or "").split(",")
+                                    if x.strip()])
+            if tiene_restriccion_area and areas_objetivo:
+                if not all(puede_area(yo, a) for a in areas_objetivo):
+                    return sin_permiso()
+
             if k is None:
                 k = Kiosco(id_usuario=u.id_usuario, creado_por=yo.id_usuario, creado_el=ahora)
                 db.session.add(k)
@@ -1176,13 +1289,8 @@ def registrar_kiosco(app, db, p):
                 k.nombre = (str(datos.get("nombre")).strip() or "Puesto de marcación")[:100]
             if not k.nombre:
                 k.nombre = "Puesto de marcación"
-            if datos.get("areas") is not None:
-                crudo = datos.get("areas")
-                if isinstance(crudo, (list, tuple)):
-                    crudo = ",".join(str(x) for x in crudo)
-                validas = [x.strip().lower() for x in str(crudo).split(",")
-                           if x.strip() and cfg_area(x.strip().lower())]
-                k.areas = (",".join(validas))[:255]
+            if nuevas_areas_val is not None:
+                k.areas = (",".join(nuevas_areas_val))[:255]
             if datos.get("activo") is not None:
                 k.activo = bool(datos.get("activo"))
             db.session.commit()

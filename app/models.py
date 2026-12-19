@@ -1,5 +1,155 @@
 from app import db
 from datetime import datetime
+import unicodedata
+
+
+_PARTICULAS_APELLIDO = frozenset({
+    'DE', 'DEL', 'LA', 'LAS', 'LOS', 'SAN', 'SANTA', 'VDA', 'VDA.', 'VIUDA',
+    'MC', 'MAC', 'VAN', 'VON', 'DA', 'DI', 'DO', 'DOS', 'Y', 'E',
+})
+
+_PARTICULAS_CASADA = frozenset({'DE', 'VDA', 'VDA.', 'VIUDA'})
+
+_NOMBRES_PILA_COMUNES = frozenset({
+    'JUAN', 'JOSE', 'LUIS', 'CARLOS', 'JULIO', 'JORGE', 'VICTOR', 'ROBERTO',
+    'CESAR', 'JESUS', 'ALDAIR', 'KEVIN', 'BRAYAN', 'BRYAN', 'DIEGO', 'RENZO',
+    'EDGAR', 'OSCAR', 'CRISTIAN', 'CHRISTIAN', 'MARIA', 'ROSA', 'ANA', 'CARMEN',
+    'LUZ', 'FLOR', 'RUTH', 'DIANA', 'CLAUDIA', 'MILAGROS', 'LEYSER', 'OSMAN',
+    'EDINSON', 'YERSON', 'JEFERSON', 'JEFFERSON', 'ERIKA', 'EVA', 'MARIBEL',
+    'JAIME', 'RAUL', 'JERRY', 'DANTE', 'ADRIANA', 'ISABEL', 'LILY', 'JANINA',
+    'ELENA', 'PATRICIA', 'SANDRA', 'MONICA', 'VERONICA', 'KAREN', 'KATHERINE',
+    'FIORELLA', 'STEPHANIE', 'ESTEFANY', 'JESSICA', 'YESENIA', 'YESSENIA',
+    'PAOLA', 'KARLA', 'CARLA', 'SOFIA', 'LUCIA', 'VALERIA', 'ANDREA', 'NATALIA',
+    'VANESSA', 'CYNTHIA', 'CINTHIA', 'MELISSA', 'BRENDA', 'LESLIE', 'MAYRA',
+    'SILVIA', 'SONIA', 'GLADYS', 'ELIZABETH', 'NANCY', 'NORMA', 'OLGA',
+    'SUSANA', 'TERESA', 'BEATRIZ', 'CECILIA', 'ROCIO', 'MARTHA', 'MARTA',
+    'ESTHER', 'YOLANDA', 'MIRIAM', 'MYRIAM', 'LILIANA', 'LOURDES', 'MERCEDES',
+    'JENNY', 'JHON', 'JOHN', 'JHONATAN', 'JONATHAN', 'JHONNY', 'JOHNNY',
+    'ALEX', 'ALEXANDER', 'ALEXIS', 'ANTHONY', 'ANTONY', 'BRUNO', 'DANIEL',
+    'DAVID', 'DENNIS', 'EDUARDO', 'EDWIN', 'ELMER', 'ENRIQUE', 'ERICK', 'ERIC',
+    'ERNESTO', 'FABIAN', 'FELIPE', 'FELIX', 'FRANK', 'FREDDY', 'GABRIEL',
+    'GONZALO', 'GUSTAVO', 'HECTOR', 'HENRY', 'HERNAN', 'HUGO', 'IVAN', 'JAVIER',
+    'JEAN', 'JOEL', 'JORDAN', 'JOSUE', 'JUNIOR', 'KENNETH', 'LEONARDO', 'MARCO',
+    'MARIO', 'MAURICIO', 'MAX', 'MILTON', 'MOISES', 'NELSON', 'OMAR', 'ORLANDO',
+    'PAUL', 'PERCY', 'PIERO', 'RAFAEL', 'RICARDO', 'RICHARD', 'RODRIGO', 'ROGER',
+    'ROLANDO', 'RONALD', 'RUBEN', 'SAMUEL', 'SERGIO', 'ULISES', 'WALTER',
+    'WILFREDO', 'WILLIAM', 'WILMER', 'WILSON', 'YAIR', 'ZULEMA', 'NAZIA',
+    'AMEHINO', 'LUCIO', 'BERNARDO', 'HIPOLITO', 'GIANCARLO', 'GIANFRANCO',
+    'PIERINA', 'ANGIE', 'ANALI', 'ANALY', 'KELLY', 'KELY', 'DEYSI', 'DAISY',
+    'NOEMI', 'JUDITH', 'ESTEFANIA', 'ABIGAIL', 'CAMILA', 'ALESSANDRA',
+})
+
+
+def _norm_token(tok):
+    t = unicodedata.normalize('NFKD', str(tok or '').strip().upper())
+    return ''.join(c for c in t if not unicodedata.combining(c))
+
+
+def separar_apellidos_nombres_peru(texto):
+    """
+    Divide un nombre completo peruano en (apellidos, nombres, revisar, motivo).
+    Maneja partículas compuestas (DE, DEL, LA, LAS, LOS, SAN, SANTA, VDA.) y
+    detecta filas guardadas al revés como 'NOMBRES APELLIDOS'.
+    """
+    limpio = ' '.join(str(texto or '').strip().split())
+    if not limpio:
+        return '', '', True, 'Texto vacío'
+
+    # Si viene con coma explícita: "APELLIDOS, NOMBRES"
+    if ',' in limpio:
+        p1, p2 = [p.strip() for p in limpio.split(',', 1)]
+        if p1 and p2:
+            return p1, p2, False, ''
+
+    tokens = limpio.split(' ')
+    norm = [_norm_token(t) for t in tokens]
+    n = len(tokens)
+
+    if n == 1:
+        return '', tokens[0], True, 'Solo 1 palabra'
+    if n == 2:
+        # Si la primera palabra parece nombre de pila, marcar para revisión
+        if norm[0] in _NOMBRES_PILA_COMUNES and norm[1] not in _NOMBRES_PILA_COMUNES:
+            return tokens[1], tokens[0], True, 'Solo 2 palabras (posible orden invertido)'
+        return tokens[0], tokens[1], True, 'Solo 2 palabras'
+
+    # Detectar orden invertido: empieza por nombre común y NO termina en nombre común
+    primero_es_nombre = norm[0] in _NOMBRES_PILA_COMUNES
+    ultimo_es_nombre = norm[-1] in _NOMBRES_PILA_COMUNES
+    if primero_es_nombre and not ultimo_es_nombre:
+        # Extraer los 2 apellidos desde el final respetando partículas precedentes
+        idx = n - 1
+        apellidos_rev = []
+        for _ in range(2):
+            if idx < 0:
+                break
+            bloque = [tokens[idx]]
+            idx -= 1
+            while idx >= 0 and norm[idx] in _PARTICULAS_APELLIDO:
+                bloque.insert(0, tokens[idx])
+                idx -= 1
+            apellidos_rev.insert(0, ' '.join(bloque))
+        nombres_izq = tokens[:idx + 1]
+        if nombres_izq:
+            return ' '.join(apellidos_rev), ' '.join(nombres_izq), True, 'Posible orden invertido (Nombres Apellidos)'
+
+    # Orden estándar peruano: APELLIDOS NOMBRES
+    i = 0
+    tuvo_particula = False
+
+    def _consumir_un_apellido(pos):
+        nonlocal tuvo_particula
+        start = pos
+        while pos < n and norm[pos] in _PARTICULAS_APELLIDO:
+            tuvo_particula = True
+            pos += 1
+        if pos < n:
+            pos += 1
+        return pos
+
+    # Apellido paterno
+    i = _consumir_un_apellido(i)
+    # Apellido materno (si queda suficiente texto para al menos 1 nombre)
+    if i < n - 1:
+        i = _consumir_un_apellido(i)
+        # Apellido de casada opcional: "... DE <APELLIDO_ESPOSO> <NOMBRES>"
+        if i < n - 2 and norm[i] in _PARTICULAS_CASADA:
+            pos_casada = _consumir_un_apellido(i)
+            if pos_casada < n:
+                tuvo_particula = True
+                i = pos_casada
+
+    ap_tokens = tokens[:i]
+    nm_tokens = tokens[i:]
+
+    if not nm_tokens:
+        # Fallback seguro: dejar al menos la última palabra como nombre
+        ap_tokens = tokens[:-1]
+        nm_tokens = tokens[-1:]
+        return ' '.join(ap_tokens), ' '.join(nm_tokens), True, 'Apellido compuesto largo (verificar)'
+
+    motivos = []
+    if tuvo_particula:
+        motivos.append('Apellido compuesto con partícula')
+    if len(nm_tokens) >= 3:
+        motivos.append('3 o más palabras en nombres')
+    if any(t in _PARTICULAS_APELLIDO for t in norm[i:]):
+        motivos.append('Partícula en nombres (posible apellido compuesto)')
+
+    return ' '.join(ap_tokens), ' '.join(nm_tokens), bool(motivos), '; '.join(motivos)
+
+
+def expr_nombre_empleado(model=None):
+    """Expresión SQL (MySQL) equivalente a Empleado.nombre_completo ('APELLIDOS NOMBRES')."""
+    from sqlalchemy import case, func
+    cls = model or Empleado
+    ap = func.trim(func.coalesce(cls.apellidos, ''))
+    nm = func.trim(func.coalesce(cls.nombres, ''))
+    return case(
+        (ap != '', func.trim(func.concat(ap, ' ', nm))),
+        else_=nm,
+    )
+
 
 class Empleado(db.Model):
     __tablename__ = 'empleado'
@@ -10,6 +160,19 @@ class Empleado(db.Model):
     cargo = db.Column(db.String(250), nullable=True)
     area = db.Column(db.String(250), nullable=True)
     cod_ope = db.Column(db.String(250), nullable=True)
+
+    @property
+    def nombre_completo(self):
+        """Devuelve siempre 'APELLIDOS NOMBRES' si apellidos está poblado; si no (legado), devuelve nombres."""
+        ap = (self.apellidos or '').strip()
+        nm = (self.nombres or '').strip()
+        if ap and nm:
+            return f"{ap} {nm}"
+        return ap or nm
+
+    @classmethod
+    def expr_nombre_completo(cls):
+        return expr_nombre_empleado(cls)
 
     fecha_nacimiento = db.Column(db.Date)
     sexo = db.Column(db.String(50))
@@ -376,6 +539,32 @@ class Remuneracion(db.Model):
 
 
 # =========================
+# 🏛️ PERFIL DE PLANILLA / PENSIÓN (AFP / ONP / RENTA 5TA)
+# =========================
+class EmpleadoPlanillaPerfil(db.Model):
+    __tablename__ = 'empleado_planilla_perfil'
+
+    id = db.Column(db.Integer, primary_key=True)
+    empleado_id = db.Column(db.Integer, unique=True, nullable=False, index=True)
+
+    # ONP | AFP_INTEGRA | AFP_PRIMA | AFP_PROFUTURO | AFP_HABITAT | SIN_REGIMEN
+    regimen_pension = db.Column(db.String(30), nullable=False, default='ONP')
+    # MIXTA (sobre saldo -> comisión flujo 0%) | FLUJO (sobre remuneración)
+    tipo_comision = db.Column(db.String(15), nullable=False, default='MIXTA')
+    cuspp = db.Column(db.String(25), nullable=True)
+    exonerado_seguro_afp = db.Column(db.Boolean, nullable=False, default=False)
+    tiene_asignacion_familiar = db.Column(db.Boolean, nullable=False, default=False)
+    aplica_renta_5ta = db.Column(db.Boolean, nullable=False, default=True)
+    # AUTO (Administrativo o con marcación -> OFICINA; resto -> CAMPO) | OFICINA | CAMPO
+    modalidad_asistencia = db.Column(db.String(15), nullable=False, default='AUTO')
+    eps_mensual = db.Column(db.Numeric(10, 2), nullable=False, default=0)
+    retencion_judicial_pct = db.Column(db.Numeric(5, 2), nullable=False, default=0)
+    retencion_judicial_fija = db.Column(db.Numeric(10, 2), nullable=False, default=0)
+    observacion = db.Column(db.String(255), nullable=True)
+    actualizado_en = db.Column(db.DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+
+
+# =========================
 # 🧮 DESCUENTOS
 # =========================
 class Descuento(db.Model):
@@ -585,10 +774,10 @@ class MovimientoDetalle(db.Model):
     id_salida = db.Column(db.Integer, db.ForeignKey('salidas.id_salida'), nullable=True)
     id_lote_origen = db.Column(db.Integer, db.ForeignKey('movimientos_detalle.id_movimiento'), nullable=True)
 
+    observaciones = db.Column(db.Text, nullable=True)
+    
     tipo_movimiento = db.Column(db.String(20), nullable=False)
     cantidad = db.Column(db.Numeric(10, 2), nullable=False)
-
-    observaciones = db.Column(db.Text, nullable=True)
 
     precio_unitario = db.Column(db.Numeric(10, 2), nullable=True) 
     estado = db.Column(db.String(20), default='ACTIVO')
@@ -638,10 +827,11 @@ class MatrizValidacion(db.Model):
     nueva_obs = db.Column(db.String(100), nullable=True)
     nuevo_obs2 = db.Column(db.String(100), nullable=True)
     nuevo_med = db.Column(db.String(50), nullable=True)
+
     urbanizacion = db.Column(db.String(150), nullable=True)
     calle        = db.Column(db.String(200), nullable=True)
     nromuni      = db.Column(db.String(50),  nullable=True)
-    
+
     latitud  = db.Column(db.Numeric(10, 8), nullable=True)
     longitud = db.Column(db.Numeric(11, 8), nullable=True)
     este     = db.Column(db.Numeric(12, 4), nullable=True)   
@@ -650,12 +840,14 @@ class MatrizValidacion(db.Model):
     fecha_lectura = db.Column(db.Date, nullable=True, index=True)   # feclec convertido a fecha real
     id_empleado   = db.Column(db.Integer, db.ForeignKey('empleado.id_empleado'), nullable=True)
 
+
 class OperadorAlias(db.Model):
     """Cómo viene escrito un operario en el CSV de lecturas -> su empleado (lo confirma el supervisor)."""
     __tablename__ = 'operador_alias'
     clave = db.Column(db.String(190), primary_key=True)    # palabras normalizadas y ordenadas
     id_empleado = db.Column(db.Integer, nullable=False, index=True)
     fecha_registro = db.Column(db.DateTime, default=datetime.utcnow)
+
 
 class CoordenadaManual(db.Model):
     """Ubicacion de un suministro fijada a mano por el supervisor en el mapa de Rutas.
@@ -747,6 +939,7 @@ class Carta(db.Model):
             "estado": self.estado,
             "ruta_pdf": self.ruta_pdf
         }
+    
 
 
 class Produccion(db.Model):
@@ -843,6 +1036,7 @@ class BitacoraAlmacen(db.Model):
     __table_args__ = (
         db.Index('idx_bit_entidad_reg', 'entidad', 'id_registro'),
     )
+
 
 class Digitacion(db.Model):
 
