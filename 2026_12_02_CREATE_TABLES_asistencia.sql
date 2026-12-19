@@ -244,8 +244,9 @@ CREATE TABLE IF NOT EXISTS llave_biometrica (
 -- supuestos: revísalos antes de poner esto en producción.
 -- =============================================================================
 INSERT INTO asistencia_config (clave, valor, descripcion, actualizado_en) VALUES
-  ('TOLERANCIA_INGRESO_MIN',   '5',    'Minutos de gracia al ingreso antes de contar tardanza', NOW()),
+  ('TOLERANCIA_INGRESO_MIN',   '10',   'Minutos de gracia al ingreso antes de contar tardanza', NOW()),
   ('TOLERANCIA_SALIDA_MIN',    '5',    'Minutos antes de la hora de salida que no cuentan como salida temprana', NOW()),
+  ('TOLERANCIA_REFRIGERIO_MIN','10',   'Minutos de gracia sobre el refrigerio programado antes de sumar exceso a tardanza', NOW()),
   ('SOBRETIEMPO_MINIMO_MIN',   '15',   'Sobretiempo menor a esto no se registra', NOW()),
   ('SOBRETIEMPO_REQUIERE_OK',  '1',    '1 = el sobretiempo entra al banco solo cuando el supervisor lo ratifica', NOW()),
   ('REFRIGERIO_MIN',           '60',   'Minutos de refrigerio cuando el horario no los indica', NOW()),
