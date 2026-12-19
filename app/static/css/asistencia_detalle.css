@@ -1,0 +1,653 @@
+/* ==========================================================================
+ * ASISTENCIAS — DETALLE DIARIO (Rediseño Armónico y Compacto)
+ * Aplica de forma uniforme a las 9 áreas (.as-detalle-sec) siguiendo la línea
+ * visual de Gestión de Empleados, Planilla y Control de Asistencia.
+ * ========================================================================== */
+
+.as-detalle-sec .as-det-wrap {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    padding: 4px 2px 16px;
+    color: #0f172a;
+}
+
+/* 1. Cabecera armónica con ícono degradado, título VISIBLE y chip de periodo */
+.as-detalle-sec .as-det-cab.smart-page-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    flex-wrap: wrap;
+    background: #ffffff;
+    border: 1px solid #e2e8f0;
+    border-radius: 14px;
+    padding: 12px 16px;
+    margin: 0 !important;
+    box-shadow: 0 1px 3px rgba(15, 23, 42, 0.04);
+}
+
+.as-detalle-sec .as-det-cab-izq {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    min-width: 240px;
+    flex: 1;
+}
+
+.as-detalle-sec .as-det-logo {
+    width: 42px;
+    height: 42px;
+    border-radius: 11px;
+    background: linear-gradient(135deg, #0891b2, #2563eb);
+    color: #ffffff;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 1.08rem;
+    flex-shrink: 0;
+    box-shadow: 0 5px 14px rgba(8, 145, 178, 0.24);
+}
+
+.as-detalle-sec .as-det-tit {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    min-width: 0;
+}
+
+.as-detalle-sec .as-det-tit-fila {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 8px 10px;
+}
+
+/* Anula regla heredada `#recaudacion h2 ... { display: none }` y armoniza con `#asistencias .as-cab h2` */
+.section.as-detalle-sec .as-det-tit h2.as-det-h2 {
+    display: block !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    border: none !important;
+    font-size: 1.2rem !important;
+    font-weight: 700 !important;
+    letter-spacing: normal !important;
+    color: #0f172a !important;
+    line-height: 1.2 !important;
+}
+
+.as-detalle-sec .as-det-tit p {
+    margin: 0;
+    font-size: 0.77rem;
+    color: #64748b;
+    line-height: 1.3;
+}
+
+.as-detalle-sec .as-det-cab-der {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+}
+
+.as-detalle-sec .as-det-cab-der .as-btn,
+.as-detalle-sec .as-det-cab-der .smart-btn-volver,
+.as-detalle-sec .as-det-cab-der .smart-btn-leyenda,
+.as-detalle-sec .as-det-cab-der .as-btn-guardar-top {
+    margin: 0 !important;
+    height: 36px !important;
+    padding: 0 14px !important;
+    line-height: 1 !important;
+    box-sizing: border-box !important;
+    vertical-align: middle !important;
+}
+
+/* Chip de periodo integrado dentro de la cabecera (ya no ocupa toda una fila aparte) */
+.as-detalle-sec .as-periodo-slot {
+    display: inline-flex;
+    align-items: center;
+}
+
+.as-detalle-sec .as-periodo-slot .asis-periodo-banner {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    margin: 0 !important;
+    padding: 3px 10px !important;
+    border-radius: 999px !important;
+    font-size: 0.72rem !important;
+    font-weight: 600 !important;
+    line-height: 1.35 !important;
+    width: auto !important;
+}
+
+.as-detalle-sec .as-periodo-slot .asis-periodo-banner.abierto {
+    background: #ecfdf5 !important;
+    border: 1px solid #a7f3d0 !important;
+    color: #065f46 !important;
+}
+
+.as-detalle-sec .as-periodo-slot .asis-periodo-banner.reabierto {
+    background: #fffbeb !important;
+    border: 1px solid #fde68a !important;
+    color: #92400e !important;
+}
+
+.as-detalle-sec .as-periodo-slot .asis-periodo-banner.cerrado {
+    background: #fef2f2 !important;
+    border: 1px solid #fecaca !important;
+    color: #991b1b !important;
+}
+
+/* 2. Tarjeta unificada de Navegación + Tira Semanal + Buscador + Resumen del día */
+.as-detalle-sec .as-det-toolbar {
+    padding: 0;
+    overflow: hidden;
+}
+
+.as-detalle-sec .as-det-toolbar .as-fecha-bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 10px 14px;
+    padding: 10px 14px;
+    background: #ffffff;
+    border: none;
+    box-shadow: none;
+    border-radius: 0;
+}
+
+.as-detalle-sec .as-nav-btn,
+.as-detalle-sec .as-nav-hoy,
+.as-detalle-sec .as-fecha-input,
+.as-detalle-sec .as-buscar-dia {
+    height: 34px !important;
+}
+
+.as-detalle-sec .as-nav-btn {
+    width: 34px !important;
+}
+
+.as-detalle-sec .as-sem-chip {
+    min-width: 42px !important;
+    height: 36px !important;
+    padding: 0 5px !important;
+    border-radius: 8px !important;
+}
+
+.as-detalle-sec .as-buscar-dia {
+    min-width: 220px;
+    flex: 0 1 260px;
+}
+
+/* Resumen del día integrado como sub-barra sutil */
+.as-detalle-sec .as-contexto-slot .asis-contexto {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 8px 12px;
+    margin: 0 !important;
+    padding: 7px 14px !important;
+    background: #f8fafc !important;
+    border: none !important;
+    border-top: 1px solid #e2e8f0 !important;
+    border-radius: 0 !important;
+    box-shadow: none !important;
+}
+
+.as-detalle-sec .asis-contexto-fecha {
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    font-size: 0.82rem;
+    font-weight: 700;
+    color: #0f172a;
+}
+
+.as-detalle-sec .asis-contexto-fecha .acf-icono {
+    color: #0891b2;
+    font-size: 0.88rem;
+}
+
+.as-detalle-sec .asis-contexto-datos {
+    display: inline-flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 6px;
+}
+
+.as-detalle-sec .asis-contexto .asis-chip {
+    padding: 3px 9px !important;
+    font-size: 0.72rem !important;
+    border-radius: 999px !important;
+}
+
+/* 3. Tabla compacta de alta densidad (~42px por fila) */
+.as-detalle-sec .as-tabla-card {
+    overflow: hidden;
+    display: flex;
+    flex-direction: column;
+}
+
+.as-detalle-sec .smart-table-scroll-container {
+    max-height: calc(100vh - 305px) !important;
+    min-height: 340px;
+    border: none !important;
+    border-radius: 0 !important;
+    box-shadow: none !important;
+    overflow: auto;
+}
+
+.as-detalle-sec table.smart-table-modern.as-tabla-compacta {
+    width: 100% !important;
+    border-collapse: separate !important;
+    border-spacing: 0 !important;
+    table-layout: fixed !important;
+    margin: 0 !important;
+}
+
+/* Anchos equilibrados y uniformes (anula porcentajes viejos por área) */
+.as-detalle-sec table.as-tabla-compacta thead th,
+.as-detalle-sec table.as-tabla-compacta tbody td {
+    box-sizing: border-box !important;
+}
+
+.as-detalle-sec table.as-tabla-compacta thead th {
+    position: sticky;
+    top: 0;
+    z-index: 4;
+    background: #f1f5f9 !important;
+    color: #475569 !important;
+    font-size: 0.68rem !important;
+    font-weight: 800 !important;
+    letter-spacing: 0.04em !important;
+    text-transform: uppercase !important;
+    padding: 9px 10px !important;
+    border: none !important;
+    border-bottom: 1px solid #cbd5e1 !important;
+    text-align: left !important;
+    white-space: nowrap !important;
+}
+
+.as-detalle-sec table.as-tabla-compacta th.as-col-num  { width: 42px !important; text-align: center !important; }
+.as-detalle-sec table.as-tabla-compacta th.as-col-dni  { width: 96px !important; }
+.as-detalle-sec table.as-tabla-compacta th.as-col-nom  { width: 25% !important; }
+.as-detalle-sec table.as-tabla-compacta th.as-col-cargo{ width: 17% !important; }
+.as-detalle-sec table.as-tabla-compacta th.as-col-est  { width: 112px !important; }
+.as-detalle-sec table.as-tabla-compacta th.as-col-pas  { width: 152px !important; }
+.as-detalle-sec table.as-tabla-compacta th.as-col-via  { width: 106px !important; }
+.as-detalle-sec table.as-tabla-compacta th.as-col-ruta { width: auto !important; }
+.as-detalle-sec table.as-tabla-compacta th.as-col-acc  { width: 52px !important; text-align: center !important; }
+
+/* Celdas compactas (anula `padding: 16px 20px !important` heredado) */
+.as-detalle-sec table.smart-table-modern.as-tabla-compacta tbody td {
+    padding: 5px 10px !important;
+    vertical-align: middle !important;
+    font-size: 0.79rem !important;
+    line-height: 1.25 !important;
+    color: #1e293b !important;
+    border: none !important;
+    border-bottom: 1px solid #f1f5f9 !important;
+    background: transparent;
+}
+
+.as-detalle-sec table.smart-table-modern.as-tabla-compacta tbody tr:nth-child(even) td {
+    background: #fcfdff;
+}
+
+.as-detalle-sec table.smart-table-modern.as-tabla-compacta tbody tr:hover td {
+    background: #f0f9ff !important;
+}
+
+.as-detalle-sec table.as-tabla-compacta td.as-td-num {
+    text-align: center !important;
+    color: #94a3b8 !important;
+    font-weight: 700 !important;
+    font-size: 0.75rem !important;
+}
+
+.as-detalle-sec table.as-tabla-compacta .as-dni-pill {
+    display: inline-block;
+    background: #f1f5f9;
+    color: #334155;
+    border: 1px solid #e2e8f0;
+    padding: 2px 7px;
+    border-radius: 6px;
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-size: 0.74rem;
+    font-weight: 600;
+}
+
+.as-detalle-sec table.as-tabla-compacta td.as-td-nom {
+    font-weight: 700 !important;
+    color: #0f172a !important;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.as-detalle-sec table.as-tabla-compacta td.as-td-cargo {
+    color: #64748b !important;
+    font-size: 0.74rem !important;
+    font-weight: 600;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+/* 4. Controles unificados dentro de la tabla: TODOS 32px de altura y borde limpio */
+.as-detalle-sec table.smart-table-modern.as-tabla-compacta input[type="text"],
+.as-detalle-sec table.smart-table-modern.as-tabla-compacta input[type="number"],
+.as-detalle-sec table.smart-table-modern.as-tabla-compacta select {
+    height: 32px !important;
+    min-height: 32px !important;
+    padding: 0 9px !important;
+    font-size: 0.78rem !important;
+    font-weight: 600 !important;
+    color: #0f172a !important;
+    background-color: #ffffff !important;
+    border: 1px solid #cbd5e1 !important;
+    border-radius: 7px !important;
+    box-shadow: none !important;
+    transition: border-color 0.14s ease, box-shadow 0.14s ease, background-color 0.14s ease !important;
+}
+
+.as-detalle-sec table.smart-table-modern.as-tabla-compacta input::placeholder {
+    color: #94a3b8 !important;
+    font-weight: 500 !important;
+}
+
+.as-detalle-sec table.smart-table-modern.as-tabla-compacta input:hover:not(:disabled),
+.as-detalle-sec table.smart-table-modern.as-tabla-compacta select:hover:not(:disabled) {
+    border-color: #94a3b8 !important;
+    background-color: #ffffff !important;
+}
+
+.as-detalle-sec table.smart-table-modern.as-tabla-compacta input:focus,
+.as-detalle-sec table.smart-table-modern.as-tabla-compacta select:focus {
+    border-color: #0891b2 !important;
+    background-color: #ffffff !important;
+    box-shadow: 0 0 0 3px rgba(8, 145, 178, 0.14) !important;
+}
+
+.as-detalle-sec table.smart-table-modern.as-tabla-compacta input:disabled {
+    background-color: #f1f5f9 !important;
+    color: #94a3b8 !important;
+    border-color: #e2e8f0 !important;
+}
+
+/* Selector de Asistencia (compatible con TechDito Searchable Select .td-cs-wrap) */
+.as-detalle-sec table.as-tabla-compacta td.as-td-est .td-cs-wrap {
+    width: 100% !important;
+    min-width: 0 !important;
+}
+
+.as-detalle-sec table.as-tabla-compacta td.as-td-est .td-cs-trigger {
+    height: 32px !important;
+    min-height: 32px !important;
+    padding: 0 26px 0 9px !important;
+    border-radius: 7px !important;
+    border: 1px solid #cbd5e1 !important;
+    background: #ffffff !important;
+    font-size: 0.78rem !important;
+    font-weight: 700 !important;
+    color: #0f172a !important;
+    box-shadow: none !important;
+}
+
+.as-detalle-sec table.as-tabla-compacta td.as-td-est .td-cs-trigger.td-cs-empty {
+    color: #94a3b8 !important;
+    font-weight: 500 !important;
+}
+
+/* Colores semánticos según el estado de asistencia marcado */
+.as-detalle-sec td.as-td-est[data-estado-cat="ok"] .td-cs-trigger,
+.as-detalle-sec td.as-td-est[data-estado-cat="ok"] select {
+    background: #ecfdf5 !important;
+    border-color: #6ee7b7 !important;
+    color: #047857 !important;
+}
+
+.as-detalle-sec td.as-td-est[data-estado-cat="warn"] .td-cs-trigger,
+.as-detalle-sec td.as-td-est[data-estado-cat="warn"] select {
+    background: #fffbeb !important;
+    border-color: #fcd34d !important;
+    color: #b45309 !important;
+}
+
+.as-detalle-sec td.as-td-est[data-estado-cat="err"] .td-cs-trigger,
+.as-detalle-sec td.as-td-est[data-estado-cat="err"] select {
+    background: #fef2f2 !important;
+    border-color: #fca5a5 !important;
+    color: #b91c1c !important;
+}
+
+.as-detalle-sec td.as-td-est[data-estado-cat="info"] .td-cs-trigger,
+.as-detalle-sec td.as-td-est[data-estado-cat="info"] select {
+    background: #eff6ff !important;
+    border-color: #93c5fd !important;
+    color: #1d4ed8 !important;
+}
+
+/* Grupo fusionado Pasajes (Monto + S/ | PR) con bordes limpios y 32px exactos */
+.as-detalle-sec table.as-tabla-compacta .ui-merged-group {
+    display: flex !important;
+    align-items: center !important;
+    height: 32px !important;
+    background: #ffffff !important;
+    border: 1px solid #cbd5e1 !important;
+    border-radius: 7px !important;
+    overflow: hidden !important;
+    transition: border-color 0.14s ease, box-shadow 0.14s ease !important;
+}
+
+.as-detalle-sec table.as-tabla-compacta .ui-merged-group:focus-within {
+    border-color: #0891b2 !important;
+    box-shadow: 0 0 0 3px rgba(8, 145, 178, 0.14) !important;
+}
+
+.as-detalle-sec table.as-tabla-compacta .ui-merged-group input.pasajes-input {
+    width: 58% !important;
+    height: 30px !important;
+    min-height: 30px !important;
+    border: none !important;
+    border-right: 1px solid #e2e8f0 !important;
+    border-radius: 0 !important;
+    padding: 0 7px !important;
+    background: transparent !important;
+    text-align: right !important;
+}
+
+.as-detalle-sec table.as-tabla-compacta .ui-merged-group input.pasajes-input:disabled {
+    background: #f1f5f9 !important;
+}
+
+.as-detalle-sec table.as-tabla-compacta .ui-merged-group select.pasajes-select {
+    width: 42% !important;
+    height: 30px !important;
+    min-height: 30px !important;
+    border: none !important;
+    border-radius: 0 !important;
+    padding: 0 20px 0 7px !important;
+    background-color: #f8fafc !important;
+    background-position: right 6px center !important;
+    background-size: 12px !important;
+    color: #334155 !important;
+    font-size: 0.74rem !important;
+    cursor: pointer;
+}
+
+/* Viáticos con prefijo S/ alineado */
+.as-detalle-sec table.as-tabla-compacta .as-via-wrap {
+    position: relative;
+    display: flex;
+    align-items: center;
+}
+
+.as-detalle-sec table.as-tabla-compacta .as-via-pref {
+    position: absolute;
+    left: 8px;
+    color: #94a3b8;
+    font-weight: 700;
+    font-size: 0.72rem;
+    pointer-events: none;
+}
+
+.as-detalle-sec table.as-tabla-compacta .as-via-wrap input {
+    padding-left: 24px !important;
+    text-align: right !important;
+}
+
+/* Acción (Eliminar) centrada y discreta */
+.as-detalle-sec table.as-tabla-compacta td.as-td-acc {
+    text-align: center !important;
+}
+
+.as-detalle-sec table.as-tabla-compacta .ui-btn-delete-icon {
+    width: 30px !important;
+    height: 30px !important;
+    border-radius: 7px !important;
+    margin: 0 auto !important;
+    background: #fff1f2 !important;
+    color: #e11d48 !important;
+    border: 1px solid #fecdd3 !important;
+    font-size: 0.78rem !important;
+}
+
+.as-detalle-sec table.as-tabla-compacta .ui-btn-delete-icon:hover {
+    background: #e11d48 !important;
+    color: #ffffff !important;
+    border-color: #e11d48 !important;
+}
+
+/* 5. Pie de tabla compacto: Personal extra + Guardar */
+.as-detalle-sec .smart-add-employee-bar {
+    display: flex !important;
+    align-items: center !important;
+    justify-content: space-between !important;
+    flex-wrap: wrap !important;
+    gap: 10px 14px !important;
+    padding: 10px 14px !important;
+    background: #f8fafc !important;
+    border-top: 1px solid #e2e8f0 !important;
+    margin: 0 !important;
+}
+
+.as-detalle-sec .as-extra-grupo {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    flex: 1 1 360px;
+    min-width: 0;
+}
+
+.as-detalle-sec .as-extra-grupo label {
+    margin: 0;
+    font-size: 0.74rem;
+    font-weight: 800;
+    text-transform: uppercase;
+    letter-spacing: 0.03em;
+    color: #475569;
+    white-space: nowrap;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+}
+
+.as-detalle-sec .smart-add-employee-inputs {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    flex: 1;
+    max-width: 420px;
+    min-width: 220px;
+}
+
+.as-detalle-sec .smart-search-wrapper {
+    flex: 1;
+    min-width: 0;
+}
+
+.as-detalle-sec .smart-search-wrapper .td-cs-trigger,
+.as-detalle-sec .smart-search-wrapper select {
+    height: 36px !important;
+    min-height: 36px !important;
+    border-radius: 9px !important;
+    border-color: #cbd5e1 !important;
+    font-size: 0.8rem !important;
+}
+
+.as-detalle-sec .smart-btn-icon-add {
+    width: 36px !important;
+    height: 36px !important;
+    border-radius: 9px !important;
+    background: linear-gradient(135deg, #0891b2, #2563eb) !important;
+    color: #ffffff !important;
+    border: none !important;
+    display: inline-flex !important;
+    align-items: center !important;
+    justify-content: center !important;
+    cursor: pointer;
+    flex-shrink: 0;
+    box-shadow: 0 3px 10px rgba(37, 99, 235, 0.22);
+}
+
+.as-detalle-sec .smart-btn-icon-add:hover {
+    filter: brightness(1.06);
+}
+
+.as-detalle-sec .smart-btn-guardar-principal {
+    height: 36px !important;
+    padding: 0 18px !important;
+    border-radius: 9px !important;
+    background: linear-gradient(135deg, #0891b2, #2563eb) !important;
+    color: #ffffff !important;
+    font-size: 0.82rem !important;
+    font-weight: 700 !important;
+    border: none !important;
+    display: inline-flex !important;
+    align-items: center !important;
+    gap: 7px !important;
+    box-shadow: 0 4px 12px rgba(37, 99, 235, 0.24) !important;
+    margin-left: auto !important;
+}
+
+.as-detalle-sec .smart-btn-guardar-principal:hover {
+    filter: brightness(1.06);
+    transform: translateY(-1px);
+}
+
+/* Responsive (tablets y pantallas medianas) */
+@media (max-width: 1180px) {
+    .as-detalle-sec table.smart-table-modern.as-tabla-compacta {
+        table-layout: auto !important;
+        min-width: 960px;
+    }
+}
+
+@media (max-width: 768px) {
+    .as-detalle-sec .as-det-cab.smart-page-header {
+        padding: 11px 12px;
+    }
+    .as-detalle-sec .as-det-toolbar .as-fecha-bar {
+        padding: 10px 12px;
+    }
+    .as-detalle-sec .as-buscar-dia {
+        min-width: 0;
+        flex: 1 1 100%;
+    }
+    .as-detalle-sec .as-extra-grupo {
+        flex-direction: column;
+        align-items: stretch;
+        gap: 6px;
+    }
+    .as-detalle-sec .smart-add-employee-inputs {
+        max-width: none;
+    }
+    .as-detalle-sec .smart-btn-guardar-principal {
+        width: 100%;
+        justify-content: center;
+    }
+}
