@@ -3532,6 +3532,9 @@ def registrar_equipos_moviles(app, db, Usuario, Empleado, Descuento=None, valida
             base["fecha"] = a.declaracion_jurada_fecha or a.fecha_entrega or _hoy_lima()
             pdf_bytes = pdf_gen.generar_declaracion_jurada(base, logo_path)
             fname = f"Declaracion_Jurada_POL_TI_001_{dni or a.id}.pdf"
+        elif tipo_pdf == "politica_ti":
+            pdf_bytes = pdf_gen.generar_politica_seguridad_ti(base, logo_path)
+            fname = "Politica_Seguridad_Informacion_POL_TI_001.pdf"
         else:
             return jsonify({"error": "Tipo de PDF no reconocido"}), 400
 
