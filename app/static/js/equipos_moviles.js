@@ -231,6 +231,7 @@
                                 <button type="button" class="em-btn em-btn-prim" id="em-btn-entregar"><i class="fas fa-hand-holding-heart"></i> Entregar Equipo</button>
                                 <button type="button" class="em-btn em-btn-warn" id="em-btn-incidencia"><i class="fas fa-triangle-exclamation"></i> Reportar Incidencia</button>
                                 <button type="button" class="em-btn" id="em-btn-importar"><i class="fas fa-file-import"></i> Importar Excel</button>
+                                <button type="button" class="em-btn" id="em-btn-ota" title="Subir APK firmado y publicar actualización OTA de la App TECHDITO"><i class="fab fa-android" style="color:#16a34a;font-size:.95rem"></i> App OTA</button>
                             ` : ''}
                             <a href="/api/equipos_moviles/exportar_excel" class="em-btn"><i class="fas fa-file-excel" style="color:#059669"></i> Exportar</a>
                             <button type="button" class="em-btn em-btn-ico" id="em-btn-refrescar" title="Actualizar"><i class="fas fa-rotate"></i></button>
@@ -263,6 +264,8 @@
             if (bInc) bInc.onclick = () => this.modalNuevaIncidencia();
             const bImp = document.getElementById('em-btn-importar');
             if (bImp) bImp.onclick = () => this.modalImportarExcel();
+            const bOta = document.getElementById('em-btn-ota');
+            if (bOta) bOta.onclick = () => this.modalAppOta();
         },
 
         cambiarTab(tab) {
@@ -1876,6 +1879,314 @@
                 </div>
             `;
             abrirModal(`Actas Oficiales PDF — ${esc(a.codigo_acta)}`, 'fa-file-pdf', html);
+        },
+
+        async modalAppOta() {
+            const fmtMB = (bytes) => {
+                const n = Number(bytes) || 0;
+                if (n <= 0) return '0 MB';
+                return (n / (1024 * 1024)).toFixed(2) + ' MB';
+            };
+
+            const { bg, cerrar } = abrirModal(
+                'Actualización App Móvil TECHDITO (OTA)',
+                'fa-mobile-screen-button',
+                `<div class="em-vacio" style="padding:26px"><i class="fas fa-circle-notch fa-spin" style="color:#0891b2"></i><b>Consultando versión OTA publicada...</b></div>`,
+                `<button type="button" class="em-btn em-m-close">Cerrar</button>
+                 <button type="button" class="em-btn em-btn-prim" id="m-ota-pub" disabled><i class="fas fa-cloud-arrow-up"></i> Publicar Actualización</button>`,
+                true
+            );
+            const bd = bg.querySelector('.em-modal-bd');
+            const btnPub = bg.querySelector('#m-ota-pub');
+
+            let estado = null;
+            let apkFile = null;
+
+            const pintar = (st) => {
+                estado = st;
+                apkFile = null;
+                const vcSug = (Number(st.versionCode) || 0) + 1;
+                const apks = Array.isArray(st.apks) ? st.apks : [];
+
+                const bannerActual = st.activa
+                    ? `
+                        <div style="background:#f0fdf4;border:1px solid #86efac;border-radius:12px;padding:12px 14px;display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap">
+                            <div>
+                                <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+                                    <span style="background:#16a34a;color:#fff;font-size:.72rem;font-weight:700;padding:2px 8px;border-radius:999px">PUBLICADA</span>
+                                    <b style="color:#0f172a;font-size:.92rem">v${esc(st.versionName)} · versionCode ${esc(st.versionCode)}</b>
+                                    <span style="background:${st.obligatoria ? '#fee2e2;color:#b91c1c' : '#e0f2fe;color:#0369a1'};font-size:.7rem;font-weight:700;padding:2px 8px;border-radius:999px">
+                                        ${st.obligatoria ? 'OBLIGATORIA' : 'Opcional'}
+                                    </span>
+                                </div>
+                                <div style="font-size:.76rem;color:#334155;margin-top:4px">
+                                    <b>APK:</b> <code>${esc(st.archivo)}</code> (${fmtMB(st.tamano_bytes)})
+                                    ${st.actualizado_en ? ` · Actualizado: ${esc(st.actualizado_en)}` : ''}
+                                    ${st.actualizado_por ? ` por <b>${esc(st.actualizado_por)}</b>` : ''}
+                                </div>
+                                ${st.notas ? `<div style="font-size:.76rem;color:#475569;margin-top:4px"><i>"${esc(st.notas)}"</i></div>` : ''}
+                            </div>
+                            <div style="display:flex;gap:6px;flex-wrap:wrap">
+                                <a href="${esc(st.url)}" class="em-btn" style="height:32px;font-size:.76rem" title="Descargar APK para pasar manualmente a celulares v1.0">
+                                    <i class="fas fa-download" style="color:#0891b2"></i> Descargar APK
+                                </a>
+                                <button type="button" class="em-btn" id="m-ota-copiar" style="height:32px;font-size:.76rem" title="Copiar enlace directo del APK">
+                                    <i class="fas fa-link"></i> Copiar link
+                                </button>
+                                <button type="button" class="em-btn" id="m-ota-editar-act" style="height:32px;font-size:.76rem" title="Cargar datos actuales para editar solo notas u obligatoria">
+                                    <i class="fas fa-pen"></i> Editar actual
+                                </button>
+                            </div>
+                        </div>
+                    `
+                    : `
+                        <div style="background:#fffbeb;border:1px solid #fcd34d;border-radius:12px;padding:11px 14px;font-size:.8rem;color:#92400e">
+                            <i class="fas fa-circle-info"></i> <b>Aún no hay una actualización OTA publicada.</b>
+                            Sube tu primer APK firmado abajo para activar <code>/api/movil/version</code>.
+                        </div>
+                    `;
+
+                const listaApksHtml = apks.length
+                    ? `
+                        <div style="margin-top:12px;border:1px solid #e2e8f0;border-radius:10px;overflow:hidden">
+                            <div style="background:#f8fafc;padding:7px 12px;font-size:.74rem;font-weight:700;color:#475569;border-bottom:1px solid #e2e8f0;display:flex;justify-content:space-between;align-items:center">
+                                <span><i class="fas fa-box-archive"></i> APKs almacenados en el servidor (${apks.length})</span>
+                                <span style="font-weight:500;color:#64748b">Puedes reutilizar uno existente sin volver a subirlo</span>
+                            </div>
+                            <div style="max-height:145px;overflow-y:auto">
+                                ${apks.map(a => `
+                                    <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;padding:7px 12px;border-bottom:1px solid #f1f5f9;font-size:.77rem">
+                                        <div style="min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">
+                                            ${a.es_actual ? '<span style="background:#dcfce7;color:#15803d;font-weight:700;font-size:.66rem;padding:1px 6px;border-radius:999px;margin-right:6px">ACTIVO</span>' : ''}
+                                            <b style="color:#0f172a">${esc(a.nombre)}</b>
+                                            <span style="color:#64748b;margin-left:6px">${fmtMB(a.tamano_bytes)} · ${esc(a.fecha_mod)}</span>
+                                        </div>
+                                        <div style="display:flex;gap:5px;flex-shrink:0">
+                                            <button type="button" class="em-btn js-ota-usar" data-apk="${esc(a.nombre)}" style="height:26px;padding:0 8px;font-size:.72rem" title="Usar este APK en el formulario">Usar</button>
+                                            <a href="${esc(a.url)}" class="em-btn" style="height:26px;padding:0 8px;font-size:.72rem" title="Descargar"><i class="fas fa-download"></i></a>
+                                            ${a.es_actual ? '' : `<button type="button" class="em-btn js-ota-del" data-apk="${esc(a.nombre)}" style="height:26px;padding:0 8px;font-size:.72rem;color:#dc2626" title="Eliminar APK antiguo"><i class="fas fa-trash"></i></button>`}
+                                        </div>
+                                    </div>
+                                `).join('')}
+                            </div>
+                        </div>
+                    `
+                    : '';
+
+                bd.innerHTML = `
+                    <div style="display:flex;flex-direction:column;gap:12px">
+                        ${bannerActual}
+
+                        <div style="border:1px solid #e2e8f0;border-radius:12px;padding:14px;background:#fff">
+                            <div style="font-size:.82rem;font-weight:700;color:#0f172a;margin-bottom:10px;display:flex;align-items:center;gap:7px">
+                                <i class="fas fa-rocket" style="color:#0891b2"></i> Publicar nueva versión (actualiza <code>/api/movil/version</code>)
+                            </div>
+
+                            <div class="em-form-grid" style="grid-template-columns:130px 150px 1fr;gap:10px">
+                                <div class="em-campo">
+                                    <label>versionCode *</label>
+                                    <input type="number" min="1" step="1" class="em-inp" id="m-ota-vc" value="${vcSug}" placeholder="Ej: 3">
+                                </div>
+                                <div class="em-campo">
+                                    <label>versionName *</label>
+                                    <input type="text" class="em-inp" id="m-ota-vn" value="" placeholder="Ej: 1.2">
+                                </div>
+                                <div class="em-campo" style="justify-content:flex-end">
+                                    <label style="display:flex;align-items:center;gap:7px;cursor:pointer;margin-top:18px;font-weight:600;color:#0f172a;text-transform:none;letter-spacing:0">
+                                        <input type="checkbox" id="m-ota-obl">
+                                        <span>Actualización obligatoria <span style="font-weight:400;color:#64748b">(oculta "Ahora no")</span></span>
+                                    </label>
+                                </div>
+                            </div>
+
+                            <div class="em-campo" style="margin-top:10px">
+                                <label>Notas de la versión (lo que verán los usuarios en el celular)</label>
+                                <textarea class="em-inp" id="m-ota-notas" rows="2" style="height:auto;padding:8px 10px" placeholder="Ej: Nuevo ícono y Login mejorado, fotos corregidas en Revalidación, contador de progreso y botón Saltar."></textarea>
+                            </div>
+
+                            <div style="margin-top:10px;border:2px dashed #cbd5e1;border-radius:10px;padding:11px 14px;background:#f8fafc;display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap" id="m-ota-drop">
+                                <div style="min-width:0">
+                                    <div style="font-size:.8rem;font-weight:700;color:#0f172a" id="m-ota-apk-lbl">Ningún APK nuevo seleccionado</div>
+                                    <div style="font-size:.73rem;color:#64748b" id="m-ota-apk-sub">Sube el archivo <code>.apk</code> firmado (ej. <code>techdito-v1.2.apk</code>) o elige uno existente abajo.</div>
+                                </div>
+                                <div style="display:flex;gap:8px;align-items:center">
+                                    <input type="file" id="m-ota-file" accept=".apk,application/vnd.android.package-archive" style="display:none">
+                                    <input type="hidden" id="m-ota-existente" value="">
+                                    <button type="button" class="em-btn" id="m-ota-elegir"><i class="fas fa-folder-open"></i> Seleccionar .apk</button>
+                                </div>
+                            </div>
+
+                            <div id="m-ota-prog-wrap" style="display:none;margin-top:10px">
+                                <div style="display:flex;justify-content:space-between;font-size:.75rem;font-weight:600;color:#0369a1;margin-bottom:4px">
+                                    <span id="m-ota-prog-txt">Subiendo APK al servidor...</span>
+                                    <span id="m-ota-prog-pct">0%</span>
+                                </div>
+                                <div style="height:8px;background:#e2e8f0;border-radius:999px;overflow:hidden">
+                                    <div id="m-ota-prog-bar" style="height:100%;width:0%;background:linear-gradient(90deg,#0891b2,#2563eb);transition:width .15s"></div>
+                                </div>
+                            </div>
+                        </div>
+
+                        ${listaApksHtml}
+
+                        <details style="font-size:.75rem;color:#475569;background:#f8fafc;border:1px solid #e2e8f0;border-radius:10px;padding:8px 12px">
+                            <summary style="cursor:pointer;font-weight:700;color:#334155">Ver respuesta JSON actual de <code>GET /api/movil/version</code></summary>
+                            <pre style="margin:8px 0 0;padding:8px 10px;background:#0f172a;color:#e2e8f0;border-radius:8px;overflow:auto;font-size:.72rem">${esc(JSON.stringify(st.json_publico || { versionCode: 0 }, null, 2))}</pre>
+                        </details>
+                    </div>
+                `;
+
+                btnPub.disabled = false;
+
+                const inpFile = bd.querySelector('#m-ota-file');
+                const inpEx = bd.querySelector('#m-ota-existente');
+                const lblApk = bd.querySelector('#m-ota-apk-lbl');
+                const subApk = bd.querySelector('#m-ota-apk-sub');
+                const drop = bd.querySelector('#m-ota-drop');
+
+                bd.querySelector('#m-ota-elegir').onclick = () => inpFile.click();
+                inpFile.onchange = () => {
+                    const f = inpFile.files && inpFile.files[0];
+                    if (!f) return;
+                    if (!f.name.toLowerCase().endsWith('.apk')) {
+                        toast('Solo se permiten archivos con extensión .apk', 'mal');
+                        inpFile.value = '';
+                        return;
+                    }
+                    apkFile = f;
+                    inpEx.value = '';
+                    lblApk.textContent = `${f.name} (${fmtMB(f.size)})`;
+                    subApk.textContent = 'APK nuevo listo para subir al servidor.';
+                    drop.style.borderColor = '#0891b2';
+                    drop.style.background = '#f0f9ff';
+                    // Intentar deducir versionName desde el nombre del archivo (ej. techdito-v1.2.apk -> 1.2)
+                    const vnEl = bd.querySelector('#m-ota-vn');
+                    if (vnEl && !vnEl.value.trim()) {
+                        const m = f.name.match(/v?(\d+\.\d+(?:\.\d+)?)/i);
+                        if (m) vnEl.value = m[1];
+                    }
+                };
+
+                const btnCop = bd.querySelector('#m-ota-copiar');
+                if (btnCop && st.url) {
+                    btnCop.onclick = async () => {
+                        try {
+                            await navigator.clipboard.writeText(st.url);
+                            toast('Enlace del APK copiado al portapapeles.', 'ok');
+                        } catch (_) {
+                            window.prompt('Copia el enlace del APK:', st.url);
+                        }
+                    };
+                }
+
+                const btnEditAct = bd.querySelector('#m-ota-editar-act');
+                if (btnEditAct && st.activa) {
+                    btnEditAct.onclick = () => {
+                        apkFile = null;
+                        inpFile.value = '';
+                        inpEx.value = st.archivo;
+                        bd.querySelector('#m-ota-vc').value = st.versionCode;
+                        bd.querySelector('#m-ota-vn').value = st.versionName;
+                        bd.querySelector('#m-ota-notas').value = st.notas || '';
+                        bd.querySelector('#m-ota-obl').checked = !!st.obligatoria;
+                        lblApk.textContent = `Usando APK existente: ${st.archivo}`;
+                        subApk.textContent = 'Editando metadatos de la versión actual (no vuelve a subir el archivo).';
+                        drop.style.borderColor = '#16a34a';
+                        drop.style.background = '#f0fdf4';
+                    };
+                }
+
+                bd.querySelectorAll('.js-ota-usar').forEach(b => {
+                    b.onclick = () => {
+                        const nom = b.dataset.apk;
+                        apkFile = null;
+                        inpFile.value = '';
+                        inpEx.value = nom;
+                        lblApk.textContent = `Usando APK existente: ${nom}`;
+                        subApk.textContent = 'Se activará este APK del servidor con los datos del formulario.';
+                        drop.style.borderColor = '#16a34a';
+                        drop.style.background = '#f0fdf4';
+                    };
+                });
+
+                bd.querySelectorAll('.js-ota-del').forEach(b => {
+                    b.onclick = async () => {
+                        const nom = b.dataset.apk;
+                        if (!confirm(`¿Eliminar el archivo antiguo "${nom}" del servidor?`)) return;
+                        try {
+                            const r = await api(`/api/movil/ota/apk/${encodeURIComponent(nom)}`, { method: 'DELETE' });
+                            toast(`Archivo ${nom} eliminado.`, 'ok');
+                            pintar(r);
+                        } catch (e) { toast(e.message, 'mal'); }
+                    };
+                });
+            };
+
+            btnPub.onclick = () => {
+                const vc = Number(bd.querySelector('#m-ota-vc')?.value || 0);
+                const vn = (bd.querySelector('#m-ota-vn')?.value || '').trim();
+                const notas = (bd.querySelector('#m-ota-notas')?.value || '').trim();
+                const obl = !!bd.querySelector('#m-ota-obl')?.checked;
+                const ex = (bd.querySelector('#m-ota-existente')?.value || '').trim();
+
+                if (!vc || vc < 1) { toast('Ingresa un versionCode válido (ej. 3).', 'mal'); return; }
+                if (!vn) { toast('Ingresa un versionName válido (ej. 1.2).', 'mal'); return; }
+                if (!apkFile && !ex) { toast('Selecciona un archivo .apk nuevo o elige uno existente del servidor.', 'mal'); return; }
+
+                const fd = new FormData();
+                fd.append('versionCode', String(vc));
+                fd.append('versionName', vn);
+                fd.append('notas', notas);
+                fd.append('obligatoria', obl ? '1' : '0');
+                if (apkFile) fd.append('archivo_apk', apkFile);
+                else fd.append('archivo_existente', ex);
+
+                const progWrap = bd.querySelector('#m-ota-prog-wrap');
+                const progBar = bd.querySelector('#m-ota-prog-bar');
+                const progPct = bd.querySelector('#m-ota-prog-pct');
+                const progTxt = bd.querySelector('#m-ota-prog-txt');
+                if (progWrap) progWrap.style.display = 'block';
+                btnPub.disabled = true;
+
+                const xhr = new XMLHttpRequest();
+                xhr.open('POST', '/api/movil/ota/publicar', true);
+                xhr.withCredentials = true;
+                xhr.upload.onprogress = (ev) => {
+                    if (!ev.lengthComputable) return;
+                    const pct = Math.min(100, Math.round((ev.loaded / ev.total) * 100));
+                    if (progBar) progBar.style.width = pct + '%';
+                    if (progPct) progPct.textContent = pct + '%';
+                    if (progTxt) progTxt.textContent = `Subiendo APK (${fmtMB(ev.loaded)} / ${fmtMB(ev.total)})...`;
+                };
+                xhr.onload = () => {
+                    btnPub.disabled = false;
+                    let data = {};
+                    try { data = JSON.parse(xhr.responseText || '{}'); } catch (_) {}
+                    if (xhr.status >= 200 && xhr.status < 300 && data.success) {
+                        toast(`¡Versión v${data.versionName} (code ${data.versionCode}) publicada correctamente!`, 'ok');
+                        pintar(data);
+                    } else if (xhr.status === 413) {
+                        if (progWrap) progWrap.style.display = 'none';
+                        toast('El APK supera el límite de subida de Nginx (client_max_body_size). Aumenta el límite en Nginx a 120M.', 'mal');
+                    } else {
+                        if (progWrap) progWrap.style.display = 'none';
+                        toast(data.error || `Error al publicar (HTTP ${xhr.status})`, 'mal');
+                    }
+                };
+                xhr.onerror = () => {
+                    btnPub.disabled = false;
+                    if (progWrap) progWrap.style.display = 'none';
+                    toast('Error de red al subir el APK.', 'mal');
+                };
+                xhr.send(fd);
+            };
+
+            try {
+                const st = await api('/api/movil/ota/estado');
+                pintar(st);
+            } catch (e) {
+                bd.innerHTML = `<div class="em-alert-banner"><i class="fas fa-circle-exclamation"></i><div><b>Error:</b> ${esc(e.message)}</div></div>`;
+            }
         },
 
         async modalNuevaIncidencia(preEquipoId, preCtx) {
