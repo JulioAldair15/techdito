@@ -9,7 +9,7 @@ import logging, os
 logging.getLogger('sqlalchemy.engine').setLevel(logging.WARNING)
 
 app = Flask(__name__)
-app.config['MAX_CONTENT_LENGTH'] = 20 * 1024 * 1024
+app.config['MAX_CONTENT_LENGTH'] = 120 * 1024 * 1024
 app.config.from_object(Config)
 app.config.setdefault('SESSION_COOKIE_HTTPONLY', True)
 app.config.setdefault('SESSION_COOKIE_SAMESITE', 'Lax')

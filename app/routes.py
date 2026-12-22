@@ -19903,8 +19903,4 @@ FOTOCHECK = registrar_fotocheck(app, db, Empleado, DocumentoEmpleado)
 
 # Actualizador OTA (la app movil se actualiza sola)
 from .actualizador import registrar_actualizador
-registrar_actualizador(app)
-
-# Regularización temporal web: Separar Apellidos y Nombres (se auto-oculta al llegar a 0 pendientes)
-from .migracion_nombres import registrar_migracion_nombres
-registrar_migracion_nombres(app, db, seguridad=SEGURIDAD, registrar_evento=registrar_evento)
+registrar_actualizador(app, seguridad=SEGURIDAD, registrar_evento=registrar_evento)
