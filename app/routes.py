@@ -19903,4 +19903,4 @@ FOTOCHECK = registrar_fotocheck(app, db, Empleado, DocumentoEmpleado)
 
 # Actualizador OTA (la app movil se actualiza sola)
 from .actualizador import registrar_actualizador
-registrar_actualizador(app, seguridad=SEGURIDAD, registrar_evento=registrar_evento)
+registrar_actualizador(app, db=db, seguridad=SEGURIDAD, registrar_evento=registrar_evento)

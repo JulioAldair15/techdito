@@ -1,32 +1,38 @@
 # -*- coding: utf-8 -*-
 """
-ACTUALIZADOR OTA (la app móvil se actualiza sola)
-=================================================
+ACTUALIZADOR OTA (la app móvil se actualiza sola) + SEGUIMIENTO POR USUARIO
+==========================================================================
 Soporta dos canales simultáneos en app/instaladores/version.json:
   1) Canal GENERAL (para todos los usuarios de la app).
-  2) Canal DIRIGIDO / PILOTO (envío único a 1 o varios usuarios seleccionados).
+  2) Canal DIRIGIDO / PILOTO (envío único a 1 o varios usuarios seleccionados,
+     con forzarReinstalacion + envioId único en cada envío).
 
-Cómo resuelve GET /api/movil/version:
-  - Si la app envía identificación del usuario (query params ?user_id=, ?user=,
-    ?id_empleado=, ?dni= o headers X-User-Id, X-User-Name, X-Empleado-Id, X-Dni)
-    y coincide con la lista de usuarios seleccionados en el canal DIRIGIDO,
-    recibe la versión dirigida (si existe y tiene APK válido).
-  - En cualquier otro caso recibe la versión del canal GENERAL (o versionCode: 0
-    si solo existe una versión dirigida para usuarios específicos).
+Seguimiento en tiempo real (tabla ota_seguimiento_usuario, auto-creada):
+  - Al consultar GET /api/movil/version?user_id=...&user=...&v=...&vname=...:
+    registra versión instalada real, última conexión y pega user_id/user a la
+    URL de descarga del APK.
+  - Al descargar GET /api/movil/apk/<archivo>?user_id=...&user=...:
+    registra automáticamente quién descargó el APK y a qué hora.
 """
 import hashlib
+import io
 import json
 import logging
 import os
 from datetime import datetime
+from urllib.parse import urlencode
 
-from flask import jsonify, request, send_from_directory, session
+from flask import jsonify, request, send_file, send_from_directory, session
+from openpyxl import Workbook
+from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
+from openpyxl.utils import get_column_letter
+from sqlalchemy import text
 from werkzeug.utils import secure_filename
 
 log = logging.getLogger(__name__)
 
 
-def registrar_actualizador(app, seguridad=None, registrar_evento=None):
+def registrar_actualizador(app, db=None, seguridad=None, registrar_evento=None):
     carpeta = os.path.join(app.root_path, "instaladores")
     try:
         os.makedirs(carpeta, exist_ok=True)
@@ -34,12 +40,46 @@ def registrar_actualizador(app, seguridad=None, registrar_evento=None):
         log.exception("Actualizador: no se pudo preparar la carpeta de instaladores")
 
     ruta_version = os.path.join(carpeta, "version.json")
+    estado_tabla = {"creada": False}
+
+    def _asegurar_tabla_seguimiento():
+        if db is None or estado_tabla["creada"]:
+            return db is not None
+        try:
+            db.session.execute(text("""
+                CREATE TABLE IF NOT EXISTS ota_seguimiento_usuario (
+                    id INT AUTO_INCREMENT PRIMARY KEY,
+                    id_usuario INT NULL,
+                    usuario VARCHAR(100) NULL,
+                    id_empleado INT NULL,
+                    version_instalada_code INT NULL,
+                    version_instalada_name VARCHAR(40) NULL,
+                    ultimo_envio_id VARCHAR(64) NULL,
+                    modelo_equipo VARCHAR(120) NULL,
+                    ultima_consulta_en DATETIME NULL,
+                    ultima_descarga_en DATETIME NULL,
+                    ultima_descarga_apk VARCHAR(160) NULL,
+                    ultima_descarga_code INT NULL,
+                    ip_ultima VARCHAR(64) NULL,
+                    UNIQUE KEY uq_ota_seg_uid (id_usuario),
+                    KEY idx_ota_seg_user (usuario)
+                ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
+            """))
+            db.session.commit()
+            estado_tabla["creada"] = True
+            return True
+        except Exception:
+            try:
+                db.session.rollback()
+            except Exception:
+                pass
+            log.exception("Actualizador: no se pudo crear tabla ota_seguimiento_usuario")
+            return False
 
     def _sin_version():
         return jsonify({"versionCode": 0}), 200
 
     def _leer_config():
-        """Lee version.json normalizando formato legado (plano) y formato nuevo (general + dirigida + catalogo_apks)."""
         vacio = {"general": None, "dirigida": None, "catalogo_apks": {}}
         if not os.path.isfile(ruta_version):
             return vacio
@@ -52,7 +92,6 @@ def registrar_actualizador(app, seguridad=None, registrar_evento=None):
             log.exception("Actualizador: version.json no se pudo leer")
             return vacio
 
-        # Compatibilidad con version.json plano antiguo
         if "general" not in raw and "dirigida" not in raw:
             if raw.get("versionCode") or raw.get("archivo"):
                 cat = {}
@@ -121,7 +160,7 @@ def registrar_actualizador(app, seguridad=None, registrar_evento=None):
                 rol_cod = (perfil.get("rol_codigo") or "").upper()
                 if rol_cod in ("SUPERADMIN", "ADMIN", "ADMINISTRADOR"):
                     return True, None
-                return False, (jsonify({"success": False, "error": "No tienes permisos para publicar actualizaciones OTA."}), 403)
+                return False, (jsonify({"success": False, "error": "No tienes permisos para gestionar actualizaciones OTA."}), 403)
             except Exception:
                 pass
         return True, None
@@ -159,13 +198,19 @@ def registrar_actualizador(app, seguridad=None, registrar_evento=None):
             "destinatarios": destinatarios,
         }
 
-    def _respuesta_publica_de(info):
+    def _respuesta_publica_de(info, track_params=None):
         if not info or not info.get("activa"):
             return {"versionCode": 0}
+        url_final = info["url"]
+        if track_params:
+            qs = urlencode({k: v for k, v in track_params.items() if v not in (None, "")})
+            if qs:
+                sep = "&" if "?" in url_final else "?"
+                url_final = f"{url_final}{sep}{qs}"
         resp = {
             "versionCode": info["versionCode"],
             "versionName": info["versionName"],
-            "url": info["url"],
+            "url": url_final,
             "notas": info["notas"],
             "obligatoria": bool(info["obligatoria"]),
         }
@@ -192,8 +237,138 @@ def registrar_actualizador(app, seguridad=None, registrar_evento=None):
                 return True
         return False
 
+    def _resolver_usuario_bd(uid_str, uname_low, emp_str="", dni_str=""):
+        """Resuelve (id_usuario, user, id_empleado) en BD para guardar seguimiento exacto."""
+        if db is None:
+            return (int(uid_str) if uid_str.isdigit() else None, uname_low or None, int(emp_str) if emp_str.isdigit() else None)
+        try:
+            from .models import Empleado, Usuario
+            u = None
+            if uid_str and uid_str.isdigit():
+                u = Usuario.query.get(int(uid_str))
+            if u is None and uname_low:
+                u = Usuario.query.filter(db.func.lower(Usuario.user) == uname_low).first()
+            if u is None and emp_str and emp_str.isdigit():
+                u = Usuario.query.filter_by(id_empleado=int(emp_str)).first()
+            if u is None and dni_str:
+                emp = Empleado.query.filter_by(dni=dni_str).first()
+                if emp:
+                    u = Usuario.query.filter_by(id_empleado=emp.id_empleado).first()
+            if u:
+                return (u.id_usuario, (u.user or "").strip(), u.id_empleado)
+        except Exception:
+            pass
+        return (
+            int(uid_str) if uid_str and uid_str.isdigit() else None,
+            uname_low or None,
+            int(emp_str) if emp_str and emp_str.isdigit() else None,
+        )
+
+    def _registrar_evento_seguimiento(
+        uid_str="", uname_low="", emp_str="", dni_str="",
+        es_consulta=False, v_code=None, v_name=None, envio_id=None, modelo=None,
+        es_descarga=False, apk_nombre=None, apk_code=None,
+    ):
+        if not any([uid_str, uname_low, emp_str, dni_str]):
+            return
+        if not _asegurar_tabla_seguimiento():
+            return
+        uid, uname, emp_id = _resolver_usuario_bd(uid_str, uname_low, emp_str, dni_str)
+        if not uid and not uname:
+            return
+        ahora = datetime.now()
+        ip_cli = (request.headers.get("X-Forwarded-For") or request.remote_addr or "").split(",")[0].strip()[:60]
+
+        try:
+            if uid:
+                fila = db.session.execute(
+                    text("SELECT id FROM ota_seguimiento_usuario WHERE id_usuario = :uid LIMIT 1"),
+                    {"uid": uid},
+                ).fetchone()
+            else:
+                fila = db.session.execute(
+                    text("SELECT id FROM ota_seguimiento_usuario WHERE LOWER(usuario) = :u LIMIT 1"),
+                    {"u": uname.lower()},
+                ).fetchone()
+
+            if fila is None:
+                db.session.execute(
+                    text("""
+                        INSERT INTO ota_seguimiento_usuario (
+                            id_usuario, usuario, id_empleado,
+                            version_instalada_code, version_instalada_name, ultimo_envio_id, modelo_equipo,
+                            ultima_consulta_en, ultima_descarga_en, ultima_descarga_apk, ultima_descarga_code, ip_ultima
+                        ) VALUES (
+                            :uid, :uname, :emp_id,
+                            :vc, :vn, :env_id, :modelo,
+                            :f_cons, :f_desc, :apk_nom, :apk_vc, :ip
+                        )
+                    """),
+                    {
+                        "uid": uid,
+                        "uname": uname,
+                        "emp_id": emp_id,
+                        "vc": v_code if (v_code and v_code > 0) else None,
+                        "vn": (v_name or None) if v_name else None,
+                        "env_id": (envio_id or None) if envio_id else None,
+                        "modelo": (modelo or None)[:118] if modelo else None,
+                        "f_cons": ahora if es_consulta else None,
+                        "f_desc": ahora if es_descarga else None,
+                        "apk_nom": apk_nombre if es_descarga else None,
+                        "apk_vc": apk_code if (es_descarga and apk_code and apk_code > 0) else None,
+                        "ip": ip_cli,
+                    },
+                )
+            else:
+                sets = ["ip_ultima = :ip"]
+                params = {"rid": fila[0], "ip": ip_cli}
+                if uid:
+                    sets.append("id_usuario = COALESCE(id_usuario, :uid)")
+                    params["uid"] = uid
+                if uname:
+                    sets.append("usuario = :uname")
+                    params["uname"] = uname
+                if emp_id:
+                    sets.append("id_empleado = :emp_id")
+                    params["emp_id"] = emp_id
+                if es_consulta:
+                    sets.append("ultima_consulta_en = :f_cons")
+                    params["f_cons"] = ahora
+                if v_code and v_code > 0:
+                    sets.append("version_instalada_code = :vc")
+                    params["vc"] = v_code
+                if v_name:
+                    sets.append("version_instalada_name = :vn")
+                    params["vn"] = v_name[:38]
+                if envio_id:
+                    sets.append("ultimo_envio_id = :env_id")
+                    params["env_id"] = envio_id[:62]
+                if modelo:
+                    sets.append("modelo_equipo = :modelo")
+                    params["modelo"] = modelo[:118]
+                if es_descarga:
+                    sets.append("ultima_descarga_en = :f_desc")
+                    params["f_desc"] = ahora
+                    if apk_nombre:
+                        sets.append("ultima_descarga_apk = :apk_nom")
+                        params["apk_nom"] = apk_nombre[:158]
+                    if apk_code and apk_code > 0:
+                        sets.append("ultima_descarga_code = :apk_vc")
+                        params["apk_vc"] = apk_code
+
+                db.session.execute(
+                    text(f"UPDATE ota_seguimiento_usuario SET {', '.join(sets)} WHERE id = :rid"),
+                    params,
+                )
+            db.session.commit()
+        except Exception:
+            try:
+                db.session.rollback()
+            except Exception:
+                pass
+            log.exception("Actualizador: error registrando seguimiento OTA")
+
     def _listar_usuarios_app():
-        """Catálogo de usuarios de la app (con datos de colaborador y teléfono para envío dirigido)."""
         try:
             from .models import Empleado, Usuario
             usuarios = Usuario.query.order_by(Usuario.user.asc()).all()
@@ -255,6 +430,167 @@ def registrar_actualizador(app, seguridad=None, registrar_evento=None):
         otros = sorted([a for a in apks if not a["es_actual"]], key=lambda x: x["fecha_mod"], reverse=True)
         return actuales + otros
 
+    def _construir_seguimiento():
+        cfg = _leer_config()
+        gen = _canal_info(cfg.get("general"))
+        dirg = _canal_info(cfg.get("dirigida"))
+        usuarios = _listar_usuarios_app()
+
+        seg_por_uid = {}
+        seg_por_user = {}
+        if _asegurar_tabla_seguimiento():
+            try:
+                rows = db.session.execute(text("""
+                    SELECT id_usuario, usuario, id_empleado,
+                           version_instalada_code, version_instalada_name, ultimo_envio_id, modelo_equipo,
+                           ultima_consulta_en, ultima_descarga_en, ultima_descarga_apk, ultima_descarga_code, ip_ultima
+                    FROM ota_seguimiento_usuario
+                """)).fetchall()
+                for r in rows:
+                    item = {
+                        "id_usuario": r[0],
+                        "usuario": (r[1] or "").strip(),
+                        "id_empleado": r[2],
+                        "version_instalada_code": r[3],
+                        "version_instalada_name": r[4] or "",
+                        "ultimo_envio_id": r[5] or "",
+                        "modelo_equipo": r[6] or "",
+                        "ultima_consulta_en": r[7],
+                        "ultima_descarga_en": r[8],
+                        "ultima_descarga_apk": r[9] or "",
+                        "ultima_descarga_code": r[10],
+                        "ip_ultima": r[11] or "",
+                    }
+                    if r[0]:
+                        seg_por_uid[int(r[0])] = item
+                    if item["usuario"]:
+                        seg_por_user[item["usuario"].lower()] = item
+            except Exception:
+                log.exception("Actualizador: error leyendo ota_seguimiento_usuario")
+
+        def _parse_dt(s):
+            if not s:
+                return None
+            if isinstance(s, datetime):
+                return s
+            for fmt in ("%Y-%m-%d %H:%M:%S", "%Y-%m-%d %H:%M"):
+                try:
+                    return datetime.strptime(str(s), fmt)
+                except ValueError:
+                    pass
+            return None
+
+        def _fmt_dt(dt):
+            if not dt:
+                return ""
+            if isinstance(dt, datetime):
+                return dt.strftime("%d/%m/%Y %H:%M")
+            return str(dt)
+
+        dirg_ids = {int(d["id_usuario"]) for d in (dirg.get("destinatarios") or []) if isinstance(d, dict) and d.get("id_usuario")} if (dirg and dirg["activa"]) else set()
+        dirg_users = {str(d.get("user") or "").strip().lower() for d in (dirg.get("destinatarios") or []) if isinstance(d, dict) and d.get("user")} if (dirg and dirg["activa"]) else set()
+
+        filas = []
+        kpis = {"total": 0, "actualizados": 0, "descargados": 0, "pendientes": 0, "sin_conexion": 0}
+        areas_set = set()
+
+        for u in usuarios:
+            es_dirg = (u["id_usuario"] in dirg_ids) or (u["user"].lower() in dirg_users)
+            objetivo = dirg if (es_dirg and dirg and dirg["activa"]) else (gen if (gen and gen["activa"]) else None)
+            obj_vc = objetivo["versionCode"] if objetivo else 0
+            obj_vn = objetivo["versionName"] if objetivo else ""
+            obj_apk = objetivo["archivo"] if objetivo else ""
+            obj_url = objetivo["url"] if objetivo else ""
+            obj_dt = _parse_dt(objetivo["actualizado_en"]) if objetivo else None
+            obj_envio = objetivo["envio_id"] if (objetivo and objetivo.get("forzar_reinstalacion")) else ""
+
+            seg = seg_por_uid.get(u["id_usuario"]) or seg_por_user.get(u["user"].lower()) or {}
+            v_inst = seg.get("version_instalada_code")
+            v_inst_name = seg.get("version_instalada_name") or ""
+            f_cons = seg.get("ultima_consulta_en")
+            f_desc = seg.get("ultima_descarga_en")
+            desc_apk = seg.get("ultima_descarga_apk") or ""
+            desc_vc = seg.get("ultima_descarga_code") or 0
+            env_inst = seg.get("ultimo_envio_id") or ""
+
+            # Determinar estado de seguimiento
+            descargo_objetivo = False
+            if f_desc and objetivo:
+                if obj_envio and obj_dt:
+                    descargo_objetivo = (f_desc >= obj_dt) and (desc_apk == obj_apk or desc_vc >= obj_vc)
+                else:
+                    descargo_objetivo = (desc_vc >= obj_vc and obj_vc > 0) or (
+                        desc_apk == obj_apk and (obj_dt is None or f_desc >= obj_dt)
+                    )
+
+            if not objetivo:
+                estado = "ACTUALIZADO" if v_inst else "SIN_CONEXION"
+            elif obj_envio:
+                # Reenvío dirigido: se confirma si reportó ese envioId o si reabrió después de descargar
+                if env_inst == obj_envio or (v_inst and v_inst >= obj_vc and descargo_objetivo and f_cons and f_desc and f_cons >= f_desc):
+                    estado = "ACTUALIZADO"
+                elif descargo_objetivo:
+                    estado = "DESCARGADO"
+                elif f_cons or f_desc or v_inst:
+                    estado = "PENDIENTE"
+                else:
+                    estado = "SIN_CONEXION"
+            else:
+                if v_inst and int(v_inst) >= obj_vc:
+                    estado = "ACTUALIZADO"
+                elif descargo_objetivo:
+                    estado = "DESCARGADO"
+                elif f_cons or f_desc or v_inst:
+                    estado = "PENDIENTE"
+                else:
+                    estado = "SIN_CONEXION"
+
+            kpis["total"] += 1
+            if estado == "ACTUALIZADO":
+                kpis["actualizados"] += 1
+            elif estado == "DESCARGADO":
+                kpis["descargados"] += 1
+            elif estado == "PENDIENTE":
+                kpis["pendientes"] += 1
+            else:
+                kpis["sin_conexion"] += 1
+
+            if u["area"]:
+                areas_set.add(u["area"])
+
+            filas.append({
+                "id_usuario": u["id_usuario"],
+                "user": u["user"],
+                "nombre": u["nombre"],
+                "dni": u["dni"],
+                "area": u["area"] or u["rol"] or "",
+                "telefono": u["telefono"],
+                "canal": "DIRIGIDA" if es_dirg else "GENERAL",
+                "objetivo_code": obj_vc,
+                "objetivo_name": obj_vn,
+                "objetivo_url": obj_url,
+                "version_instalada_code": v_inst,
+                "version_instalada_name": v_inst_name,
+                "estado": estado,
+                "ultima_descarga_en": _fmt_dt(f_desc),
+                "ultima_descarga_apk": desc_apk,
+                "ultima_consulta_en": _fmt_dt(f_cons),
+                "modelo_equipo": seg.get("modelo_equipo") or "",
+            })
+
+        # Orden: primero Descargados y Pendientes, luego Actualizados, al final Sin conexión
+        orden_est = {"DESCARGADO": 0, "PENDIENTE": 1, "ACTUALIZADO": 2, "SIN_CONEXION": 3}
+        filas.sort(key=lambda x: (orden_est.get(x["estado"], 9), (x["nombre"] or "").upper()))
+
+        return {
+            "success": True,
+            "kpis": kpis,
+            "areas": sorted(areas_set),
+            "objetivo_general": {"versionCode": gen["versionCode"], "versionName": gen["versionName"], "archivo": gen["archivo"]} if (gen and gen["activa"]) else None,
+            "objetivo_dirigida": {"versionCode": dirg["versionCode"], "versionName": dirg["versionName"], "archivo": dirg["archivo"], "cantidad": len(dirg.get("destinatarios") or [])} if (dirg and dirg["activa"]) else None,
+            "usuarios": filas,
+        }
+
     def _payload_estado(incluir_usuarios=False):
         cfg = _leer_config()
         gen = _canal_info(cfg.get("general"))
@@ -271,7 +607,6 @@ def registrar_actualizador(app, seguridad=None, registrar_evento=None):
             (dirg["versionCode"] if (dirg and dirg["activa"]) else 0),
         )
 
-        # Mantener campos top-level por compatibilidad
         base_top = gen if (gen and gen["activa"]) else (dirg if (dirg and dirg["activa"]) else {})
         resp = {
             "success": True,
@@ -356,7 +691,6 @@ def registrar_actualizador(app, seguridad=None, registrar_evento=None):
         gen = _canal_info(cfg.get("general"))
         dirg = _canal_info(cfg.get("dirigida"))
 
-        # Identidad opcional enviada por la app Android
         uid_str = (
             request.args.get("user_id")
             or request.args.get("id_usuario")
@@ -381,17 +715,62 @@ def registrar_actualizador(app, seguridad=None, registrar_evento=None):
             or ""
         ).strip()
 
-        # 1. Si hay versión dirigida activa y el usuario pertenece a la lista, priorizarla
+        raw_v = (
+            request.args.get("v")
+            or request.args.get("version_code")
+            or request.args.get("versionCode")
+            or request.headers.get("X-App-Version-Code")
+            or ""
+        ).strip()
+        v_code = int(raw_v) if raw_v.isdigit() else None
+        v_name = (
+            request.args.get("vname")
+            or request.args.get("version_name")
+            or request.args.get("versionName")
+            or request.headers.get("X-App-Version-Name")
+            or ""
+        ).strip()
+        envio_cli = (
+            request.args.get("envio_id")
+            or request.args.get("envioId")
+            or ""
+        ).strip()
+        modelo_cli = (
+            request.args.get("modelo")
+            or request.args.get("device")
+            or ""
+        ).strip()
+
+        # Registrar consulta y versión instalada actual del celular
+        _registrar_evento_seguimiento(
+            uid_str=uid_str,
+            uname_low=uname_low,
+            emp_str=emp_str,
+            dni_str=dni_str,
+            es_consulta=True,
+            v_code=v_code,
+            v_name=v_name,
+            envio_id=envio_cli,
+            modelo=modelo_cli,
+        )
+
+        # Seleccionar canal objetivo
+        elegido = None
         if dirg and dirg["activa"] and _coincide_destinatario(
             dirg.get("destinatarios"), uid_str, uname_low, emp_str, dni_str
         ):
-            return jsonify(_respuesta_publica_de(dirg)), 200
+            elegido = dirg
+        elif gen and gen["activa"]:
+            elegido = gen
 
-        # 2. Caso contrario, responder con el canal general (o versionCode: 0)
-        if gen and gen["activa"]:
-            return jsonify(_respuesta_publica_de(gen)), 200
+        if not elegido:
+            return _sin_version()
 
-        return _sin_version()
+        # Inyectar user_id/user/vc en la URL del APK para rastrear descargas automáticamente
+        track = None
+        if any([uid_str, uname_low, emp_str]):
+            track = {"user_id": uid_str, "user": uname_low, "vc": elegido["versionCode"]}
+        return jsonify(_respuesta_publica_de(elegido, track_params=track)), 200
 
     @app.route("/api/movil/apk/<path:nombre>", methods=["GET"])
     def movil_apk(nombre):
@@ -400,7 +779,28 @@ def registrar_actualizador(app, seguridad=None, registrar_evento=None):
             return jsonify({"success": False, "error": "Archivo no válido."}), 400
         if not os.path.isfile(os.path.join(carpeta, seguro)):
             return jsonify({"success": False, "error": "No se encontró el instalador."}), 404
-        log.info("Actualizador: entregando %s", seguro)
+
+        uid_str = (request.args.get("user_id") or request.args.get("id_usuario") or "").strip()
+        uname_low = (request.args.get("user") or request.args.get("username") or "").strip().lower()
+        emp_str = (request.args.get("id_empleado") or "").strip()
+        raw_vc = (request.args.get("vc") or "").strip()
+        apk_vc = int(raw_vc) if raw_vc.isdigit() else 0
+        if not apk_vc:
+            cfg = _leer_config()
+            meta = (cfg.get("catalogo_apks") or {}).get(seguro) or {}
+            apk_vc = int(meta.get("versionCode") or 0)
+
+        if any([uid_str, uname_low, emp_str]):
+            _registrar_evento_seguimiento(
+                uid_str=uid_str,
+                uname_low=uname_low,
+                emp_str=emp_str,
+                es_descarga=True,
+                apk_nombre=seguro,
+                apk_code=apk_vc,
+            )
+
+        log.info("Actualizador: entregando %s (user=%s)", seguro, uname_low or uid_str or "anon")
         return send_from_directory(
             carpeta, seguro,
             mimetype="application/vnd.android.package-archive",
@@ -418,6 +818,94 @@ def registrar_actualizador(app, seguridad=None, registrar_evento=None):
             return err
         incluir_u = str(request.args.get("con_usuarios") or "1").lower() not in ("0", "false", "no")
         return jsonify(_payload_estado(incluir_usuarios=incluir_u)), 200
+
+    @app.route("/api/movil/ota/seguimiento", methods=["GET"])
+    def movil_ota_seguimiento():
+        ok, err = _autorizado_ota()
+        if not ok:
+            return err
+        return jsonify(_construir_seguimiento()), 200
+
+    @app.route("/api/movil/ota/seguimiento/excel", methods=["GET"])
+    def movil_ota_seguimiento_excel():
+        ok, err = _autorizado_ota()
+        if not ok:
+            return err
+        datos = _construir_seguimiento()
+        wb = Workbook()
+        ws = wb.active
+        ws.title = "Seguimiento_OTA"
+
+        fill_hdr = PatternFill("solid", fgColor="1E3A5F")
+        font_hdr = Font(name="Calibri", size=11, bold=True, color="FFFFFF")
+        borde = Border(
+            left=Side(style="thin", color="CBD5E1"),
+            right=Side(style="thin", color="CBD5E1"),
+            top=Side(style="thin", color="CBD5E1"),
+            bottom=Side(style="thin", color="CBD5E1"),
+        )
+        colores_est = {
+            "ACTUALIZADO": (PatternFill("solid", fgColor="DCFCE7"), Font(name="Calibri", size=10, bold=True, color="166534"), "Actualizado"),
+            "DESCARGADO": (PatternFill("solid", fgColor="E0F2FE"), Font(name="Calibri", size=10, bold=True, color="075985"), "Descargó (falta abrir)"),
+            "PENDIENTE": (PatternFill("solid", fgColor="FEF3C7"), Font(name="Calibri", size=10, bold=True, color="92400E"), "Pendiente"),
+            "SIN_CONEXION": (PatternFill("solid", fgColor="F1F5F9"), Font(name="Calibri", size=10, color="64748B"), "Sin abrir app"),
+        }
+
+        headers = [
+            "Colaborador", "Usuario", "DNI", "Área", "Teléfono",
+            "Canal", "Versión Objetivo", "Versión Instalada", "Estado",
+            "Última Descarga", "APK Descargado", "Última Conexión App", "Modelo Equipo",
+        ]
+        ws.append(headers)
+        ws.row_dimensions[1].height = 24
+        for idx in range(1, len(headers) + 1):
+            c = ws.cell(row=1, column=idx)
+            c.fill = fill_hdr
+            c.font = font_hdr
+            c.alignment = Alignment(horizontal="center", vertical="center")
+            c.border = borde
+
+        for r_idx, u in enumerate(datos["usuarios"], start=2):
+            v_obj = f"v{u['objetivo_name']} (code {u['objetivo_code']})" if u["objetivo_code"] else "-"
+            v_inst = (
+                f"v{u['version_instalada_name'] or '?'} (code {u['version_instalada_code']})"
+                if u["version_instalada_code"] else "Sin reporte"
+            )
+            fill_e, font_e, lbl_e = colores_est.get(u["estado"], (None, Font(name="Calibri", size=10), u["estado"]))
+            ws.append([
+                u["nombre"], u["user"], u["dni"], u["area"], u["telefono"],
+                u["canal"], v_obj, v_inst, lbl_e,
+                u["ultima_descarga_en"] or "-", u["ultima_descarga_apk"] or "-",
+                u["ultima_consulta_en"] or "-", u["modelo_equipo"] or "-",
+            ])
+            for c_idx in range(1, len(headers) + 1):
+                c = ws.cell(row=r_idx, column=c_idx)
+                c.border = borde
+                c.alignment = Alignment(
+                    horizontal="center" if c_idx in (3, 5, 6, 7, 8, 9, 10, 12) else "left",
+                    vertical="center",
+                )
+                if c_idx == 9 and fill_e:
+                    c.fill = fill_e
+                    c.font = font_e
+                else:
+                    c.font = Font(name="Calibri", size=10, color="111827")
+
+        anchos = [34, 16, 12, 18, 14, 11, 18, 18, 22, 18, 22, 18, 20]
+        for i, w in enumerate(anchos, start=1):
+            ws.column_dimensions[get_column_letter(i)].width = w
+        ws.freeze_panes = "A2"
+        ws.auto_filter.ref = f"A1:M{max(len(datos['usuarios']) + 1, 2)}"
+
+        buf = io.BytesIO()
+        wb.save(buf)
+        buf.seek(0)
+        return send_file(
+            buf,
+            as_attachment=True,
+            download_name=f"Seguimiento_App_OTA_{datetime.now().strftime('%Y%m%d_%H%M')}.xlsx",
+            mimetype="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        )
 
     @app.route("/api/movil/ota/publicar", methods=["POST"])
     def movil_ota_publicar():
@@ -453,7 +941,6 @@ def registrar_actualizador(app, seguridad=None, registrar_evento=None):
             except Exception:
                 parsed = []
 
-            # Normalizar cada destinatario con datos reales de BD si existen
             catalogo_u = {u["id_usuario"]: u for u in _listar_usuarios_app()}
             vistos = set()
             for item in parsed:
@@ -520,7 +1007,6 @@ def registrar_actualizador(app, seguridad=None, registrar_evento=None):
             cfg["dirigida"] = registro
         else:
             cfg["general"] = registro
-            # Si había una versión dirigida con versionCode <= la nueva general, limpiarla automáticamente
             dirg_prev = cfg.get("dirigida")
             if isinstance(dirg_prev, dict):
                 try:
@@ -554,7 +1040,6 @@ def registrar_actualizador(app, seguridad=None, registrar_evento=None):
 
     @app.route("/api/movil/ota/promover", methods=["POST"])
     def movil_ota_promover():
-        """Promueve la versión dirigida (piloto) al canal GENERAL para todos los usuarios."""
         ok, err = _autorizado_ota()
         if not ok:
             return err
@@ -591,7 +1076,6 @@ def registrar_actualizador(app, seguridad=None, registrar_evento=None):
 
     @app.route("/api/movil/ota/dirigida", methods=["DELETE"])
     def movil_ota_limpiar_dirigida():
-        """Desactiva el envío dirigido sin afectar la versión general."""
         ok, err = _autorizado_ota()
         if not ok:
             return err
