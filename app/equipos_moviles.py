@@ -162,12 +162,15 @@ def _usuario_actual(Usuario):
         return None
 
 
-def _nombre_usuario(u):
+def _nombre_usuario(u, Empleado_cls=None):
     if not u:
         return "SISTEMA"
     try:
-        if getattr(u, "empleado", None):
-            n = f"{u.empleado.apellidos or ''} {u.empleado.nombres or ''}".strip()
+        emp = getattr(u, "empleado", None)
+        if emp is None and Empleado_cls is not None and getattr(u, "id_empleado", None):
+            emp = Empleado_cls.query.get(u.id_empleado)
+        if emp is not None:
+            n = getattr(emp, "nombre_completo", None) or f"{emp.apellidos or ''} {emp.nombres or ''}".strip()
             if n:
                 return n
     except Exception:
@@ -178,7 +181,7 @@ def _nombre_usuario(u):
 def _nombre_empleado(emp):
     if not emp:
         return ""
-    return f"{emp.apellidos or ''} {emp.nombres or ''}".strip()
+    return getattr(emp, "nombre_completo", None) or f"{emp.apellidos or ''} {emp.nombres or ''}".strip()
 
 
 def _accesorios_a_texto(acc_json):
@@ -3396,9 +3399,31 @@ def registrar_equipos_moviles(app, db, Usuario, Empleado, Descuento=None, valida
     # =========================================================================
     # 7. GENERACIÓN DE PDFS OFICIALES (10 FORMATOS CONSORCIO ECMAN - RADIAN)
     # =========================================================================
+    def _resolver_firmante_sistemas(valor_guardado, emp_map, u_actual=None):
+        """Resuelve siempre Apellidos y Nombres reales del encargado de Sistemas para los PDFs."""
+        txt = (valor_guardado or "").strip()
+        if txt:
+            try:
+                u_reg = Usuario.query.filter(db.func.lower(Usuario.user) == txt.lower()).first()
+                if u_reg and u_reg.id_empleado:
+                    emp_u = emp_map.get(u_reg.id_empleado) or Empleado.query.get(u_reg.id_empleado)
+                    if emp_u:
+                        nom = _nombre_empleado(emp_u)
+                        if nom:
+                            return nom
+            except Exception:
+                pass
+            if txt.upper() != "SISTEMA":
+                return txt
+        if u_actual is not None:
+            nom_act = _nombre_usuario(u_actual, Empleado)
+            if nom_act and nom_act.upper() != "SISTEMA":
+                return nom_act
+        return ""
+
     @app.route("/api/equipos_moviles/pdf/asignacion/<int:asig_id>/<tipo_pdf>", methods=["GET"])
     def em_pdf_asignacion(asig_id, tipo_pdf):
-        _, err = _exigir("ver")
+        u_actual, err = _exigir("ver")
         if err:
             return err
         a = EmAsignacion.query.get(asig_id)
@@ -3442,7 +3467,7 @@ def registrar_equipos_moviles(app, db, Usuario, Empleado, Descuento=None, valida
             "fecha_vac_fin": a.fecha_vac_fin,
             "motivo": a.motivo or "",
             "observaciones": a.observaciones or "",
-            "usuario_registro": a.usuario_registro or "",
+            "usuario_registro": _resolver_firmante_sistemas(a.usuario_registro, emp_map, u_actual),
         }
 
         if tipo_pdf == "entrega_celular":
@@ -3542,7 +3567,7 @@ def registrar_equipos_moviles(app, db, Usuario, Empleado, Descuento=None, valida
 
     @app.route("/api/equipos_moviles/pdf/incidencia/<int:inc_id>/<tipo_pdf>", methods=["GET"])
     def em_pdf_incidencia(inc_id, tipo_pdf):
-        _, err = _exigir("ver")
+        u_actual, err = _exigir("ver")
         if err:
             return err
         inc = EmIncidencia.query.get(inc_id)
@@ -3618,7 +3643,7 @@ def registrar_equipos_moviles(app, db, Usuario, Empleado, Descuento=None, valida
             "aplica_descuento": inc.aplica_descuento,
             "monto_descuento": inc.monto_descuento,
             "estado_descuento": inc.estado_descuento,
-            "usuario_registro": inc.creado_por or "",
+            "usuario_registro": _resolver_firmante_sistemas(inc.creado_por, emp_map, u_actual),
             "tipos_documentos_adjuntos": [d.tipo_documento for d in docs],
             "fotos_paths": fotos_paths,
         }
