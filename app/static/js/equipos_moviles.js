@@ -1912,6 +1912,11 @@
             let alcanceActual = 'TODOS';
             let seleccionados = new Set(); // Set de id_usuario (number)
             let catalogoUsuarios = [];
+            let tabOta = 'publicar';
+            let segCache = null;
+            let segFiltroEst = 'TODOS';
+            let segFiltroArea = '';
+            let segFiltroQ = '';
 
             const pintar = (st) => {
                 estado = st;
@@ -2032,6 +2037,19 @@
 
                 bd.innerHTML = `
                     <div style="display:flex;flex-direction:column;gap:11px">
+                        <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;border-bottom:1px solid #e2e8f0;padding-bottom:8px;flex-wrap:wrap">
+                            <div style="display:inline-flex;background:#f1f5f9;padding:3px;border-radius:10px;gap:4px">
+                                <button type="button" class="em-btn js-ota-tab" data-otab="publicar" style="height:31px;padding:0 13px;font-size:.77rem;border-radius:8px;background:#0891b2;color:#fff;border-color:transparent">
+                                    <i class="fas fa-rocket"></i> Publicar y Enviar
+                                </button>
+                                <button type="button" class="em-btn js-ota-tab" data-otab="seguimiento" style="height:31px;padding:0 13px;font-size:.77rem;border-radius:8px;background:transparent;color:#475569;border-color:transparent">
+                                    <i class="fas fa-chart-line"></i> Seguimiento de Usuarios
+                                    <span id="m-ota-seg-badge" style="display:none;background:#16a34a;color:#fff;font-size:.66rem;font-weight:700;padding:1px 6px;border-radius:999px;margin-left:4px">0/0</span>
+                                </button>
+                            </div>
+                        </div>
+
+                        <div id="m-ota-pane-pub" style="display:flex;flex-direction:column;gap:11px">
                         ${bannerVacio}
                         ${cardGeneral}
                         ${cardDirigida}
@@ -2143,6 +2161,9 @@
                                 </div>
                             </div>
                         </details>
+                        </div>
+
+                        <div id="m-ota-pane-seg" style="display:none;flex-direction:column;gap:10px"></div>
                     </div>
                 `;
 
@@ -2405,6 +2426,162 @@
                 });
 
                 setAlcance('TODOS');
+
+                // ---------- PESTAÑA SEGUIMIENTO DE USUARIOS ----------
+                const panePub = bd.querySelector('#m-ota-pane-pub');
+                const paneSeg = bd.querySelector('#m-ota-pane-seg');
+                const segBadge = bd.querySelector('#m-ota-seg-badge');
+
+                const renderSeguimiento = () => {
+                    if (!paneSeg) return;
+                    if (!segCache) {
+                        paneSeg.innerHTML = `<div class="em-vacio" style="padding:26px"><i class="fas fa-circle-notch fa-spin" style="color:#0891b2"></i><b>Cargando seguimiento de instalaciones...</b></div>`;
+                        return;
+                    }
+                    const k = segCache.kpis || { total: 0, actualizados: 0, descargados: 0, pendientes: 0, sin_conexion: 0 };
+                    if (segBadge) {
+                        segBadge.style.display = 'inline-block';
+                        segBadge.textContent = `${k.actualizados}/${k.total}`;
+                    }
+                    const lista = (segCache.usuarios || []).filter(u => {
+                        if (segFiltroEst !== 'TODOS' && u.estado !== segFiltroEst) return false;
+                        if (segFiltroArea && u.area !== segFiltroArea) return false;
+                        if (segFiltroQ && !normTxt(`${u.nombre} ${u.user} ${u.dni} ${u.area}`).includes(normTxt(segFiltroQ))) return false;
+                        return true;
+                    });
+
+                    const badgeEst = (est) => {
+                        if (est === 'ACTUALIZADO') return '<span style="background:#dcfce7;color:#15803d;font-weight:700;font-size:.7rem;padding:2px 8px;border-radius:999px;white-space:nowrap"><i class="fas fa-circle-check"></i> Actualizado</span>';
+                        if (est === 'DESCARGADO') return '<span style="background:#e0f2fe;color:#0369a1;font-weight:700;font-size:.7rem;padding:2px 8px;border-radius:999px;white-space:nowrap"><i class="fas fa-download"></i> Descargó</span>';
+                        if (est === 'PENDIENTE') return '<span style="background:#fef3c7;color:#b45309;font-weight:700;font-size:.7rem;padding:2px 8px;border-radius:999px;white-space:nowrap"><i class="fas fa-clock"></i> Pendiente</span>';
+                        return '<span style="background:#f1f5f9;color:#64748b;font-weight:700;font-size:.7rem;padding:2px 8px;border-radius:999px;white-space:nowrap"><i class="far fa-circle"></i> Sin abrir</span>';
+                    };
+
+                    const kpiBtn = (key, num, lbl, color, bgAct) => `
+                        <button type="button" class="js-seg-kpi" data-est="${key}" style="flex:1;min-width:110px;border:1.5px solid ${segFiltroEst === key ? color : '#e2e8f0'};background:${segFiltroEst === key ? bgAct : '#fff'};border-radius:10px;padding:8px 10px;cursor:pointer;text-align:center;transition:.15s">
+                            <div style="font-size:1.18rem;font-weight:800;color:${color};line-height:1.1">${num}</div>
+                            <div style="font-size:.69rem;font-weight:700;color:#475569;margin-top:2px">${lbl}</div>
+                        </button>
+                    `;
+
+                    paneSeg.innerHTML = `
+                        <div style="display:flex;gap:8px;flex-wrap:wrap">
+                            ${kpiBtn('TODOS', k.total, 'TOTAL USUARIOS', '#0f172a', '#f8fafc')}
+                            ${kpiBtn('ACTUALIZADO', k.actualizados, 'ACTUALIZADOS', '#16a34a', '#f0fdf4')}
+                            ${kpiBtn('DESCARGADO', k.descargados, 'DESCARGÓ (FALTA ABRIR)', '#0284c7', '#f0f9ff')}
+                            ${kpiBtn('PENDIENTE', k.pendientes, 'PENDIENTES', '#d97706', '#fffbeb')}
+                            ${kpiBtn('SIN_CONEXION', k.sin_conexion, 'SIN ABRIR APP', '#64748b', '#f1f5f9')}
+                        </div>
+
+                        <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;justify-content:space-between">
+                            <div style="display:flex;gap:8px;flex:1;min-width:240px;flex-wrap:wrap">
+                                <input type="text" class="em-inp" id="m-seg-q" value="${esc(segFiltroQ)}" placeholder="Buscar por nombre, usuario o DNI..." style="height:33px;flex:1;min-width:190px;font-size:.77rem">
+                                <select class="em-inp" id="m-seg-area" data-td-select="off" style="height:33px;width:180px;font-size:.77rem">
+                                    <option value="">Todas las áreas</option>
+                                    ${(segCache.areas || []).map(ar => `<option value="${esc(ar)}" ${segFiltroArea === ar ? 'selected' : ''}>${esc(ar)}</option>`).join('')}
+                                </select>
+                            </div>
+                            <div style="display:flex;gap:6px">
+                                <button type="button" class="em-btn" id="m-seg-ref" style="height:33px;font-size:.75rem"><i class="fas fa-rotate"></i> Actualizar</button>
+                                <a href="/api/movil/ota/seguimiento/excel" class="em-btn" style="height:33px;font-size:.75rem"><i class="fas fa-file-excel" style="color:#059669"></i> Excel</a>
+                            </div>
+                        </div>
+
+                        <div style="border:1px solid #e2e8f0;border-radius:10px;overflow:auto;max-height:360px">
+                            <table style="width:100%;border-collapse:collapse;font-size:.76rem">
+                                <thead>
+                                    <tr style="background:#f8fafc;color:#475569;text-align:left;position:sticky;top:0;z-index:2">
+                                        <th style="padding:8px 10px;border-bottom:1px solid #e2e8f0">Colaborador / Usuario</th>
+                                        <th style="padding:8px 10px;border-bottom:1px solid #e2e8f0">Versión Instalada</th>
+                                        <th style="padding:8px 10px;border-bottom:1px solid #e2e8f0">Estado</th>
+                                        <th style="padding:8px 10px;border-bottom:1px solid #e2e8f0">Última Descarga</th>
+                                        <th style="padding:8px 10px;border-bottom:1px solid #e2e8f0">Última Conexión</th>
+                                        <th style="padding:8px 10px;border-bottom:1px solid #e2e8f0;text-align:center">Aviso</th>
+                                    </tr>
+                                </thead>
+                                <tbody>
+                                    ${lista.length ? lista.map(u => {
+                                        const vInst = u.version_instalada_code
+                                            ? `<b>v${esc(u.version_instalada_name || '?')}</b> <span style="color:#64748b">(code ${u.version_instalada_code})</span>`
+                                            : `<span style="color:#94a3b8">Sin reporte</span>`;
+                                        const wa = u.objetivo_url ? linkWa(u.telefono, u.objetivo_name, u.objetivo_url) : '';
+                                        return `
+                                            <tr style="border-bottom:1px solid #f1f5f9">
+                                                <td style="padding:7px 10px">
+                                                    <b style="color:#0f172a">${esc(u.nombre)}</b>
+                                                    ${u.canal === 'DIRIGIDA' ? '<span style="background:#ede9fe;color:#6d28d9;font-size:.64rem;font-weight:700;padding:1px 5px;border-radius:999px;margin-left:4px">DIRIGIDA</span>' : ''}
+                                                    <div style="font-size:.7rem;color:#64748b">@${esc(u.user)}${u.area ? ` · ${esc(u.area)}` : ''}${u.modelo_equipo ? ` · ${esc(u.modelo_equipo)}` : ''}</div>
+                                                </td>
+                                                <td style="padding:7px 10px;white-space:nowrap">${vInst}</td>
+                                                <td style="padding:7px 10px">${badgeEst(u.estado)}</td>
+                                                <td style="padding:7px 10px;white-space:nowrap">
+                                                    ${u.ultima_descarga_en ? `<b>${esc(u.ultima_descarga_en)}</b><div style="font-size:.68rem;color:#64748b">${esc(u.ultima_descarga_apk)}</div>` : '<span style="color:#94a3b8">—</span>'}
+                                                </td>
+                                                <td style="padding:7px 10px;white-space:nowrap;color:#475569">${esc(u.ultima_consulta_en || '—')}</td>
+                                                <td style="padding:7px 10px;text-align:center">
+                                                    ${wa ? `<a href="${wa}" target="_blank" rel="noopener" title="Enviar enlace de actualización por WhatsApp" style="display:inline-flex;align-items:center;justify-content:center;width:28px;height:28px;border-radius:7px;background:#dcfce7;color:#15803d;text-decoration:none;font-size:.9rem"><i class="fab fa-whatsapp"></i></a>` : '<span style="color:#cbd5e1">—</span>'}
+                                                </td>
+                                            </tr>
+                                        `;
+                                    }).join('') : `<tr><td colspan="6" style="padding:20px;text-align:center;color:#64748b">No hay usuarios que coincidan con el filtro.</td></tr>`}
+                                </tbody>
+                            </table>
+                        </div>
+
+                        <div style="font-size:.71rem;color:#475569;background:#f8fafc;border:1px solid #e2e8f0;border-radius:9px;padding:7px 11px">
+                            <i class="fas fa-circle-info" style="color:#0891b2"></i>
+                            <b>Descargó</b> se registra automáticamente apenas el celular baja el APK.
+                            <b>Actualizado</b> se confirma en cuanto el usuario instala y abre la app enviando <code>&amp;v=versionCode&amp;vname=versionName</code> a <code>/api/movil/version</code>.
+                        </div>
+                    `;
+
+                    paneSeg.querySelectorAll('.js-seg-kpi').forEach(b => {
+                        b.onclick = () => { segFiltroEst = b.dataset.est; renderSeguimiento(); };
+                    });
+                    const inpQ = paneSeg.querySelector('#m-seg-q');
+                    if (inpQ) {
+                        inpQ.oninput = () => {
+                            segFiltroQ = inpQ.value;
+                            renderSeguimiento();
+                            const nInp = paneSeg.querySelector('#m-seg-q');
+                            if (nInp) { nInp.focus(); nInp.setSelectionRange(nInp.value.length, nInp.value.length); }
+                        };
+                    }
+                    const selA = paneSeg.querySelector('#m-seg-area');
+                    if (selA) selA.onchange = () => { segFiltroArea = selA.value; renderSeguimiento(); };
+                    const btnR = paneSeg.querySelector('#m-seg-ref');
+                    if (btnR) btnR.onclick = () => cargarSeguimiento(true);
+                };
+
+                const cargarSeguimiento = async (forzar) => {
+                    if (segCache && !forzar) { renderSeguimiento(); return; }
+                    segCache = null;
+                    renderSeguimiento();
+                    try {
+                        segCache = await api('/api/movil/ota/seguimiento');
+                        renderSeguimiento();
+                    } catch (e) {
+                        if (paneSeg) paneSeg.innerHTML = `<div class="em-alert-banner"><i class="fas fa-circle-exclamation"></i><div><b>Error:</b> ${esc(e.message)}</div></div>`;
+                    }
+                };
+
+                const cambiarTabOta = (t) => {
+                    tabOta = t === 'seguimiento' ? 'seguimiento' : 'publicar';
+                    bd.querySelectorAll('.js-ota-tab').forEach(b => {
+                        const act = b.dataset.otab === tabOta;
+                        b.style.background = act ? '#0891b2' : 'transparent';
+                        b.style.color = act ? '#fff' : '#475569';
+                    });
+                    if (panePub) panePub.style.display = tabOta === 'publicar' ? 'flex' : 'none';
+                    if (paneSeg) paneSeg.style.display = tabOta === 'seguimiento' ? 'flex' : 'none';
+                    if (btnPub) btnPub.style.display = tabOta === 'publicar' ? 'inline-flex' : 'none';
+                    if (tabOta === 'seguimiento') cargarSeguimiento(true);
+                };
+
+                bd.querySelectorAll('.js-ota-tab').forEach(b => {
+                    b.onclick = () => cambiarTabOta(b.dataset.otab);
+                });
+                cambiarTabOta(tabOta);
             };
 
             btnPub.onclick = () => {
