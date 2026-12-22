@@ -1887,8 +1887,16 @@
                 if (n <= 0) return '0 MB';
                 return (n / (1024 * 1024)).toFixed(2) + ' MB';
             };
+            const normTxt = (s) => String(s || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
+            const linkWa = (tel, vName, url) => {
+                const dig = String(tel || '').replace(/\D+/g, '');
+                if (!dig) return '';
+                const fono = dig.startsWith('51') ? dig : '51' + dig;
+                const msg = `Hola, ya está disponible la actualización de la App TECHDITO (v${vName}). Descárgala e instálala aquí: ${url}`;
+                return `https://wa.me/${fono}?text=${encodeURIComponent(msg)}`;
+            };
 
-            const { bg, cerrar } = abrirModal(
+            const { bg } = abrirModal(
                 'Actualización App Móvil TECHDITO (OTA)',
                 'fa-mobile-screen-button',
                 `<div class="em-vacio" style="padding:26px"><i class="fas fa-circle-notch fa-spin" style="color:#0891b2"></i><b>Consultando versión OTA publicada...</b></div>`,
@@ -1901,70 +1909,117 @@
 
             let estado = null;
             let apkFile = null;
+            let alcanceActual = 'TODOS';
+            let seleccionados = new Set(); // Set de id_usuario (number)
+            let catalogoUsuarios = [];
 
             const pintar = (st) => {
                 estado = st;
                 apkFile = null;
+                alcanceActual = 'TODOS';
+                seleccionados = new Set();
+                if (Array.isArray(st.usuarios)) catalogoUsuarios = st.usuarios;
+
+                const gen = st.general && st.general.activa ? st.general : null;
+                const dirg = st.dirigida && st.dirigida.activa ? st.dirigida : null;
                 const vcSug = (Number(st.versionCode) || 0) + 1;
                 const apks = Array.isArray(st.apks) ? st.apks : [];
 
-                const bannerActual = st.activa
+                const cardGeneral = gen
                     ? `
-                        <div style="background:#f0fdf4;border:1px solid #86efac;border-radius:12px;padding:12px 14px;display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap">
+                        <div style="background:#f0fdf4;border:1px solid #86efac;border-radius:12px;padding:11px 14px;display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap">
                             <div>
-                                <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
-                                    <span style="background:#16a34a;color:#fff;font-size:.72rem;font-weight:700;padding:2px 8px;border-radius:999px">PUBLICADA</span>
-                                    <b style="color:#0f172a;font-size:.92rem">v${esc(st.versionName)} · versionCode ${esc(st.versionCode)}</b>
-                                    <span style="background:${st.obligatoria ? '#fee2e2;color:#b91c1c' : '#e0f2fe;color:#0369a1'};font-size:.7rem;font-weight:700;padding:2px 8px;border-radius:999px">
-                                        ${st.obligatoria ? 'OBLIGATORIA' : 'Opcional'}
+                                <div style="display:flex;align-items:center;gap:7px;flex-wrap:wrap">
+                                    <span style="background:#16a34a;color:#fff;font-size:.69rem;font-weight:700;padding:2px 8px;border-radius:999px"><i class="fas fa-globe"></i> TODOS</span>
+                                    <b style="color:#0f172a;font-size:.9rem">v${esc(gen.versionName)} · versionCode ${esc(gen.versionCode)}</b>
+                                    <span style="background:${gen.obligatoria ? '#fee2e2;color:#b91c1c' : '#e0f2fe;color:#0369a1'};font-size:.68rem;font-weight:700;padding:2px 7px;border-radius:999px">
+                                        ${gen.obligatoria ? 'OBLIGATORIA' : 'Opcional'}
                                     </span>
                                 </div>
-                                <div style="font-size:.76rem;color:#334155;margin-top:4px">
-                                    <b>APK:</b> <code>${esc(st.archivo)}</code> (${fmtMB(st.tamano_bytes)})
-                                    ${st.actualizado_en ? ` · Actualizado: ${esc(st.actualizado_en)}` : ''}
-                                    ${st.actualizado_por ? ` por <b>${esc(st.actualizado_por)}</b>` : ''}
+                                <div style="font-size:.75rem;color:#334155;margin-top:3px">
+                                    <b>APK:</b> <code>${esc(gen.archivo)}</code> (${fmtMB(gen.tamano_bytes)})
+                                    ${gen.actualizado_en ? ` · ${esc(gen.actualizado_en)}` : ''}
+                                    ${gen.actualizado_por ? ` por <b>${esc(gen.actualizado_por)}</b>` : ''}
                                 </div>
-                                ${st.notas ? `<div style="font-size:.76rem;color:#475569;margin-top:4px"><i>"${esc(st.notas)}"</i></div>` : ''}
+                                ${gen.notas ? `<div style="font-size:.74rem;color:#475569;margin-top:3px"><i>"${esc(gen.notas)}"</i></div>` : ''}
                             </div>
                             <div style="display:flex;gap:6px;flex-wrap:wrap">
-                                <a href="${esc(st.url)}" class="em-btn" style="height:32px;font-size:.76rem" title="Descargar APK para pasar manualmente a celulares v1.0">
-                                    <i class="fas fa-download" style="color:#0891b2"></i> Descargar APK
-                                </a>
-                                <button type="button" class="em-btn" id="m-ota-copiar" style="height:32px;font-size:.76rem" title="Copiar enlace directo del APK">
-                                    <i class="fas fa-link"></i> Copiar link
-                                </button>
-                                <button type="button" class="em-btn" id="m-ota-editar-act" style="height:32px;font-size:.76rem" title="Cargar datos actuales para editar solo notas u obligatoria">
-                                    <i class="fas fa-pen"></i> Editar actual
-                                </button>
+                                <a href="${esc(gen.url)}" class="em-btn" style="height:30px;font-size:.74rem"><i class="fas fa-download" style="color:#0891b2"></i> APK</a>
+                                <button type="button" class="em-btn js-ota-copy" data-url="${esc(gen.url)}" style="height:30px;font-size:.74rem"><i class="fas fa-link"></i> Copiar link</button>
+                                <button type="button" class="em-btn" id="m-ota-edit-gen" style="height:30px;font-size:.74rem"><i class="fas fa-pen"></i> Editar</button>
                             </div>
                         </div>
                     `
-                    : `
-                        <div style="background:#fffbeb;border:1px solid #fcd34d;border-radius:12px;padding:11px 14px;font-size:.8rem;color:#92400e">
-                            <i class="fas fa-circle-info"></i> <b>Aún no hay una actualización OTA publicada.</b>
-                            Sube tu primer APK firmado abajo para activar <code>/api/movil/version</code>.
+                    : '';
+
+                const destsDirg = dirg && Array.isArray(dirg.destinatarios) ? dirg.destinatarios : [];
+                const cardDirigida = dirg
+                    ? `
+                        <div style="background:#f5f3ff;border:1px solid #c4b5fd;border-radius:12px;padding:11px 14px;display:flex;flex-direction:column;gap:8px">
+                            <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap">
+                                <div>
+                                    <div style="display:flex;align-items:center;gap:7px;flex-wrap:wrap">
+                                        <span style="background:#7c3aed;color:#fff;font-size:.69rem;font-weight:700;padding:2px 8px;border-radius:999px"><i class="fas fa-user-check"></i> ENVÍO DIRIGIDO (${destsDirg.length})</span>
+                                        <b style="color:#0f172a;font-size:.9rem">v${esc(dirg.versionName)} · versionCode ${esc(dirg.versionCode)}</b>
+                                        <span style="background:${dirg.obligatoria ? '#fee2e2;color:#b91c1c' : '#ede9fe;color:#5b21b6'};font-size:.68rem;font-weight:700;padding:2px 7px;border-radius:999px">
+                                            ${dirg.obligatoria ? 'OBLIGATORIA' : 'Opcional'}
+                                        </span>
+                                    </div>
+                                    <div style="font-size:.75rem;color:#334155;margin-top:3px">
+                                        <b>APK:</b> <code>${esc(dirg.archivo)}</code> (${fmtMB(dirg.tamano_bytes)})
+                                        ${dirg.actualizado_en ? ` · ${esc(dirg.actualizado_en)}` : ''}
+                                    </div>
+                                    ${dirg.notas ? `<div style="font-size:.74rem;color:#475569;margin-top:3px"><i>"${esc(dirg.notas)}"</i></div>` : ''}
+                                </div>
+                                <div style="display:flex;gap:6px;flex-wrap:wrap">
+                                    <button type="button" class="em-btn em-btn-prim" id="m-ota-promover" style="height:30px;font-size:.74rem;background:#16a34a;border-color:#16a34a" title="Liberar esta versión para TODOS los usuarios"><i class="fas fa-bullhorn"></i> Liberar a Todos</button>
+                                    <button type="button" class="em-btn" id="m-ota-edit-dir" style="height:30px;font-size:.74rem"><i class="fas fa-users-gear"></i> Editar usuarios</button>
+                                    <button type="button" class="em-btn" id="m-ota-cancel-dir" style="height:30px;font-size:.74rem;color:#dc2626" title="Desactivar envío dirigido"><i class="fas fa-xmark"></i></button>
+                                </div>
+                            </div>
+                            <div style="display:flex;flex-wrap:wrap;gap:6px">
+                                ${destsDirg.map(u => {
+                                    const wa = linkWa(u.telefono, dirg.versionName, dirg.url);
+                                    return `
+                                        <span style="display:inline-flex;align-items:center;gap:6px;background:#fff;border:1px solid #ddd6fe;border-radius:999px;padding:3px 9px;font-size:.73rem;color:#3b0764">
+                                            <b>${esc(u.nombre || u.user)}</b>
+                                            <span style="color:#64748b">@${esc(u.user)}</span>
+                                            ${wa ? `<a href="${wa}" target="_blank" rel="noopener" title="Enviar enlace directo por WhatsApp a ${esc(u.nombre)}" style="color:#16a34a;text-decoration:none;font-size:.85rem"><i class="fab fa-whatsapp"></i></a>` : ''}
+                                        </span>
+                                    `;
+                                }).join('')}
+                            </div>
                         </div>
-                    `;
+                    `
+                    : '';
+
+                const bannerVacio = (!gen && !dirg)
+                    ? `<div style="background:#fffbeb;border:1px solid #fcd34d;border-radius:12px;padding:11px 14px;font-size:.8rem;color:#92400e">
+                            <i class="fas fa-circle-info"></i> <b>Aún no hay una actualización OTA publicada.</b>
+                            Sube un APK firmado abajo y elige si deseas enviarlo a <b>Todos</b> o solo a <b>usuarios específicos</b>.
+                       </div>`
+                    : '';
 
                 const listaApksHtml = apks.length
                     ? `
-                        <div style="margin-top:12px;border:1px solid #e2e8f0;border-radius:10px;overflow:hidden">
-                            <div style="background:#f8fafc;padding:7px 12px;font-size:.74rem;font-weight:700;color:#475569;border-bottom:1px solid #e2e8f0;display:flex;justify-content:space-between;align-items:center">
-                                <span><i class="fas fa-box-archive"></i> APKs almacenados en el servidor (${apks.length})</span>
-                                <span style="font-weight:500;color:#64748b">Puedes reutilizar uno existente sin volver a subirlo</span>
+                        <div style="border:1px solid #e2e8f0;border-radius:10px;overflow:hidden">
+                            <div style="background:#f8fafc;padding:7px 12px;font-size:.74rem;font-weight:700;color:#475569;border-bottom:1px solid #e2e8f0;display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:6px">
+                                <span><i class="fas fa-box-archive"></i> APKs en el servidor (${apks.length})</span>
+                                <span style="font-weight:500;color:#64748b">Reutiliza un APK ya subido para enviarlo a usuarios específicos o a todos</span>
                             </div>
-                            <div style="max-height:145px;overflow-y:auto">
+                            <div style="max-height:140px;overflow-y:auto">
                                 ${apks.map(a => `
-                                    <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;padding:7px 12px;border-bottom:1px solid #f1f5f9;font-size:.77rem">
+                                    <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;padding:7px 12px;border-bottom:1px solid #f1f5f9;font-size:.76rem">
                                         <div style="min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">
-                                            ${a.es_actual ? '<span style="background:#dcfce7;color:#15803d;font-weight:700;font-size:.66rem;padding:1px 6px;border-radius:999px;margin-right:6px">ACTIVO</span>' : ''}
+                                            ${a.es_actual ? '<span style="background:#dcfce7;color:#15803d;font-weight:700;font-size:.65rem;padding:1px 6px;border-radius:999px;margin-right:6px">EN USO</span>' : ''}
                                             <b style="color:#0f172a">${esc(a.nombre)}</b>
                                             <span style="color:#64748b;margin-left:6px">${fmtMB(a.tamano_bytes)} · ${esc(a.fecha_mod)}</span>
                                         </div>
                                         <div style="display:flex;gap:5px;flex-shrink:0">
-                                            <button type="button" class="em-btn js-ota-usar" data-apk="${esc(a.nombre)}" style="height:26px;padding:0 8px;font-size:.72rem" title="Usar este APK en el formulario">Usar</button>
-                                            <a href="${esc(a.url)}" class="em-btn" style="height:26px;padding:0 8px;font-size:.72rem" title="Descargar"><i class="fas fa-download"></i></a>
-                                            ${a.es_actual ? '' : `<button type="button" class="em-btn js-ota-del" data-apk="${esc(a.nombre)}" style="height:26px;padding:0 8px;font-size:.72rem;color:#dc2626" title="Eliminar APK antiguo"><i class="fas fa-trash"></i></button>`}
+                                            <button type="button" class="em-btn js-ota-usar-u" data-apk="${esc(a.nombre)}" style="height:26px;padding:0 8px;font-size:.71rem;color:#6d28d9;border-color:#ddd6fe;background:#f5f3ff" title="Enviar este APK a 1 o varios usuarios específicos"><i class="fas fa-user-check"></i> A usuarios</button>
+                                            <button type="button" class="em-btn js-ota-usar-all" data-apk="${esc(a.nombre)}" style="height:26px;padding:0 8px;font-size:.71rem" title="Usar este APK para todos">A todos</button>
+                                            <a href="${esc(a.url)}" class="em-btn" style="height:26px;padding:0 7px;font-size:.71rem" title="Descargar"><i class="fas fa-download"></i></a>
+                                            ${a.es_actual ? '' : `<button type="button" class="em-btn js-ota-del" data-apk="${esc(a.nombre)}" style="height:26px;padding:0 7px;font-size:.71rem;color:#dc2626" title="Eliminar APK antiguo"><i class="fas fa-trash"></i></button>`}
                                         </div>
                                     </div>
                                 `).join('')}
@@ -1974,15 +2029,27 @@
                     : '';
 
                 bd.innerHTML = `
-                    <div style="display:flex;flex-direction:column;gap:12px">
-                        ${bannerActual}
+                    <div style="display:flex;flex-direction:column;gap:11px">
+                        ${bannerVacio}
+                        ${cardGeneral}
+                        ${cardDirigida}
 
                         <div style="border:1px solid #e2e8f0;border-radius:12px;padding:14px;background:#fff">
-                            <div style="font-size:.82rem;font-weight:700;color:#0f172a;margin-bottom:10px;display:flex;align-items:center;gap:7px">
-                                <i class="fas fa-rocket" style="color:#0891b2"></i> Publicar nueva versión (actualiza <code>/api/movil/version</code>)
+                            <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:10px">
+                                <div style="font-size:.83rem;font-weight:700;color:#0f172a;display:flex;align-items:center;gap:7px">
+                                    <i class="fas fa-rocket" style="color:#0891b2"></i> Publicar / Enviar actualización OTA
+                                </div>
+                                <div style="display:inline-flex;background:#f1f5f9;padding:3px;border-radius:9px;gap:3px" id="m-ota-alcance-tabs">
+                                    <button type="button" class="em-btn js-ota-alc" data-alc="TODOS" style="height:28px;padding:0 11px;font-size:.74rem;border-radius:7px;background:#0891b2;color:#fff;border-color:transparent">
+                                        <i class="fas fa-globe"></i> Todos los usuarios
+                                    </button>
+                                    <button type="button" class="em-btn js-ota-alc" data-alc="USUARIOS" style="height:28px;padding:0 11px;font-size:.74rem;border-radius:7px;background:transparent;color:#475569;border-color:transparent">
+                                        <i class="fas fa-user-check"></i> Solo usuarios específicos
+                                    </button>
+                                </div>
                             </div>
 
-                            <div class="em-form-grid" style="grid-template-columns:130px 150px 1fr;gap:10px">
+                            <div class="em-form-grid" style="grid-template-columns:125px 145px 1fr;gap:10px">
                                 <div class="em-campo">
                                     <label>versionCode *</label>
                                     <input type="number" min="1" step="1" class="em-inp" id="m-ota-vc" value="${vcSug}" placeholder="Ej: 3">
@@ -1994,20 +2061,36 @@
                                 <div class="em-campo" style="justify-content:flex-end">
                                     <label style="display:flex;align-items:center;gap:7px;cursor:pointer;margin-top:18px;font-weight:600;color:#0f172a;text-transform:none;letter-spacing:0">
                                         <input type="checkbox" id="m-ota-obl">
-                                        <span>Actualización obligatoria <span style="font-weight:400;color:#64748b">(oculta "Ahora no")</span></span>
+                                        <span>Obligatoria <span style="font-weight:400;color:#64748b">(oculta "Ahora no")</span></span>
                                     </label>
                                 </div>
                             </div>
 
+                            <!-- Bloque de selección de usuarios específicos -->
+                            <div id="m-ota-usuarios-box" style="display:none;margin-top:10px;border:1px solid #ddd6fe;background:#faf5ff;border-radius:10px;padding:10px 12px">
+                                <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:7px">
+                                    <b style="font-size:.77rem;color:#5b21b6"><i class="fas fa-users"></i> Destinatarios seleccionados (<span id="m-ota-u-cnt">0</span>)</b>
+                                    <div style="display:flex;gap:6px;align-items:center">
+                                        <input type="text" class="em-inp" id="m-ota-u-buscar" placeholder="Buscar por nombre, usuario, DNI o área..." style="height:30px;width:250px;font-size:.76rem;background:#fff">
+                                        <button type="button" class="em-btn" id="m-ota-u-clear" style="height:30px;padding:0 9px;font-size:.72rem">Limpiar</button>
+                                    </div>
+                                </div>
+                                <div id="m-ota-u-chips" style="display:flex;flex-wrap:wrap;gap:5px;margin-bottom:7px"></div>
+                                <div id="m-ota-u-lista" style="max-height:155px;overflow-y:auto;background:#fff;border:1px solid #e2e8f0;border-radius:8px"></div>
+                                <div style="font-size:.71rem;color:#6b21a8;margin-top:6px">
+                                    <i class="fas fa-circle-info"></i> Solo estos usuarios recibirán el aviso OTA automático (cuando su app envíe <code>?user_id=...&user=...</code> a <code>/api/movil/version</code>). Al guardar también tendrás el botón directo de <b>WhatsApp</b> por cada usuario.
+                                </div>
+                            </div>
+
                             <div class="em-campo" style="margin-top:10px">
-                                <label>Notas de la versión (lo que verán los usuarios en el celular)</label>
+                                <label>Notas de la versión</label>
                                 <textarea class="em-inp" id="m-ota-notas" rows="2" style="height:auto;padding:8px 10px" placeholder="Ej: Nuevo ícono y Login mejorado, fotos corregidas en Revalidación, contador de progreso y botón Saltar."></textarea>
                             </div>
 
-                            <div style="margin-top:10px;border:2px dashed #cbd5e1;border-radius:10px;padding:11px 14px;background:#f8fafc;display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap" id="m-ota-drop">
+                            <div style="margin-top:10px;border:2px dashed #cbd5e1;border-radius:10px;padding:10px 14px;background:#f8fafc;display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap" id="m-ota-drop">
                                 <div style="min-width:0">
-                                    <div style="font-size:.8rem;font-weight:700;color:#0f172a" id="m-ota-apk-lbl">Ningún APK nuevo seleccionado</div>
-                                    <div style="font-size:.73rem;color:#64748b" id="m-ota-apk-sub">Sube el archivo <code>.apk</code> firmado (ej. <code>techdito-v1.2.apk</code>) o elige uno existente abajo.</div>
+                                    <div style="font-size:.79rem;font-weight:700;color:#0f172a" id="m-ota-apk-lbl">Ningún APK nuevo seleccionado</div>
+                                    <div style="font-size:.72rem;color:#64748b" id="m-ota-apk-sub">Sube un <code>.apk</code> firmado nuevo o haz clic en <b>A usuarios / A todos</b> en un APK ya subido abajo.</div>
                                 </div>
                                 <div style="display:flex;gap:8px;align-items:center">
                                     <input type="file" id="m-ota-file" accept=".apk,application/vnd.android.package-archive" style="display:none">
@@ -2017,7 +2100,7 @@
                             </div>
 
                             <div id="m-ota-prog-wrap" style="display:none;margin-top:10px">
-                                <div style="display:flex;justify-content:space-between;font-size:.75rem;font-weight:600;color:#0369a1;margin-bottom:4px">
+                                <div style="display:flex;justify-content:space-between;font-size:.74rem;font-weight:600;color:#0369a1;margin-bottom:4px">
                                     <span id="m-ota-prog-txt">Subiendo APK al servidor...</span>
                                     <span id="m-ota-prog-pct">0%</span>
                                 </div>
@@ -2029,9 +2112,18 @@
 
                         ${listaApksHtml}
 
-                        <details style="font-size:.75rem;color:#475569;background:#f8fafc;border:1px solid #e2e8f0;border-radius:10px;padding:8px 12px">
-                            <summary style="cursor:pointer;font-weight:700;color:#334155">Ver respuesta JSON actual de <code>GET /api/movil/version</code></summary>
-                            <pre style="margin:8px 0 0;padding:8px 10px;background:#0f172a;color:#e2e8f0;border-radius:8px;overflow:auto;font-size:.72rem">${esc(JSON.stringify(st.json_publico || { versionCode: 0 }, null, 2))}</pre>
+                        <details style="font-size:.74rem;color:#475569;background:#f8fafc;border:1px solid #e2e8f0;border-radius:10px;padding:7px 12px">
+                            <summary style="cursor:pointer;font-weight:700;color:#334155">Ver respuesta JSON de <code>GET /api/movil/version</code></summary>
+                            <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:8px;margin-top:8px">
+                                <div>
+                                    <div style="font-weight:700;color:#15803d;margin-bottom:4px">Canal General (otros usuarios):</div>
+                                    <pre style="margin:0;padding:8px 10px;background:#0f172a;color:#e2e8f0;border-radius:8px;overflow:auto;font-size:.7rem">${esc(JSON.stringify(st.json_publico_general || { versionCode: 0 }, null, 2))}</pre>
+                                </div>
+                                <div>
+                                    <div style="font-weight:700;color:#6d28d9;margin-bottom:4px">Canal Dirigido (usuarios seleccionados):</div>
+                                    <pre style="margin:0;padding:8px 10px;background:#0f172a;color:#e2e8f0;border-radius:8px;overflow:auto;font-size:.7rem">${esc(JSON.stringify(st.json_publico_dirigida || { versionCode: 0 }, null, 2))}</pre>
+                                </div>
+                            </div>
                         </details>
                     </div>
                 `;
@@ -2043,6 +2135,90 @@
                 const lblApk = bd.querySelector('#m-ota-apk-lbl');
                 const subApk = bd.querySelector('#m-ota-apk-sub');
                 const drop = bd.querySelector('#m-ota-drop');
+                const uBox = bd.querySelector('#m-ota-usuarios-box');
+                const uBuscar = bd.querySelector('#m-ota-u-buscar');
+                const uLista = bd.querySelector('#m-ota-u-lista');
+                const uChips = bd.querySelector('#m-ota-u-chips');
+                const uCnt = bd.querySelector('#m-ota-u-cnt');
+
+                const pintarChipsYLista = () => {
+                    const q = normTxt(uBuscar ? uBuscar.value : '');
+                    const mapaU = new Map(catalogoUsuarios.map(u => [u.id_usuario, u]));
+                    if (uCnt) uCnt.textContent = String(seleccionados.size);
+                    if (uChips) {
+                        uChips.innerHTML = seleccionados.size
+                            ? Array.from(seleccionados).map(id => {
+                                const u = mapaU.get(id);
+                                if (!u) return '';
+                                return `<span style="display:inline-flex;align-items:center;gap:5px;background:#7c3aed;color:#fff;padding:2px 8px;border-radius:999px;font-size:.72rem;font-weight:600">
+                                    ${esc(u.nombre)} <small style="opacity:.85">@${esc(u.user)}</small>
+                                    <button type="button" class="js-ota-rm-u" data-uid="${id}" style="background:none;border:none;color:#fff;cursor:pointer;padding:0;font-size:.82rem;line-height:1">&times;</button>
+                                </span>`;
+                            }).join('')
+                            : `<span style="font-size:.72rem;color:#7e22ce">Marca uno o varios usuarios de la lista abajo.</span>`;
+                        uChips.querySelectorAll('.js-ota-rm-u').forEach(b => {
+                            b.onclick = () => {
+                                seleccionados.delete(Number(b.dataset.uid));
+                                pintarChipsYLista();
+                            };
+                        });
+                    }
+                    if (uLista) {
+                        const filtrados = catalogoUsuarios.filter(u => {
+                            if (!q) return true;
+                            return normTxt(`${u.nombre} ${u.user} ${u.dni} ${u.area} ${u.rol}`).includes(q);
+                        });
+                        if (!filtrados.length) {
+                            uLista.innerHTML = `<div style="padding:12px;text-align:center;font-size:.76rem;color:#64748b">Sin coincidencias para "${esc(uBuscar.value)}".</div>`;
+                        } else {
+                            uLista.innerHTML = filtrados.slice(0, 120).map(u => {
+                                const chk = seleccionados.has(u.id_usuario);
+                                return `
+                                    <label style="display:flex;align-items:center;justify-content:space-between;gap:8px;padding:6px 10px;border-bottom:1px solid #f1f5f9;cursor:pointer;font-size:.76rem;background:${chk ? '#f5f3ff' : '#fff'}">
+                                        <span style="display:flex;align-items:center;gap:8px;min-width:0">
+                                            <input type="checkbox" class="js-ota-chk-u" data-uid="${u.id_usuario}" ${chk ? 'checked' : ''}>
+                                            <span style="min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">
+                                                <b style="color:#0f172a">${esc(u.nombre)}</b>
+                                                <span style="color:#64748b;margin-left:5px">@${esc(u.user)}</span>
+                                                ${u.dni ? `<span style="color:#94a3b8;margin-left:5px">${esc(u.dni)}</span>` : ''}
+                                            </span>
+                                        </span>
+                                        <span style="font-size:.68rem;color:#64748b;background:#f1f5f9;padding:1px 7px;border-radius:999px;flex-shrink:0">${esc(u.area || u.rol || 'App')}</span>
+                                    </label>
+                                `;
+                            }).join('');
+                            uLista.querySelectorAll('.js-ota-chk-u').forEach(cb => {
+                                cb.onchange = () => {
+                                    const id = Number(cb.dataset.uid);
+                                    if (cb.checked) seleccionados.add(id);
+                                    else seleccionados.delete(id);
+                                    pintarChipsYLista();
+                                };
+                            });
+                        }
+                    }
+                };
+
+                const setAlcance = (nuevo) => {
+                    alcanceActual = nuevo === 'USUARIOS' ? 'USUARIOS' : 'TODOS';
+                    bd.querySelectorAll('.js-ota-alc').forEach(b => {
+                        const act = b.dataset.alc === alcanceActual;
+                        b.style.background = act ? (alcanceActual === 'USUARIOS' ? '#7c3aed' : '#0891b2') : 'transparent';
+                        b.style.color = act ? '#fff' : '#475569';
+                    });
+                    if (uBox) uBox.style.display = alcanceActual === 'USUARIOS' ? 'block' : 'none';
+                    btnPub.innerHTML = alcanceActual === 'USUARIOS'
+                        ? '<i class="fas fa-paper-plane"></i> Enviar a Usuarios Seleccionados'
+                        : '<i class="fas fa-cloud-arrow-up"></i> Publicar para Todos';
+                    if (alcanceActual === 'USUARIOS') pintarChipsYLista();
+                };
+
+                bd.querySelectorAll('.js-ota-alc').forEach(b => {
+                    b.onclick = () => setAlcance(b.dataset.alc);
+                });
+                if (uBuscar) uBuscar.oninput = () => pintarChipsYLista();
+                const btnClr = bd.querySelector('#m-ota-u-clear');
+                if (btnClr) btnClr.onclick = () => { seleccionados.clear(); pintarChipsYLista(); };
 
                 bd.querySelector('#m-ota-elegir').onclick = () => inpFile.click();
                 inpFile.onchange = () => {
@@ -2059,7 +2235,6 @@
                     subApk.textContent = 'APK nuevo listo para subir al servidor.';
                     drop.style.borderColor = '#0891b2';
                     drop.style.background = '#f0f9ff';
-                    // Intentar deducir versionName desde el nombre del archivo (ej. techdito-v1.2.apk -> 1.2)
                     const vnEl = bd.querySelector('#m-ota-vn');
                     if (vnEl && !vnEl.value.trim()) {
                         const m = f.name.match(/v?(\d+\.\d+(?:\.\d+)?)/i);
@@ -2067,46 +2242,86 @@
                     }
                 };
 
-                const btnCop = bd.querySelector('#m-ota-copiar');
-                if (btnCop && st.url) {
-                    btnCop.onclick = async () => {
+                bd.querySelectorAll('.js-ota-copy').forEach(b => {
+                    b.onclick = async () => {
+                        const u = b.dataset.url;
                         try {
-                            await navigator.clipboard.writeText(st.url);
+                            await navigator.clipboard.writeText(u);
                             toast('Enlace del APK copiado al portapapeles.', 'ok');
                         } catch (_) {
-                            window.prompt('Copia el enlace del APK:', st.url);
+                            window.prompt('Copia el enlace del APK:', u);
                         }
                     };
-                }
+                });
 
-                const btnEditAct = bd.querySelector('#m-ota-editar-act');
-                if (btnEditAct && st.activa) {
-                    btnEditAct.onclick = () => {
-                        apkFile = null;
-                        inpFile.value = '';
-                        inpEx.value = st.archivo;
-                        bd.querySelector('#m-ota-vc').value = st.versionCode;
-                        bd.querySelector('#m-ota-vn').value = st.versionName;
-                        bd.querySelector('#m-ota-notas').value = st.notas || '';
-                        bd.querySelector('#m-ota-obl').checked = !!st.obligatoria;
-                        lblApk.textContent = `Usando APK existente: ${st.archivo}`;
-                        subApk.textContent = 'Editando metadatos de la versión actual (no vuelve a subir el archivo).';
-                        drop.style.borderColor = '#16a34a';
-                        drop.style.background = '#f0fdf4';
+                const cargarEnFormulario = (canalObj, modoAlcance) => {
+                    apkFile = null;
+                    inpFile.value = '';
+                    inpEx.value = canalObj.archivo || '';
+                    bd.querySelector('#m-ota-vc').value = canalObj.versionCode || vcSug;
+                    bd.querySelector('#m-ota-vn').value = canalObj.versionName || '';
+                    bd.querySelector('#m-ota-notas').value = canalObj.notas || '';
+                    bd.querySelector('#m-ota-obl').checked = !!canalObj.obligatoria;
+                    lblApk.textContent = `Usando APK existente: ${canalObj.archivo}`;
+                    subApk.textContent = 'No volverá a subir el archivo; solo actualiza versión y destinatarios.';
+                    drop.style.borderColor = '#16a34a';
+                    drop.style.background = '#f0fdf4';
+                    seleccionados = new Set((canalObj.destinatarios || []).map(d => Number(d.id_usuario)).filter(Boolean));
+                    setAlcance(modoAlcance);
+                };
+
+                const btnEditGen = bd.querySelector('#m-ota-edit-gen');
+                if (btnEditGen && gen) btnEditGen.onclick = () => cargarEnFormulario(gen, 'TODOS');
+                const btnEditDir = bd.querySelector('#m-ota-edit-dir');
+                if (btnEditDir && dirg) btnEditDir.onclick = () => cargarEnFormulario(dirg, 'USUARIOS');
+
+                const btnProm = bd.querySelector('#m-ota-promover');
+                if (btnProm && dirg) {
+                    btnProm.onclick = async () => {
+                        if (!confirm(`¿Liberar la versión v${dirg.versionName} (code ${dirg.versionCode}) para TODOS los usuarios de la app?`)) return;
+                        try {
+                            const r = await api('/api/movil/ota/promover', { method: 'POST' });
+                            toast(`¡v${dirg.versionName} liberada para todos los usuarios!`, 'ok');
+                            pintar(r);
+                        } catch (e) { toast(e.message, 'mal'); }
                     };
                 }
 
-                bd.querySelectorAll('.js-ota-usar').forEach(b => {
-                    b.onclick = () => {
-                        const nom = b.dataset.apk;
-                        apkFile = null;
-                        inpFile.value = '';
-                        inpEx.value = nom;
-                        lblApk.textContent = `Usando APK existente: ${nom}`;
-                        subApk.textContent = 'Se activará este APK del servidor con los datos del formulario.';
-                        drop.style.borderColor = '#16a34a';
-                        drop.style.background = '#f0fdf4';
+                const btnCancDir = bd.querySelector('#m-ota-cancel-dir');
+                if (btnCancDir && dirg) {
+                    btnCancDir.onclick = async () => {
+                        if (!confirm('¿Desactivar el envío dirigido a usuarios específicos? (La versión general no se afecta.)')) return;
+                        try {
+                            const r = await api('/api/movil/ota/dirigida', { method: 'DELETE' });
+                            toast('Envío dirigido desactivado.', 'ok');
+                            pintar(r);
+                        } catch (e) { toast(e.message, 'mal'); }
                     };
+                }
+
+                const usarApkExistente = (nom, modoAlc) => {
+                    apkFile = null;
+                    inpFile.value = '';
+                    inpEx.value = nom;
+                    lblApk.textContent = `Usando APK existente: ${nom}`;
+                    subApk.textContent = modoAlc === 'USUARIOS'
+                        ? 'Selecciona abajo los usuarios a quienes enviar esta versión.'
+                        : 'Se publicará este APK para todos los usuarios.';
+                    drop.style.borderColor = modoAlc === 'USUARIOS' ? '#7c3aed' : '#16a34a';
+                    drop.style.background = modoAlc === 'USUARIOS' ? '#faf5ff' : '#f0fdf4';
+                    const vnEl = bd.querySelector('#m-ota-vn');
+                    if (vnEl && !vnEl.value.trim()) {
+                        const m = nom.match(/v?(\d+\.\d+(?:\.\d+)?)/i);
+                        if (m) vnEl.value = m[1];
+                    }
+                    setAlcance(modoAlc);
+                };
+
+                bd.querySelectorAll('.js-ota-usar-u').forEach(b => {
+                    b.onclick = () => usarApkExistente(b.dataset.apk, 'USUARIOS');
+                });
+                bd.querySelectorAll('.js-ota-usar-all').forEach(b => {
+                    b.onclick = () => usarApkExistente(b.dataset.apk, 'TODOS');
                 });
 
                 bd.querySelectorAll('.js-ota-del').forEach(b => {
@@ -2120,6 +2335,8 @@
                         } catch (e) { toast(e.message, 'mal'); }
                     };
                 });
+
+                setAlcance('TODOS');
             };
 
             btnPub.onclick = () => {
@@ -2132,12 +2349,20 @@
                 if (!vc || vc < 1) { toast('Ingresa un versionCode válido (ej. 3).', 'mal'); return; }
                 if (!vn) { toast('Ingresa un versionName válido (ej. 1.2).', 'mal'); return; }
                 if (!apkFile && !ex) { toast('Selecciona un archivo .apk nuevo o elige uno existente del servidor.', 'mal'); return; }
+                if (alcanceActual === 'USUARIOS' && seleccionados.size === 0) {
+                    toast('Selecciona al menos 1 usuario destinatario.', 'mal');
+                    return;
+                }
 
                 const fd = new FormData();
                 fd.append('versionCode', String(vc));
                 fd.append('versionName', vn);
                 fd.append('notas', notas);
                 fd.append('obligatoria', obl ? '1' : '0');
+                fd.append('alcance', alcanceActual);
+                if (alcanceActual === 'USUARIOS') {
+                    fd.append('destinatarios', JSON.stringify(Array.from(seleccionados)));
+                }
                 if (apkFile) fd.append('archivo_apk', apkFile);
                 else fd.append('archivo_existente', ex);
 
@@ -2163,7 +2388,10 @@
                     let data = {};
                     try { data = JSON.parse(xhr.responseText || '{}'); } catch (_) {}
                     if (xhr.status >= 200 && xhr.status < 300 && data.success) {
-                        toast(`¡Versión v${data.versionName} (code ${data.versionCode}) publicada correctamente!`, 'ok');
+                        const msg = alcanceActual === 'USUARIOS'
+                            ? `¡Versión v${vn} (code ${vc}) activada solo para ${seleccionados.size} usuario(s)!`
+                            : `¡Versión v${vn} (code ${vc}) publicada para TODOS los usuarios!`;
+                        toast(msg, 'ok');
                         pintar(data);
                     } else if (xhr.status === 413) {
                         if (progWrap) progWrap.style.display = 'none';
@@ -2182,7 +2410,7 @@
             };
 
             try {
-                const st = await api('/api/movil/ota/estado');
+                const st = await api('/api/movil/ota/estado?con_usuarios=1');
                 pintar(st);
             } catch (e) {
                 bd.innerHTML = `<div class="em-alert-banner"><i class="fas fa-circle-exclamation"></i><div><b>Error:</b> ${esc(e.message)}</div></div>`;
