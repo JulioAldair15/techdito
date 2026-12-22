@@ -2533,11 +2533,15 @@ def registrar_equipos_moviles(app, db, Usuario, Empleado, Descuento=None, valida
         obs_item = _norm_texto(item.get("observaciones") or "")
         cond_default = {
             "CONFORME": "BUEN ESTADO",
+            "FALTANTE_ACCESORIO": "EQUIPO OK — SIN ACCESORIOS COMPLETOS",
             "DANADO": "DEVUELTO CON DAÑO / FALTANTE",
             "PERDIDO": "ALEGA PÉRDIDA AL CESE / DEVOLUCIÓN",
             "ROBADO": "ALEGA ROBO AL CESE / DEVOLUCIÓN",
             "NO_DEVUELTO": "NO DEVUELTO AL CESE (RETENCIÓN)",
         }.get(resultado, "BUEN ESTADO")
+        acc_falt_txt = _norm_texto(item.get("accesorios_afectados") or "")
+        if resultado == "FALTANTE_ACCESORIO" and acc_falt_txt and not _norm_texto(item.get("condicion_devolucion") or ""):
+            cond_default = f"EQUIPO OK — FALTA: {acc_falt_txt}"
         cond_dev = _norm_texto(item.get("condicion_devolucion") or cond_default).upper()
 
         a.fecha_devolucion = fecha_dev
@@ -2560,8 +2564,8 @@ def registrar_equipos_moviles(app, db, Usuario, Empleado, Descuento=None, valida
 
         # 1. Estado del equipo en inventario
         if eq:
-            if resultado == "CONFORME":
-                eq.estado = estado_dest_raw if estado_dest_raw in ("DISPONIBLE", "DE_BAJA") else "DISPONIBLE"
+            if resultado in ("CONFORME", "FALTANTE_ACCESORIO"):
+                eq.estado = estado_dest_raw if estado_dest_raw in ("DISPONIBLE", "EN_SOPORTE", "DE_BAJA") else "DISPONIBLE"
                 eq.condicion = "USADO" if eq.condicion == "NUEVO_EN_CAJA" else eq.condicion
             elif resultado == "DANADO":
                 eq.estado = estado_dest_raw if estado_dest_raw in ("EN_SOPORTE", "DE_BAJA", "DISPONIBLE") else "EN_SOPORTE"
@@ -2609,18 +2613,20 @@ def registrar_equipos_moviles(app, db, Usuario, Empleado, Descuento=None, valida
                     fecha_mov=fecha_dev, motivo=f"{motivo_item} ({a.codigo_acta})", usuario_txt=actor,
                 )
 
-        # 4. Crear incidencia + descuento automático si hubo daño, pérdida, robo o no devolución
+        # 4. Crear incidencia + descuento automático si hubo faltante de accesorios, daño, pérdida, robo o no devolución
         inc_creada = None
-        crear_inc = resultado in ("DANADO", "PERDIDO", "ROBADO", "NO_DEVUELTO") and bool(item.get("crear_incidencia", True))
+        crear_inc = resultado in ("FALTANTE_ACCESORIO", "DANADO", "PERDIDO", "ROBADO", "NO_DEVUELTO") and bool(item.get("crear_incidencia", True))
         if crear_inc:
             cod_inc = _siguiente_codigo(EmIncidencia, "INC", "codigo_incidencia")
             tipo_inc = {
+                "FALTANTE_ACCESORIO": "DANO_CAMPO",
                 "DANADO": "DANO_CAMPO",
                 "PERDIDO": "PERDIDA",
                 "ROBADO": "ROBO",
                 "NO_DEVUELTO": "PERDIDA",
             }[resultado]
             subtipo_def = {
+                "FALTANTE_ACCESORIO": "FALTANTE_ACCESORIOS",
                 "DANADO": "DANO_EN_DEVOLUCION_CESE" if es_cese else "DANO_EN_DEVOLUCION",
                 "PERDIDO": "PERDIDA_AL_CESE" if es_cese else "EXTRAVIO",
                 "ROBADO": "ROBO_AL_CESE" if es_cese else "ROBO_VIA_PUBLICA",
@@ -2632,8 +2638,13 @@ def registrar_equipos_moviles(app, db, Usuario, Empleado, Descuento=None, valida
             )).strip().upper()
             nro_den = _norm_texto(item.get("nro_denuncia_comisaria") or "") or None
             tipo_eq_lbl = "Cargador portátil" if (eq and eq.tipo == "CARGADOR_PORTATIL") else "Equipo móvil"
-            desc_hechos = obs_item or f"{tipo_eq_lbl} reportado como {cond_dev} durante proceso de {motivo_item}."
-            obs_rrhh = f"[{motivo_item}] {cond_dev}." + (
+            detalle_falt = f" Accesorios no devueltos: {acc_falt_txt}." if acc_falt_txt else ""
+            desc_hechos = (obs_item + detalle_falt).strip() if obs_item else (
+                f"{tipo_eq_lbl} devuelto con faltante de accesorios ({acc_falt_txt or cond_dev}) en {motivo_item}."
+                if resultado == "FALTANTE_ACCESORIO"
+                else f"{tipo_eq_lbl} reportado como {cond_dev} durante proceso de {motivo_item}.{detalle_falt}"
+            )
+            obs_rrhh = f"[{motivo_item}] {cond_dev}.{detalle_falt}" + (
                 f" Descuento {'en liquidación de beneficios sociales' if es_cese else 'en planilla'}: S/ {monto_desc:.2f} ({cuotas_desc} cuota(s))."
                 if aplica_desc else " Pendiente de evaluación económica / cotización."
             )
@@ -2657,8 +2668,8 @@ def registrar_equipos_moviles(app, db, Usuario, Empleado, Descuento=None, valida
                 estado_caso=estado_caso_inc,
                 fecha_incidente=fecha_dev,
                 fecha_reporte=_hoy_lima(),
-                equipo_operativo="NO" if resultado != "CONFORME" else "SI",
-                accesorios_afectados=_norm_texto(item.get("accesorios_afectados") or "") or None,
+                equipo_operativo="SI" if resultado in ("CONFORME", "FALTANTE_ACCESORIO") else "NO",
+                accesorios_afectados=acc_falt_txt or None,
                 descripcion_hechos=desc_hechos,
                 denuncia_policial=denuncia_val,
                 nro_denuncia_comisaria=nro_den,
@@ -3706,6 +3717,7 @@ def registrar_equipos_moviles(app, db, Usuario, Empleado, Descuento=None, valida
                     "codigo": inc_dev.codigo_incidencia or f"INC-{inc_dev.id:04d}",
                     "tipo": inc_dev.tipo or "",
                     "subtipo": inc_dev.subtipo_dano or "",
+                    "accesorios_afectados": inc_dev.accesorios_afectados or "",
                     "denuncia_policial": inc_dev.denuncia_policial or "",
                     "nro_denuncia": inc_dev.nro_denuncia_comisaria or "",
                     "aplica_descuento": bool(inc_dev.aplica_descuento),

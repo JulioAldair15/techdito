@@ -680,10 +680,16 @@ def generar_acta_devolucion(datos, logo_path=None):
                 "DANO_CAMPO": "DEVUELTO CON DAÑO / FALTANTE",
                 "REPARACION": "DEVUELTO PARA REPARACIÓN",
             }
-            lbl_inc = tipo_map.get((inc_dev.get("tipo") or "").upper(), inc_dev.get("tipo") or "INCIDENCIA")
+            lbl_inc = (
+                "EQUIPO CONFORME — FALTANTE DE ACCESORIOS"
+                if (inc_dev.get("subtipo") or "").upper() == "FALTANTE_ACCESORIOS"
+                else tipo_map.get((inc_dev.get("tipo") or "").upper(), inc_dev.get("tipo") or "INCIDENCIA")
+            )
             det_lines = [
                 f"<b>ESTADO DE RECEPCIÓN / CESE:</b> {lbl_inc} (Incidencia <b>{_esc(inc_dev.get('codigo') or '')}</b>)",
             ]
+            if inc_dev.get("accesorios_afectados"):
+                det_lines.append(f"<b>Accesorios no devueltos / faltantes:</b> {_esc(inc_dev.get('accesorios_afectados'))}")
             if inc_dev.get("nro_denuncia"):
                 det_lines.append(f"<b>Denuncia policial:</b> {_esc(inc_dev.get('nro_denuncia'))}")
             if inc_dev.get("aplica_descuento") and monto_d > 0:
