@@ -861,9 +861,16 @@
                                                 ${nCel ? `<span class="em-badge em-b-blue"><i class="fas fa-mobile-screen-button"></i> ${nCel} Cel.</span>` : ''}
                                                 ${nPb ? `<span class="em-badge em-b-cyan"><i class="fas fa-battery-full"></i> ${nPb} Power Bank</span>` : ''}
                                             </div>
-                                            <button type="button" class="em-btn em-btn-sm em-as-histtit" data-id="${g.rep.id}" style="margin-top:6px;height:25px;font-size:.7rem;color:#0891b2;border-color:#bae6fd;background:#f0f9ff" title="Ver y editar trazabilidad, fechas y PDF físicos de este colaborador">
-                                                <i class="fas fa-timeline"></i> ${g.historial_titular_total > 1 ? `Historial / Trazabilidad (${g.historial_titular_total} equipos)` : 'Trazabilidad y PDF (1 equipo)'}
-                                            </button>
+                                            <div style="display:flex;gap:5px;flex-wrap:wrap;margin-top:6px">
+                                                <button type="button" class="em-btn em-btn-sm em-as-histtit" data-id="${g.rep.id}" style="height:25px;font-size:.7rem;color:#0891b2;border-color:#bae6fd;background:#f0f9ff" title="Ver y editar trazabilidad, fechas y PDF físicos de este colaborador">
+                                                    <i class="fas fa-timeline"></i> ${g.historial_titular_total > 1 ? `Historial (${g.historial_titular_total})` : 'Trazabilidad'}
+                                                </button>
+                                                ${this.puedeGestionar() ? `
+                                                    <button type="button" class="em-btn em-btn-sm em-as-cese" data-id="${g.rep.id}" style="height:25px;font-size:.7rem;color:#b91c1c;border-color:#fecaca;background:#fef2f2" title="Retiro / Cese: devolver celular y cargador portátil juntos (incluye daño, pérdida o robo)">
+                                                        <i class="fas fa-user-slash"></i> Retiro / Cese
+                                                    </button>
+                                                ` : ''}
+                                            </div>
                                         </td>
                                         <td>
                                             <div class="em-as-eq-stack">
@@ -983,7 +990,8 @@
                 wrap.querySelectorAll('.em-as-pdfs').forEach(b => b.onclick = () => this.modalPdfsAsignacion(this.asignaciones.find(x => x.id === Number(b.dataset.id))));
                 wrap.querySelectorAll('.em-as-histtit').forEach(b => b.onclick = () => this.modalHistorialTitular(this.asignaciones.find(x => x.id === Number(b.dataset.id))));
                 wrap.querySelectorAll('.em-as-doc').forEach(b => b.onclick = () => this.modalDocumentos({ asignacion_id: Number(b.dataset.id) }));
-                wrap.querySelectorAll('.em-as-dev').forEach(b => b.onclick = () => this.modalDevolver(Number(b.dataset.id)));
+                wrap.querySelectorAll('.em-as-dev').forEach(b => b.onclick = () => this.modalDevolver(Number(b.dataset.id), { modoCese: false }));
+                wrap.querySelectorAll('.em-as-cese').forEach(b => b.onclick = () => this.modalDevolver(Number(b.dataset.id), { modoCese: true }));
                 wrap.querySelectorAll('.em-as-camb').forEach(b => b.onclick = () => this.modalCambiar(this.asignaciones.find(x => x.id === Number(b.dataset.id))));
                 wrap.querySelectorAll('.em-as-vac').forEach(b => b.onclick = () => this.modalVacaciones(this.asignaciones.find(x => x.id === Number(b.dataset.id))));
                 wrap.querySelectorAll('.em-as-retvac').forEach(b => b.onclick = async () => {
@@ -1663,43 +1671,339 @@
             };
         },
 
-        modalDevolver(asigId) {
-            const html = `
-                <div class="em-grid-2">
-                    <div class="em-campo"><label>Fecha de Devolución</label><input type="date" class="em-inp" id="m-dev-fec" value="${hoyIso()}"></div>
-                    <div class="em-campo"><label>Estado destino del equipo</label>
-                        <select class="em-sel" id="m-dev-est">
-                            <option value="DISPONIBLE">Disponible en Almacén</option>
-                            <option value="EN_SOPORTE">Enviar a Soporte Técnico</option>
-                            <option value="DE_BAJA">Dar de Baja</option>
-                        </select>
+        modalDevolver(asigId, opts) {
+            const modoCese = !!(opts && opts.modoCese);
+            const a0 = (this.asignaciones || []).find(x => x.id === Number(asigId));
+            // Reunir todos los equipos activos (Celular + Cargador Portátil) del mismo colaborador
+            const activosColab = a0
+                ? (this.asignaciones || []).filter(x => {
+                    if (!['ACTIVA', 'EN_VACACIONES'].includes(x.estado)) return false;
+                    if (a0.empleado_id && x.empleado_id) return Number(x.empleado_id) === Number(a0.empleado_id);
+                    if (a0.dni && x.dni) return String(x.dni).trim() === String(a0.dni).trim();
+                    return String(x.colaborador || '').trim() === String(a0.colaborador || '').trim();
+                })
+                : [];
+            const listaEq = activosColab.length ? activosColab : (a0 ? [a0] : [{ id: asigId, equipo_marca_modelo: 'Equipo asignado', equipo_tipo: 'CELULAR', colaborador: '' }]);
+            const prioT = t => (t === 'CELULAR' ? 0 : (t === 'TABLET' ? 1 : 2));
+            listaEq.sort((x, y) => prioT(x.equipo_tipo) - prioT(y.equipo_tipo) || (x.id === Number(asigId) ? -1 : 1));
+
+            const colabNombre = a0 ? a0.colaborador : '';
+            const colabSub = a0 ? `${a0.dni || ''}${a0.area ? ' · ' + a0.area : ''}` : '';
+
+            const cardEquipo = (eq, idx) => {
+                const esPb = eq.equipo_tipo === 'CARGADOR_PORTATIL';
+                const marcado = modoCese || eq.id === Number(asigId) || listaEq.length === 1;
+                const valRef = Number(eq.equipo_valor_referencial || 0);
+                return `
+                    <div class="m-dev-item" data-asig-id="${eq.id}" data-tipo="${esc(eq.equipo_tipo || 'CELULAR')}" data-valref="${valRef}" style="border:1.5px solid ${marcado ? '#cbd5e1' : '#e2e8f0'};border-radius:11px;padding:11px 13px;background:${marcado ? '#fff' : '#f8fafc'};opacity:${marcado ? '1' : '.68'};transition:.15s">
+                        <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap">
+                            <label style="display:flex;align-items:center;gap:9px;cursor:pointer;min-width:0;flex:1">
+                                ${listaEq.length > 1 ? `<input type="checkbox" class="js-dev-inc" ${marcado ? 'checked' : ''}>` : `<input type="hidden" class="js-dev-inc" value="1">`}
+                                <span style="width:32px;height:32px;border-radius:9px;background:${esPb ? '#ecfeff;color:#0891b2' : '#eff6ff;color:#2563eb'};display:inline-flex;align-items:center;justify-content:center;flex-shrink:0">
+                                    <i class="fas ${esPb ? 'fa-battery-full' : 'fa-mobile-screen-button'}"></i>
+                                </span>
+                                <span style="min-width:0">
+                                    <b style="color:#0f172a;font-size:.84rem">${esc(eq.equipo_marca_modelo)}</b>
+                                    <span class="em-badge ${esPb ? 'em-b-cyan' : 'em-b-blue'}" style="margin-left:5px">${esc(TIPOS_EQUIPO[eq.equipo_tipo] || eq.equipo_tipo)}</span>
+                                    <div style="font-size:.72rem;color:#64748b" class="em-mono">${esc(eq.equipo_imei || eq.equipo_serie || eq.codigo_acta || '')}${eq.linea_numero ? ' · 📱 ' + esc(eq.linea_numero) : ''}${valRef > 0 ? ` · Valor ref.: S/ ${valRef.toFixed(2)}` : ''}</div>
+                                </span>
+                            </label>
+                            <div style="min-width:245px">
+                                <select class="em-sel js-dev-res" data-td-select="off" style="height:33px;font-size:.77rem;font-weight:700">
+                                    <option value="CONFORME">✅ Devuelto conforme (Buen estado)</option>
+                                    <option value="DANADO">🔧 Devuelto con daño / faltante</option>
+                                    <option value="PERDIDO">🚨 No devuelve — Alega Pérdida</option>
+                                    <option value="ROBADO">🚨 No devuelve — Alega Robo</option>
+                                    <option value="NO_DEVUELTO">⛔ No devuelve / Retención al cese</option>
+                                </select>
+                            </div>
+                        </div>
+
+                        <div class="js-dev-det" style="margin-top:10px;padding-top:9px;border-top:1px dashed #e2e8f0;display:${marcado ? 'block' : 'none'}">
+                            <!-- Campos para CONFORME / DANADO -->
+                            <div class="js-dev-blk-ok" style="display:grid;grid-template-columns:1fr 1.4fr;gap:8px">
+                                <div class="em-campo">
+                                    <label>Destino en inventario</label>
+                                    <select class="em-sel js-dev-dest" data-td-select="off" style="height:33px;font-size:.77rem">
+                                        <option value="DISPONIBLE">Disponible en Almacén</option>
+                                        <option value="EN_SOPORTE">Enviar a Soporte Técnico</option>
+                                        <option value="DE_BAJA">Dar de Baja</option>
+                                    </select>
+                                </div>
+                                <div class="em-campo">
+                                    <label>Condición / Detalle de recepción</label>
+                                    <input class="em-inp js-dev-cond" value="BUEN ESTADO" placeholder="Ej: PANTALLA ROTA, SIN CARGADOR, GOLPEADO..." style="height:33px;font-size:.77rem">
+                                </div>
+                            </div>
+
+                            <!-- Campos extra para INCIDENCIA (DANADO / PERDIDO / ROBADO / NO_DEVUELTO) -->
+                            <div class="js-dev-blk-inc" style="display:none;margin-top:8px;background:#fef2f2;border:1px solid #fecaca;border-radius:9px;padding:9px 11px">
+                                <div style="font-size:.73rem;font-weight:700;color:#991b1b;margin-bottom:7px">
+                                    <i class="fas fa-triangle-exclamation"></i> Se creará automáticamente una Incidencia y (si ingresas monto) el Descuento para Liquidación / Planilla
+                                </div>
+                                <div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:8px">
+                                    <div class="em-campo">
+                                        <label>Descuento a aplicar (S/)</label>
+                                        <input type="number" step="0.01" min="0" class="em-inp js-dev-monto" value="0" placeholder="0.00" style="height:33px;font-size:.78rem;background:#fff">
+                                    </div>
+                                    <div class="em-campo">
+                                        <label>Cuotas</label>
+                                        <input type="number" min="1" max="12" class="em-inp js-dev-cuotas" value="1" style="height:33px;font-size:.78rem;background:#fff">
+                                    </div>
+                                    <div class="em-campo js-dev-den-wrap" style="display:none">
+                                        <label>Denuncia policial</label>
+                                        <select class="em-sel js-dev-den" data-td-select="off" style="height:33px;font-size:.76rem;background:#fff">
+                                            <option value="NO_PRESENTADA">No presentada</option>
+                                            <option value="EN_TRAMITE">En trámite</option>
+                                            <option value="PRESENTADA">Presentada</option>
+                                        </select>
+                                    </div>
+                                </div>
+                                <div class="em-campo js-dev-nroh-wrap" style="display:none;margin-top:7px">
+                                    <label>N° Denuncia / Comisaría (si aplica)</label>
+                                    <input class="em-inp js-dev-nroden" placeholder="Ej: Comisaría Ayacucho — Denuncia N° 1234-2026" style="height:32px;font-size:.76rem;background:#fff">
+                                </div>
+                                <div class="em-campo" style="margin-top:7px">
+                                    <label>Accesorios faltantes / Observación de daño o alegato</label>
+                                    <input class="em-inp js-dev-obs" placeholder="Ej: Devuelve sin cargador original / Alega pérdida en ruta / Pantalla trizada..." style="height:32px;font-size:.76rem;background:#fff">
+                                </div>
+                            </div>
+
+                            <!-- Opciones de línea / monitoreo -->
+                            <div style="display:flex;gap:14px;flex-wrap:wrap;margin-top:8px;font-size:.76rem">
+                                ${!esPb && eq.linea_numero ? `
+                                    <label class="js-dev-lin-ok-lbl" style="display:inline-flex;align-items:center;gap:5px;font-weight:600;cursor:pointer">
+                                        <input type="checkbox" class="js-dev-lin" checked> Liberar línea (${esc(eq.linea_numero)}) a Disponible
+                                    </label>
+                                    <label class="js-dev-lin-blq-lbl" style="display:none;align-items:center;gap:5px;font-weight:600;color:#b91c1c;cursor:pointer">
+                                        <input type="checkbox" class="js-dev-blq" checked> Bloquear línea (${esc(eq.linea_numero)})
+                                    </label>
+                                ` : ''}
+                                ${!esPb ? `
+                                    <label class="js-dev-unv-lbl" style="display:inline-flex;align-items:center;gap:5px;font-weight:600;color:#0891b2;cursor:pointer">
+                                        <input type="checkbox" class="js-dev-unv" checked> Desvincular app en Monitoreo
+                                    </label>
+                                    <label class="js-dev-robo-lbl" style="display:none;align-items:center;gap:5px;font-weight:600;color:#dc2626;cursor:pointer">
+                                        <input type="checkbox" class="js-dev-robo"> Activar Modo Robo GPS (Monitoreo)
+                                    </label>
+                                ` : ''}
+                            </div>
+                        </div>
                     </div>
-                    <div class="em-campo em-span-2"><label>Condición en que devuelve el equipo</label><input class="em-inp" id="m-dev-cond" value="BUEN ESTADO" placeholder="Ej: BUEN ESTADO, PANTALLA ROTA, SIN CARGADOR..."></div>
-                    <div class="em-campo em-span-2"><label>Motivo</label><input class="em-inp" id="m-dev-mot" value="Devolución de equipo corporativo"></div>
-                    <div class="em-campo em-span-2"><label>Observaciones</label><textarea class="em-ta" id="m-dev-obs"></textarea></div>
-                    <label style="font-size:.82rem;font-weight:600"><input type="checkbox" id="m-dev-lin" checked> Liberar línea empresarial a Disponible</label>
-                    <label style="font-size:.82rem;font-weight:600;color:#0891b2"><input type="checkbox" id="m-dev-unv" checked> Desvincular app móvil en Monitoreo (soltar celular)</label>
+                `;
+            };
+
+            const html = `
+                <div style="display:flex;flex-direction:column;gap:11px">
+                    ${colabNombre ? `
+                        <div style="background:#f8fafc;border:1px solid #e2e8f0;border-radius:10px;padding:9px 13px;display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px">
+                            <div>
+                                <b style="color:#0f172a;font-size:.88rem">${esc(colabNombre)}</b>
+                                ${colabSub ? `<div style="font-size:.74rem;color:#64748b">${esc(colabSub)}</div>` : ''}
+                            </div>
+                            <span style="font-size:.74rem;font-weight:700;color:#0369a1;background:#e0f2fe;padding:3px 9px;border-radius:999px">
+                                ${listaEq.length} equipo(s) activo(s)
+                            </span>
+                        </div>
+                    ` : ''}
+
+                    <div style="display:grid;grid-template-columns:1.4fr 1fr;gap:10px">
+                        <div class="em-campo">
+                            <label>Motivo de Devolución / Retiro *</label>
+                            <select class="em-sel" id="m-dev-mot-tipo" data-td-select="off" style="height:35px;font-size:.8rem;font-weight:600">
+                                <option value="Renuncia voluntaria" ${modoCese ? 'selected' : ''}>Renuncia voluntaria (Cese)</option>
+                                <option value="No renovación / Término de contrato">No renovación / Término de contrato (Cese)</option>
+                                <option value="Despido / Cese laboral">Despido / Cese laboral (Cese)</option>
+                                <option value="Cambio de área / puesto">Cambio de área / puesto</option>
+                                <option value="Devolución regular a almacén" ${!modoCese ? 'selected' : ''}>Devolución regular a almacén</option>
+                            </select>
+                        </div>
+                        <div class="em-campo">
+                            <label>Fecha de Devolución / Cese *</label>
+                            <input type="date" class="em-inp" id="m-dev-fec" value="${hoyIso()}" style="height:35px">
+                        </div>
+                    </div>
+
+                    <div style="display:flex;flex-direction:column;gap:9px" id="m-dev-lista">
+                        ${listaEq.map((e, i) => cardEquipo(e, i)).join('')}
+                    </div>
+
+                    <div class="em-campo">
+                        <label>Observación general (se imprime en el Acta de Devolución)</label>
+                        <textarea class="em-ta" id="m-dev-obs-gen" rows="2" placeholder="Notas adicionales de recepción o cierre de equipos por cese..."></textarea>
+                    </div>
+
+                    <div id="m-dev-resumen" style="background:#f0fdf4;border:1px solid #86efac;border-radius:10px;padding:9px 13px;font-size:.78rem;color:#166534;display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px"></div>
                 </div>
             `;
+
             const { bg, cerrar } = abrirModal(
-                'Registrar Devolución de Equipo', 'fa-rotate-left', html,
-                `<button type="button" class="em-btn em-m-close">Cancelar</button><button type="button" class="em-btn em-btn-bad" id="m-dev-ok"><i class="fas fa-check"></i> Confirmar Devolución</button>`
+                modoCese ? 'Retiro / Liquidación de Equipos por Cese' : 'Devolución / Retiro de Equipos Corporativos',
+                'fa-rotate-left',
+                html,
+                `<button type="button" class="em-btn em-m-close">Cancelar</button>
+                 <button type="button" class="em-btn em-btn-bad" id="m-dev-ok"><i class="fas fa-check"></i> Confirmar Devolución</button>`,
+                true
             );
+
+            const selMot = bg.querySelector('#m-dev-mot-tipo');
+            const esMotivoCese = () => {
+                const v = (selMot?.value || '').toLowerCase();
+                return v.includes('renuncia') || v.includes('renovaci') || v.includes('despido') || v.includes('cese');
+            };
+
+            const actualizarResumen = () => {
+                let nSel = 0, nInc = 0, totDesc = 0;
+                bg.querySelectorAll('.m-dev-item').forEach(card => {
+                    const chk = card.querySelector('.js-dev-inc');
+                    const activo = chk.type === 'checkbox' ? chk.checked : true;
+                    if (!activo) return;
+                    nSel++;
+                    const res = card.querySelector('.js-dev-res').value;
+                    if (res !== 'CONFORME') {
+                        nInc++;
+                        totDesc += Math.max(0, Number(card.querySelector('.js-dev-monto')?.value || 0));
+                    }
+                });
+                const box = bg.querySelector('#m-dev-resumen');
+                if (!box) return;
+                if (nInc > 0) {
+                    box.style.background = '#fef2f2';
+                    box.style.borderColor = '#fca5a5';
+                    box.style.color = '#991b1b';
+                    box.innerHTML = `
+                        <div>
+                            <b><i class="fas fa-file-invoice-dollar"></i> ${nSel} equipo(s) · ${nInc} incidencia(s) automática(s)</b>
+                            ${totDesc > 0 ? `<div style="font-size:.72rem;margin-top:2px">Este monto aparecerá automáticamente en <b>Descuentos RRHH</b> y en <b>Liquidaciones por Cese (Planilla)</b>.</div>` : ''}
+                        </div>
+                        <div style="font-size:.95rem;font-weight:800">Descuento total: S/ ${totDesc.toFixed(2)}</div>
+                    `;
+                } else {
+                    box.style.background = '#f0fdf4';
+                    box.style.borderColor = '#86efac';
+                    box.style.color = '#166534';
+                    box.innerHTML = `
+                        <div><b><i class="fas fa-circle-check"></i> ${nSel} equipo(s) devueltos conformes (Sin adeudo)</b></div>
+                        <div style="font-weight:700">Descuento: S/ 0.00</div>
+                    `;
+                }
+            };
+
+            const syncCard = (card) => {
+                const chk = card.querySelector('.js-dev-inc');
+                const activo = chk.type === 'checkbox' ? chk.checked : true;
+                const det = card.querySelector('.js-dev-det');
+                card.style.opacity = activo ? '1' : '.62';
+                card.style.background = activo ? '#fff' : '#f8fafc';
+                if (det) det.style.display = activo ? 'block' : 'none';
+                if (!activo) { actualizarResumen(); return; }
+
+                const res = card.querySelector('.js-dev-res').value;
+                const blkOk = card.querySelector('.js-dev-blk-ok');
+                const blkInc = card.querySelector('.js-dev-blk-inc');
+                const selDest = card.querySelector('.js-dev-dest');
+                const inpCond = card.querySelector('.js-dev-cond');
+                const inpMonto = card.querySelector('.js-dev-monto');
+                const inpCuotas = card.querySelector('.js-dev-cuotas');
+                const denWrap = card.querySelector('.js-dev-den-wrap');
+                const nroWrap = card.querySelector('.js-dev-nroh-wrap');
+                const linOk = card.querySelector('.js-dev-lin-ok-lbl');
+                const linBlq = card.querySelector('.js-dev-lin-blq-lbl');
+                const unvLbl = card.querySelector('.js-dev-unv-lbl');
+                const roboLbl = card.querySelector('.js-dev-robo-lbl');
+                const valRef = Number(card.dataset.valref || 0);
+
+                const esPerdidaRobo = ['PERDIDO', 'ROBADO', 'NO_DEVUELTO'].includes(res);
+                if (blkOk) blkOk.style.display = esPerdidaRobo ? 'none' : 'grid';
+                if (blkInc) blkInc.style.display = res === 'CONFORME' ? 'none' : 'block';
+                if (denWrap) denWrap.style.display = esPerdidaRobo ? 'flex' : 'none';
+                if (nroWrap) nroWrap.style.display = esPerdidaRobo ? 'flex' : 'none';
+                if (linOk) linOk.style.display = esPerdidaRobo ? 'none' : 'inline-flex';
+                if (linBlq) linBlq.style.display = esPerdidaRobo ? 'inline-flex' : 'none';
+                if (unvLbl) unvLbl.style.display = esPerdidaRobo ? 'none' : 'inline-flex';
+                if (roboLbl) roboLbl.style.display = esPerdidaRobo ? 'inline-flex' : 'none';
+
+                if (res === 'CONFORME') {
+                    if (selDest && selDest.value === 'EN_SOPORTE') selDest.value = 'DISPONIBLE';
+                    if (inpCond && (!inpCond.value.trim() || inpCond.value.includes('DAÑO'))) inpCond.value = 'BUEN ESTADO';
+                    card.style.borderColor = '#cbd5e1';
+                } else if (res === 'DANADO') {
+                    if (selDest) selDest.value = 'EN_SOPORTE';
+                    if (inpCond && inpCond.value.trim().toUpperCase() === 'BUEN ESTADO') inpCond.value = 'DEVUELTO CON DAÑO / FALTANTE';
+                    card.style.borderColor = '#f59e0b';
+                } else {
+                    if (inpMonto && Number(inpMonto.value || 0) === 0 && valRef > 0) inpMonto.value = valRef.toFixed(2);
+                    card.style.borderColor = '#ef4444';
+                }
+                if (inpCuotas && esMotivoCese()) inpCuotas.value = '1';
+                actualizarResumen();
+            };
+
+            bg.querySelectorAll('.m-dev-item').forEach(card => {
+                const chk = card.querySelector('.js-dev-inc');
+                if (chk && chk.type === 'checkbox') chk.onchange = () => syncCard(card);
+                card.querySelector('.js-dev-res').onchange = () => syncCard(card);
+                const inpM = card.querySelector('.js-dev-monto');
+                if (inpM) inpM.oninput = () => actualizarResumen();
+                syncCard(card);
+            });
+            if (selMot) selMot.onchange = () => {
+                if (esMotivoCese()) {
+                    bg.querySelectorAll('.js-dev-cuotas').forEach(c => { c.value = '1'; });
+                }
+                actualizarResumen();
+            };
+
             bg.querySelector('#m-dev-ok').onclick = async () => {
+                const items = [];
+                const obsGen = (bg.querySelector('#m-dev-obs-gen')?.value || '').trim();
+                bg.querySelectorAll('.m-dev-item').forEach(card => {
+                    const chk = card.querySelector('.js-dev-inc');
+                    const activo = chk.type === 'checkbox' ? chk.checked : true;
+                    if (!activo) return;
+                    const res = card.querySelector('.js-dev-res').value;
+                    const monto = Math.max(0, Number(card.querySelector('.js-dev-monto')?.value || 0));
+                    const obsItem = (card.querySelector('.js-dev-obs')?.value || '').trim();
+                    items.push({
+                        asignacion_id: Number(card.dataset.asigId),
+                        resultado: res,
+                        estado_equipo_destino: card.querySelector('.js-dev-dest')?.value || 'DISPONIBLE',
+                        condicion_devolucion: (card.querySelector('.js-dev-cond')?.value || '').trim(),
+                        observaciones: [obsItem, obsGen].filter(Boolean).join(' · '),
+                        aplica_descuento: res !== 'CONFORME' && monto > 0,
+                        monto_descuento: res !== 'CONFORME' ? monto : 0,
+                        cuotas_descuento: Number(card.querySelector('.js-dev-cuotas')?.value || 1),
+                        denuncia_policial: card.querySelector('.js-dev-den')?.value || 'NO_PRESENTADA',
+                        nro_denuncia_comisaria: (card.querySelector('.js-dev-nroden')?.value || '').trim(),
+                        liberar_linea: card.querySelector('.js-dev-lin') ? card.querySelector('.js-dev-lin').checked : true,
+                        bloquear_linea: card.querySelector('.js-dev-blq') ? card.querySelector('.js-dev-blq').checked : true,
+                        desvincular_app: card.querySelector('.js-dev-unv') ? card.querySelector('.js-dev-unv').checked : true,
+                        activar_modo_robo: card.querySelector('.js-dev-robo') ? card.querySelector('.js-dev-robo').checked : false,
+                    });
+                });
+
+                if (!items.length) {
+                    toast('Marca al menos un equipo para procesar.', 'mal');
+                    return;
+                }
+
                 try {
-                    const r = await api(`/api/equipos_moviles/asignaciones/${asigId}/devolver`, {
+                    const r = await api('/api/equipos_moviles/asignaciones/devolver_lote', {
                         method: 'POST', headers: { 'Content-Type': 'application/json' },
                         body: JSON.stringify({
                             fecha_devolucion: bg.querySelector('#m-dev-fec').value,
-                            estado_equipo_destino: bg.querySelector('#m-dev-est').value,
-                            condicion_devolucion: bg.querySelector('#m-dev-cond').value,
-                            motivo: bg.querySelector('#m-dev-mot').value,
-                            observaciones: bg.querySelector('#m-dev-obs').value,
-                            liberar_linea: bg.querySelector('#m-dev-lin').checked,
-                            desvincular_app: bg.querySelector('#m-dev-unv').checked,
+                            motivo: selMot ? selMot.value : 'Devolución de equipo corporativo',
+                            es_cese: esMotivoCese(),
+                            items,
                         }),
                     });
-                    toast('Devolución registrada' + (r.app_desvinculada ? ' y app desvinculada en Monitoreo.' : '. Ya puedes descargar el Acta PDF.'), 'ok');
+                    const extraInc = (r.incidencias && r.incidencias.length)
+                        ? ` · Incidencia(s): ${r.incidencias.join(', ')}`
+                        : '';
+                    const extraDesc = r.total_descuento > 0
+                        ? ` · Descuento registrado: S/ ${Number(r.total_descuento).toFixed(2)}`
+                        : '';
+                    toast(`Proceso completado (${r.procesados} equipo(s))${extraInc}${extraDesc}`, 'ok');
                     cerrar();
                     this.cargarTab(this.tab);
                 } catch (e) { toast(e.message, 'mal'); }
