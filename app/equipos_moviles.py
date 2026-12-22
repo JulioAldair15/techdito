@@ -1025,6 +1025,7 @@ def registrar_equipos_moviles(app, db, Usuario, Empleado, Descuento=None, valida
             "equipo_marca_modelo": f"{eq.marca} {eq.modelo}".strip() if eq else "",
             "equipo_imei": " / ".join(x for x in (eq.imei1, eq.imei2) if x) if eq else "",
             "equipo_serie": (eq.numero_serie or "") if eq else "",
+            "equipo_valor_referencial": float(eq.valor_referencial or 0) if eq else 0.0,
             "equipo_anterior_id": a.equipo_anterior_id,
             "equipo_anterior_desc": f"{eq_ant.marca} {eq_ant.modelo} ({eq_ant.imei1 or eq_ant.numero_serie or ''})".strip() if eq_ant else "",
             "linea_id": a.linea_id,
@@ -2499,6 +2500,206 @@ def registrar_equipos_moviles(app, db, Usuario, Empleado, Descuento=None, valida
         db.session.commit()
         return jsonify({"ok": True})
 
+    def _procesar_devolucion_item(u, a, item, fecha_dev, motivo_global="", es_cese=False):
+        """
+        Procesa devolución/retiro por cese de un equipo (Celular, Cargador Portátil, etc.):
+          - CONFORME    : equipo a DISPONIBLE/DE_BAJA, libera línea, cierra correos, desvincula app.
+          - DANADO      : equipo a EN_SOPORTE/DE_BAJA, crea Incidencia (DANO_CAMPO) y descuento opcional.
+          - PERDIDO     : asignación CERRADA_INCIDENTE, equipo PERDIDO, línea BLOQUEADA, crea Incidencia + descuento.
+          - ROBADO      : asignación CERRADA_INCIDENTE, equipo ROBADO, línea BLOQUEADA, Modo Robo GPS opcional, Incidencia + descuento.
+          - NO_DEVUELTO : asignación CERRADA_INCIDENTE, equipo PERDIDO, línea BLOQUEADA, Incidencia (NO_DEVUELTO_AL_CESE) + descuento.
+        """
+        resultado = (item.get("resultado") or "").strip().upper()
+        estado_dest_raw = (item.get("estado_equipo_destino") or "DISPONIBLE").strip().upper()
+        if not resultado:
+            if estado_dest_raw == "EN_SOPORTE":
+                resultado = "DANADO"
+            elif estado_dest_raw == "ROBADO":
+                resultado = "ROBADO"
+            elif estado_dest_raw == "PERDIDO":
+                resultado = "PERDIDO"
+            else:
+                resultado = "CONFORME"
+
+        eq = EmEquipo.query.get(a.equipo_id)
+        emp_d_o = Empleado.query.get(a.empleado_id) if a.empleado_id else None
+        tit_d_o = _nombre_empleado(emp_d_o) if emp_d_o else (a.titular_externo or "")
+        dni_d_o = (emp_d_o.dni if emp_d_o else a.titular_dni) or ""
+        cargo_d_o = (emp_d_o.cargo if emp_d_o else a.titular_cargo) or ""
+        area_d_o = (emp_d_o.area if emp_d_o else a.titular_area) or ""
+        actor = _nombre_usuario(u, Empleado)
+
+        motivo_item = _norm_texto(item.get("motivo") or motivo_global or "Devolución de equipo corporativo")
+        obs_item = _norm_texto(item.get("observaciones") or "")
+        cond_default = {
+            "CONFORME": "BUEN ESTADO",
+            "DANADO": "DEVUELTO CON DAÑO / FALTANTE",
+            "PERDIDO": "ALEGA PÉRDIDA AL CESE / DEVOLUCIÓN",
+            "ROBADO": "ALEGA ROBO AL CESE / DEVOLUCIÓN",
+            "NO_DEVUELTO": "NO DEVUELTO AL CESE (RETENCIÓN)",
+        }.get(resultado, "BUEN ESTADO")
+        cond_dev = _norm_texto(item.get("condicion_devolucion") or cond_default).upper()
+
+        a.fecha_devolucion = fecha_dev
+        a.condicion_devolucion = cond_dev
+        a.motivo = motivo_item
+        a.estado = "CERRADA_INCIDENTE" if resultado in ("PERDIDO", "ROBADO", "NO_DEVUELTO") else "DEVUELTA"
+
+        monto_desc = _parse_decimal(item.get("monto_descuento")) or 0.0
+        aplica_desc = bool(item.get("aplica_descuento", monto_desc > 0)) and monto_desc > 0
+        cuotas_desc = max(1, int(item.get("cuotas_descuento") or 1))
+        if es_cese:
+            cuotas_desc = 1
+
+        nota_extra = f"[{motivo_item} · {resultado} · {actor}]"
+        if obs_item:
+            nota_extra += f": {obs_item}"
+        if aplica_desc:
+            nota_extra += f" | Descuento {'en liquidación' if es_cese else 'en planilla'}: S/ {monto_desc:.2f}"
+        a.observaciones = ((a.observaciones or "") + "\n" + nota_extra).strip()
+
+        # 1. Estado del equipo en inventario
+        if eq:
+            if resultado == "CONFORME":
+                eq.estado = estado_dest_raw if estado_dest_raw in ("DISPONIBLE", "DE_BAJA") else "DISPONIBLE"
+                eq.condicion = "USADO" if eq.condicion == "NUEVO_EN_CAJA" else eq.condicion
+            elif resultado == "DANADO":
+                eq.estado = estado_dest_raw if estado_dest_raw in ("EN_SOPORTE", "DE_BAJA", "DISPONIBLE") else "EN_SOPORTE"
+                eq.condicion = "DANADO"
+            elif resultado == "ROBADO":
+                eq.estado = "ROBADO"
+            else:  # PERDIDO / NO_DEVUELTO
+                eq.estado = "PERDIDO"
+            eq.actualizado_en = _ahora_lima()
+
+        # 2. Línea empresarial (liberar si devolvió el equipo; bloquear si perdido/robado/no devuelto)
+        liberar_linea = bool(item.get("liberar_linea", True))
+        if a.linea_id:
+            lin = EmLinea.query.get(a.linea_id)
+            if lin:
+                if resultado in ("PERDIDO", "ROBADO", "NO_DEVUELTO"):
+                    if bool(item.get("bloquear_linea", True)):
+                        lin.estado = "BLOQUEADA"
+                        lin.actualizado_en = _ahora_lima()
+                        _registrar_mov_recurso(
+                            "LINEA", lin.id, "BLOQUEADO",
+                            eq_orig_id=a.equipo_id, emp_orig_id=a.empleado_id, tit_orig=tit_d_o,
+                            fecha_mov=fecha_dev, motivo=f"{motivo_item} — {resultado} ({a.codigo_acta})", usuario_txt=actor,
+                        )
+                elif liberar_linea and lin.estado == "ASIGNADA":
+                    lin.estado = "DISPONIBLE"
+                    lin.actualizado_en = _ahora_lima()
+                    _registrar_mov_recurso(
+                        "LINEA", lin.id, "LIBERADO",
+                        eq_orig_id=a.equipo_id, emp_orig_id=a.empleado_id, tit_orig=tit_d_o,
+                        fecha_mov=fecha_dev, motivo=f"{motivo_item} ({a.codigo_acta})", usuario_txt=actor,
+                    )
+
+        # 3. Cerrar sesiones de correos corporativos vinculados al equipo
+        if bool(item.get("cerrar_correos", True)):
+            for cor_d in EmCorreo.query.filter_by(equipo_id=a.equipo_id).all():
+                cor_d.equipo_id = None
+                cor_d.empleado_id = None
+                cor_d.titular_nombre = None
+                cor_d.estado = "DISPONIBLE"
+                cor_d.actualizado_en = _ahora_lima()
+                _registrar_mov_recurso(
+                    "CORREO", cor_d.id, "CERRAR_SESION",
+                    eq_orig_id=a.equipo_id, emp_orig_id=a.empleado_id, tit_orig=tit_d_o,
+                    fecha_mov=fecha_dev, motivo=f"{motivo_item} ({a.codigo_acta})", usuario_txt=actor,
+                )
+
+        # 4. Crear incidencia + descuento automático si hubo daño, pérdida, robo o no devolución
+        inc_creada = None
+        crear_inc = resultado in ("DANADO", "PERDIDO", "ROBADO", "NO_DEVUELTO") and bool(item.get("crear_incidencia", True))
+        if crear_inc:
+            cod_inc = _siguiente_codigo(EmIncidencia, "INC", "codigo_incidencia")
+            tipo_inc = {
+                "DANADO": "DANO_CAMPO",
+                "PERDIDO": "PERDIDA",
+                "ROBADO": "ROBO",
+                "NO_DEVUELTO": "PERDIDA",
+            }[resultado]
+            subtipo_def = {
+                "DANADO": "DANO_EN_DEVOLUCION_CESE" if es_cese else "DANO_EN_DEVOLUCION",
+                "PERDIDO": "PERDIDA_AL_CESE" if es_cese else "EXTRAVIO",
+                "ROBADO": "ROBO_AL_CESE" if es_cese else "ROBO_VIA_PUBLICA",
+                "NO_DEVUELTO": "NO_DEVUELTO_AL_CESE",
+            }[resultado]
+            subtipo_inc = _norm_texto(item.get("subtipo_dano") or subtipo_def).upper()
+            denuncia_val = (item.get("denuncia_policial") or (
+                "NO_PRESENTADA" if resultado in ("PERDIDO", "ROBADO", "NO_DEVUELTO") else "NO_APLICA"
+            )).strip().upper()
+            nro_den = _norm_texto(item.get("nro_denuncia_comisaria") or "") or None
+            tipo_eq_lbl = "Cargador portátil" if (eq and eq.tipo == "CARGADOR_PORTATIL") else "Equipo móvil"
+            desc_hechos = obs_item or f"{tipo_eq_lbl} reportado como {cond_dev} durante proceso de {motivo_item}."
+            obs_rrhh = f"[{motivo_item}] {cond_dev}." + (
+                f" Descuento {'en liquidación de beneficios sociales' if es_cese else 'en planilla'}: S/ {monto_desc:.2f} ({cuotas_desc} cuota(s))."
+                if aplica_desc else " Pendiente de evaluación económica / cotización."
+            )
+            estado_caso_inc = (
+                "EN_SOPORTE" if (resultado == "DANADO" and eq and eq.estado == "EN_SOPORTE")
+                else ("PENDIENTE_DESCUENTO" if aplica_desc else "EVALUACION_ADMIN")
+            )
+
+            inc_creada = EmIncidencia(
+                codigo_incidencia=cod_inc,
+                equipo_id=a.equipo_id,
+                asignacion_id=a.id,
+                empleado_id=a.empleado_id,
+                linea_id=a.linea_id,
+                titular_nombre=tit_d_o,
+                titular_dni=dni_d_o,
+                titular_cargo=cargo_d_o,
+                titular_area=area_d_o,
+                tipo=tipo_inc,
+                subtipo_dano=subtipo_inc,
+                estado_caso=estado_caso_inc,
+                fecha_incidente=fecha_dev,
+                fecha_reporte=_hoy_lima(),
+                equipo_operativo="NO" if resultado != "CONFORME" else "SI",
+                accesorios_afectados=_norm_texto(item.get("accesorios_afectados") or "") or None,
+                descripcion_hechos=desc_hechos,
+                denuncia_policial=denuncia_val,
+                nro_denuncia_comisaria=nro_den,
+                bloqueo_linea="SI" if (a.linea_id and resultado in ("PERDIDO", "ROBADO", "NO_DEVUELTO")) else "N/A",
+                bloqueo_imei="SI" if (eq and eq.tipo == "CELULAR" and resultado in ("PERDIDO", "ROBADO", "NO_DEVUELTO")) else "N/A",
+                recepcion_pantalla="DANADA" if (resultado == "DANADO" and "PANTALLA" in cond_dev) else ("OK" if resultado == "DANADO" else None),
+                soporte_costo=monto_desc if (resultado == "DANADO" and monto_desc > 0) else None,
+                hubo_negligencia="SI" if aplica_desc else "PENDIENTE",
+                aplica_descuento=aplica_desc,
+                monto_descuento=monto_desc if aplica_desc else None,
+                cuotas_descuento=cuotas_desc,
+                estado_descuento="PENDIENTE" if aplica_desc else "NO_APLICA",
+                medida_disciplinaria="NINGUNA",
+                observacion_rrhh=obs_rrhh,
+                creado_por=actor,
+            )
+            db.session.add(inc_creada)
+            db.session.flush()
+
+        # 5. Monitoreo GPS: Modo Robo si fue robado/perdido/no devuelto; si devolvió, desvincular app
+        vinculos_del = 0
+        modo_robo_ok = False
+        if a.empleado_id and eq and eq.tipo in ("CELULAR", "TABLET"):
+            if resultado in ("PERDIDO", "ROBADO", "NO_DEVUELTO") and bool(item.get("activar_modo_robo", False)):
+                mr = _set_modo_robo_empleado(a.empleado_id, True, actor)
+                modo_robo_ok = bool(mr.get("ok"))
+            elif bool(item.get("desvincular_app", True)):
+                vinculos_del = _desvincular_app_empleado(a.empleado_id)
+
+        return {
+            "asignacion_id": a.id,
+            "equipo": f"{eq.marca} {eq.modelo}".strip() if eq else "",
+            "tipo_equipo": eq.tipo if eq else "",
+            "resultado": resultado,
+            "incidencia_id": inc_creada.id if inc_creada else None,
+            "codigo_incidencia": inc_creada.codigo_incidencia if inc_creada else None,
+            "monto_descuento": float(monto_desc) if aplica_desc else 0.0,
+            "app_desvinculada": vinculos_del > 0,
+            "modo_robo_activado": modo_robo_ok,
+        }
+
     @app.route("/api/equipos_moviles/asignaciones/<int:asig_id>/devolver", methods=["POST"])
     def em_devolver_equipo(asig_id):
         u, err = _exigir("gestionar")
@@ -2512,56 +2713,58 @@ def registrar_equipos_moviles(app, db, Usuario, Empleado, Descuento=None, valida
 
         data = request.get_json(silent=True) or {}
         fecha_dev = _parse_date(data.get("fecha_devolucion")) or _hoy_lima()
-        cond_dev = _norm_texto(data.get("condicion_devolucion") or "BUEN ESTADO").upper()
-        estado_destino = (data.get("estado_equipo_destino") or "DISPONIBLE").strip().upper()
-        liberar_linea = bool(data.get("liberar_linea", True))
+        es_cese = bool(data.get("es_cese", False))
+        motivo_glob = _norm_texto(data.get("motivo") or "Devolución de equipo corporativo")
 
-        a.estado = "DEVUELTA"
-        a.fecha_devolucion = fecha_dev
-        a.condicion_devolucion = cond_dev
-        if data.get("motivo"):
-            a.motivo = _norm_texto(data["motivo"])
-        if data.get("observaciones"):
-            a.observaciones = ((a.observaciones or "") + f"\n[Devolución {_nombre_usuario(u)}]: {_norm_texto(data['observaciones'])}").strip()
+        res = _procesar_devolucion_item(u, a, data, fecha_dev, motivo_global=motivo_glob, es_cese=es_cese)
+        db.session.commit()
+        return jsonify({
+            "ok": True,
+            **res,
+        })
 
-        eq = EmEquipo.query.get(a.equipo_id)
-        if eq:
-            eq.estado = estado_destino
-            eq.condicion = "DANADO" if estado_destino == "EN_SOPORTE" else ("USADO" if eq.condicion == "NUEVO_EN_CAJA" else eq.condicion)
-            eq.actualizado_en = _ahora_lima()
-        emp_d_o = Empleado.query.get(a.empleado_id) if a.empleado_id else None
-        tit_d_o = _nombre_empleado(emp_d_o) if emp_d_o else (a.titular_externo or "")
-        if a.linea_id and liberar_linea:
-            lin = EmLinea.query.get(a.linea_id)
-            if lin and lin.estado == "ASIGNADA":
-                lin.estado = "DISPONIBLE"
-                lin.actualizado_en = _ahora_lima()
-                _registrar_mov_recurso(
-                    "LINEA", lin.id, "LIBERADO",
-                    eq_orig_id=a.equipo_id, emp_orig_id=a.empleado_id, tit_orig=tit_d_o,
-                    fecha_mov=fecha_dev, motivo=f"Devolución de equipo ({a.codigo_acta})", usuario_txt=_nombre_usuario(u),
-                )
+    @app.route("/api/equipos_moviles/asignaciones/devolver_lote", methods=["POST"])
+    def em_devolver_lote():
+        """Retiro/devolución integral (ej. Cese: Renuncia, No Renovación, Despido) de varios equipos del colaborador en 1 paso."""
+        u, err = _exigir("gestionar")
+        if err:
+            return err
+        data = request.get_json(silent=True) or {}
+        items = data.get("items") or []
+        if not isinstance(items, list) or not items:
+            return jsonify({"error": "Debes seleccionar al menos un equipo para procesar la devolución / cese."}), 400
 
-        if bool(data.get("cerrar_correos", True)):
-            for cor_d in EmCorreo.query.filter_by(equipo_id=a.equipo_id).all():
-                cor_d.equipo_id = None
-                cor_d.empleado_id = None
-                cor_d.titular_nombre = None
-                cor_d.estado = "DISPONIBLE"
-                cor_d.actualizado_en = _ahora_lima()
-                _registrar_mov_recurso(
-                    "CORREO", cor_d.id, "CERRAR_SESION",
-                    eq_orig_id=a.equipo_id, emp_orig_id=a.empleado_id, tit_orig=tit_d_o,
-                    fecha_mov=fecha_dev, motivo=f"Devolución de equipo ({a.codigo_acta})", usuario_txt=_nombre_usuario(u),
-                )
+        fecha_dev = _parse_date(data.get("fecha_devolucion")) or _hoy_lima()
+        motivo_glob = _norm_texto(data.get("motivo") or "Retiro de equipos por cese")
+        es_cese = bool(data.get("es_cese", True))
 
-        desvincular_app = bool(data.get("desvincular_app", True))
-        vinculos_del = 0
-        if desvincular_app and a.empleado_id and eq and eq.tipo in ("CELULAR", "TABLET"):
-            vinculos_del = _desvincular_app_empleado(a.empleado_id)
+        resultados = []
+        total_descuento = 0.0
+        incidencias_creadas = []
+        for it in items:
+            asig_id = it.get("asignacion_id")
+            if not asig_id:
+                continue
+            a = EmAsignacion.query.get(int(asig_id))
+            if not a or a.estado not in ("ACTIVA", "EN_VACACIONES"):
+                continue
+            r = _procesar_devolucion_item(u, a, it, fecha_dev, motivo_global=motivo_glob, es_cese=es_cese)
+            resultados.append(r)
+            total_descuento += float(r.get("monto_descuento") or 0)
+            if r.get("codigo_incidencia"):
+                incidencias_creadas.append(r["codigo_incidencia"])
+
+        if not resultados:
+            return jsonify({"error": "No se encontraron asignaciones activas válidas para procesar."}), 400
 
         db.session.commit()
-        return jsonify({"ok": True, "asignacion_id": a.id, "app_desvinculada": vinculos_del > 0, "vinculos_eliminados": vinculos_del})
+        return jsonify({
+            "ok": True,
+            "procesados": len(resultados),
+            "total_descuento": round(total_descuento, 2),
+            "incidencias": incidencias_creadas,
+            "resultados": resultados,
+        })
 
     @app.route("/api/equipos_moviles/asignaciones/<int:asig_id>/cambiar", methods=["POST"])
     def em_cambiar_equipo(asig_id):
@@ -3496,6 +3699,20 @@ def registrar_equipos_moviles(app, db, Usuario, Empleado, Descuento=None, valida
             pdf_bytes = pdf_gen.generar_acta_entrega_cargador(base, logo_path)
             fname = f"Acta_Entrega_Cargador_{base['codigo_acta']}.pdf"
         elif tipo_pdf == "devolucion":
+            inc_dev = EmIncidencia.query.filter_by(asignacion_id=a.id).order_by(EmIncidencia.id.desc()).first()
+            base["estado_asignacion"] = a.estado or ""
+            if inc_dev:
+                base["incidencia_devolucion"] = {
+                    "codigo": inc_dev.codigo_incidencia or f"INC-{inc_dev.id:04d}",
+                    "tipo": inc_dev.tipo or "",
+                    "subtipo": inc_dev.subtipo_dano or "",
+                    "denuncia_policial": inc_dev.denuncia_policial or "",
+                    "nro_denuncia": inc_dev.nro_denuncia_comisaria or "",
+                    "aplica_descuento": bool(inc_dev.aplica_descuento),
+                    "monto_descuento": float(inc_dev.monto_descuento or 0),
+                    "estado_descuento": inc_dev.estado_descuento or "",
+                    "descripcion": inc_dev.descripcion_hechos or "",
+                }
             pdf_bytes = pdf_gen.generar_acta_devolucion(base, logo_path)
             fname = f"Acta_Devolucion_{base['codigo_acta']}.pdf"
         elif tipo_pdf == "cambio":

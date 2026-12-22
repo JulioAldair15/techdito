@@ -670,9 +670,66 @@ def generar_acta_devolucion(datos, logo_path=None):
         ]
         s.append(_tabla_grid(rows, [28 * mm, 34 * mm, 32 * mm, 30 * mm, 28 * mm, 26 * mm], header_bg=GRIS_SUAVE))
         s.append(Spacer(1, 5 * mm))
+
+        inc_dev = datos.get("incidencia_devolucion")
+        if isinstance(inc_dev, dict) and inc_dev:
+            monto_d = float(inc_dev.get("monto_descuento") or 0)
+            tipo_map = {
+                "ROBO": "ROBO REPORTADO",
+                "PERDIDA": "PÉRDIDA / NO DEVUELTO",
+                "DANO_CAMPO": "DEVUELTO CON DAÑO / FALTANTE",
+                "REPARACION": "DEVUELTO PARA REPARACIÓN",
+            }
+            lbl_inc = tipo_map.get((inc_dev.get("tipo") or "").upper(), inc_dev.get("tipo") or "INCIDENCIA")
+            det_lines = [
+                f"<b>ESTADO DE RECEPCIÓN / CESE:</b> {lbl_inc} (Incidencia <b>{_esc(inc_dev.get('codigo') or '')}</b>)",
+            ]
+            if inc_dev.get("nro_denuncia"):
+                det_lines.append(f"<b>Denuncia policial:</b> {_esc(inc_dev.get('nro_denuncia'))}")
+            if inc_dev.get("aplica_descuento") and monto_d > 0:
+                det_lines.append(
+                    f"<b>DESCUENTO EN LIQUIDACIÓN / PLANILLA:</b> S/ {monto_d:,.2f} "
+                    f"(Estado: {_esc(inc_dev.get('estado_descuento') or 'PENDIENTE')})"
+                )
+                det_lines.append(
+                    "El colaborador toma conocimiento y autoriza el descuento correspondiente del monto indicado en su "
+                    "Liquidación de Beneficios Sociales o planilla de remuneraciones conforme al RIT y POL-TI-001."
+                )
+            else:
+                det_lines.append(
+                    "<b>Evaluación económica:</b> Pendiente de informe técnico / cotización del Área de Sistemas y Administración."
+                )
+            box_inc = Table([[Paragraph("<br/>".join(det_lines), st["cell"])]], colWidths=[178 * mm])
+            box_inc.setStyle(TableStyle([
+                ("BOX", (0, 0), (-1, -1), 0.9, colors.HexColor("#dc2626")),
+                ("BACKGROUND", (0, 0), (-1, -1), colors.HexColor("#fef2f2")),
+                ("TOPPADDING", (0, 0), (-1, -1), 6),
+                ("BOTTOMPADDING", (0, 0), (-1, -1), 6),
+                ("LEFTPADDING", (0, 0), (-1, -1), 8),
+                ("RIGHTPADDING", (0, 0), (-1, -1), 8),
+            ]))
+            s.append(box_inc)
+            s.append(Spacer(1, 4 * mm))
+        else:
+            box_ok = Table([[Paragraph(
+                "<b>CONSTANCIA DE CONFORMIDAD / NO ADEUDO:</b> El equipo descrito fue recepcionado conforme por el Área de "
+                "Sistemas / Almacén, quedando liberado el colaborador de responsabilidad sobre este bien.",
+                st["cell"],
+            )]], colWidths=[178 * mm])
+            box_ok.setStyle(TableStyle([
+                ("BOX", (0, 0), (-1, -1), 0.8, colors.HexColor("#16a34a")),
+                ("BACKGROUND", (0, 0), (-1, -1), colors.HexColor("#f0fdf4")),
+                ("TOPPADDING", (0, 0), (-1, -1), 5),
+                ("BOTTOMPADDING", (0, 0), (-1, -1), 5),
+                ("LEFTPADDING", (0, 0), (-1, -1), 8),
+                ("RIGHTPADDING", (0, 0), (-1, -1), 8),
+            ]))
+            s.append(box_ok)
+            s.append(Spacer(1, 4 * mm))
+
         s.append(Paragraph("Observaciones de devolución:", st["sec"]))
-        s.append(_caja_texto(datos.get("observaciones") or "", st, min_h=16 * mm))
-        s.append(Spacer(1, 18 * mm))
+        s.append(_caja_texto(datos.get("observaciones") or "", st, min_h=15 * mm))
+        s.append(Spacer(1, 16 * mm))
         s.append(_bloque_firmas_3(
             ["DEVUELVE COLABORADOR", "RECIBE SISTEMAS / ALMACÉN", "V°B° RRHH / JEFATURA"],
             [colab, datos.get("usuario_registro") or "", ""],
