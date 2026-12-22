@@ -1944,6 +1944,7 @@
                                 ${gen.notas ? `<div style="font-size:.74rem;color:#475569;margin-top:3px"><i>"${esc(gen.notas)}"</i></div>` : ''}
                             </div>
                             <div style="display:flex;gap:6px;flex-wrap:wrap">
+                                <button type="button" class="em-btn" id="m-ota-reenviar-gen" style="height:30px;font-size:.74rem;color:#6d28d9;border-color:#ddd6fe;background:#f5f3ff" title="Enviar esta misma versión ya subida a 1 o varios usuarios específicos (con botón directo de WhatsApp)"><i class="fas fa-paper-plane"></i> Enviar a usuario</button>
                                 <a href="${esc(gen.url)}" class="em-btn" style="height:30px;font-size:.74rem"><i class="fas fa-download" style="color:#0891b2"></i> APK</a>
                                 <button type="button" class="em-btn js-ota-copy" data-url="${esc(gen.url)}" style="height:30px;font-size:.74rem"><i class="fas fa-link"></i> Copiar link</button>
                                 <button type="button" class="em-btn" id="m-ota-edit-gen" style="height:30px;font-size:.74rem"><i class="fas fa-pen"></i> Editar</button>
@@ -2013,6 +2014,7 @@
                                         <div style="min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">
                                             ${a.es_actual ? '<span style="background:#dcfce7;color:#15803d;font-weight:700;font-size:.65rem;padding:1px 6px;border-radius:999px;margin-right:6px">EN USO</span>' : ''}
                                             <b style="color:#0f172a">${esc(a.nombre)}</b>
+                                            ${a.versionCode ? `<span style="background:#e0f2fe;color:#0369a1;font-weight:700;font-size:.66rem;padding:1px 6px;border-radius:999px;margin-left:5px">v${esc(a.versionName)} · code ${esc(a.versionCode)}</span>` : ''}
                                             <span style="color:#64748b;margin-left:6px">${fmtMB(a.tamano_bytes)} · ${esc(a.fecha_mod)}</span>
                                         </div>
                                         <div style="display:flex;gap:5px;flex-shrink:0">
@@ -2036,7 +2038,7 @@
 
                         <div style="border:1px solid #e2e8f0;border-radius:12px;padding:14px;background:#fff">
                             <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:10px">
-                                <div style="font-size:.83rem;font-weight:700;color:#0f172a;display:flex;align-items:center;gap:7px">
+                                <div style="font-size:.83rem;font-weight:700;color:#0f172a;display:flex;align-items:center;gap:7px" id="m-ota-form-tit">
                                     <i class="fas fa-rocket" style="color:#0891b2"></i> Publicar / Enviar actualización OTA
                                 </div>
                                 <div style="display:inline-flex;background:#f1f5f9;padding:3px;border-radius:9px;gap:3px" id="m-ota-alcance-tabs">
@@ -2049,20 +2051,53 @@
                                 </div>
                             </div>
 
-                            <div class="em-form-grid" style="grid-template-columns:125px 145px 1fr;gap:10px">
-                                <div class="em-campo">
-                                    <label>versionCode *</label>
-                                    <input type="number" min="1" step="1" class="em-inp" id="m-ota-vc" value="${vcSug}" placeholder="Ej: 3">
+                            <!-- Franja compacta cuando se reutiliza un APK ya subido (evita que parezca una versión nueva) -->
+                            <div id="m-ota-reuso-bar" style="display:none;background:#f5f3ff;border:1px solid #c4b5fd;border-radius:10px;padding:9px 12px;margin-bottom:10px;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap">
+                                <div style="font-size:.78rem;color:#3b0764">
+                                    <i class="fas fa-check-circle" style="color:#7c3aed"></i>
+                                    <b>Usando APK ya subido:</b> <code id="m-ota-reuso-apk"></code>
+                                    <span id="m-ota-reuso-ver" style="background:#7c3aed;color:#fff;font-size:.69rem;font-weight:700;padding:1px 7px;border-radius:999px;margin-left:5px"></span>
                                 </div>
-                                <div class="em-campo">
-                                    <label>versionName *</label>
-                                    <input type="text" class="em-inp" id="m-ota-vn" value="" placeholder="Ej: 1.2">
+                                <div style="display:flex;gap:6px">
+                                    <button type="button" class="em-btn" id="m-ota-toggle-meta" style="height:26px;padding:0 9px;font-size:.71rem"><i class="fas fa-sliders"></i> Editar versión/notas</button>
+                                    <button type="button" class="em-btn" id="m-ota-nueva-ver" style="height:26px;padding:0 9px;font-size:.71rem"><i class="fas fa-upload"></i> Subir APK nuevo</button>
                                 </div>
-                                <div class="em-campo" style="justify-content:flex-end">
-                                    <label style="display:flex;align-items:center;gap:7px;cursor:pointer;margin-top:18px;font-weight:600;color:#0f172a;text-transform:none;letter-spacing:0">
-                                        <input type="checkbox" id="m-ota-obl">
-                                        <span>Obligatoria <span style="font-weight:400;color:#64748b">(oculta "Ahora no")</span></span>
-                                    </label>
+                            </div>
+
+                            <!-- Bloque de metadatos + archivo (oculto por defecto en modo envío rápido de APK existente) -->
+                            <div id="m-ota-meta-wrap">
+                                <div style="display:grid;grid-template-columns:120px 140px 1fr;gap:10px;align-items:end">
+                                    <div class="em-campo">
+                                        <label>versionCode *</label>
+                                        <input type="number" min="1" step="1" class="em-inp" id="m-ota-vc" value="${vcSug}" placeholder="Ej: 3">
+                                    </div>
+                                    <div class="em-campo">
+                                        <label>versionName *</label>
+                                        <input type="text" class="em-inp" id="m-ota-vn" value="" placeholder="Ej: 1.2">
+                                    </div>
+                                    <div class="em-campo">
+                                        <label style="display:flex;align-items:center;gap:7px;cursor:pointer;height:36px;font-weight:600;color:#0f172a;text-transform:none;letter-spacing:0">
+                                            <input type="checkbox" id="m-ota-obl">
+                                            <span>Obligatoria <span style="font-weight:400;color:#64748b">(oculta "Ahora no")</span></span>
+                                        </label>
+                                    </div>
+                                </div>
+
+                                <div class="em-campo" style="margin-top:10px">
+                                    <label>Notas de la versión</label>
+                                    <textarea class="em-inp" id="m-ota-notas" rows="2" style="height:auto;padding:8px 10px" placeholder="Ej: Nuevo ícono y Login mejorado, fotos corregidas en Revalidación, contador de progreso y botón Saltar."></textarea>
+                                </div>
+
+                                <div style="margin-top:10px;border:2px dashed #cbd5e1;border-radius:10px;padding:10px 14px;background:#f8fafc;display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap" id="m-ota-drop">
+                                    <div style="min-width:0">
+                                        <div style="font-size:.79rem;font-weight:700;color:#0f172a" id="m-ota-apk-lbl">Ningún APK nuevo seleccionado</div>
+                                        <div style="font-size:.72rem;color:#64748b" id="m-ota-apk-sub">Sube un <code>.apk</code> firmado nuevo o haz clic en <b>A usuarios / A todos</b> en un APK ya subido abajo.</div>
+                                    </div>
+                                    <div style="display:flex;gap:8px;align-items:center">
+                                        <input type="file" id="m-ota-file" accept=".apk,application/vnd.android.package-archive" style="display:none">
+                                        <input type="hidden" id="m-ota-existente" value="">
+                                        <button type="button" class="em-btn" id="m-ota-elegir"><i class="fas fa-folder-open"></i> Seleccionar .apk</button>
+                                    </div>
                                 </div>
                             </div>
 
@@ -2076,26 +2111,9 @@
                                     </div>
                                 </div>
                                 <div id="m-ota-u-chips" style="display:flex;flex-wrap:wrap;gap:5px;margin-bottom:7px"></div>
-                                <div id="m-ota-u-lista" style="max-height:155px;overflow-y:auto;background:#fff;border:1px solid #e2e8f0;border-radius:8px"></div>
+                                <div id="m-ota-u-lista" style="max-height:175px;overflow-y:auto;background:#fff;border:1px solid #e2e8f0;border-radius:8px"></div>
                                 <div style="font-size:.71rem;color:#6b21a8;margin-top:6px">
-                                    <i class="fas fa-circle-info"></i> Solo estos usuarios recibirán el aviso OTA automático (cuando su app envíe <code>?user_id=...&user=...</code> a <code>/api/movil/version</code>). Al guardar también tendrás el botón directo de <b>WhatsApp</b> por cada usuario.
-                                </div>
-                            </div>
-
-                            <div class="em-campo" style="margin-top:10px">
-                                <label>Notas de la versión</label>
-                                <textarea class="em-inp" id="m-ota-notas" rows="2" style="height:auto;padding:8px 10px" placeholder="Ej: Nuevo ícono y Login mejorado, fotos corregidas en Revalidación, contador de progreso y botón Saltar."></textarea>
-                            </div>
-
-                            <div style="margin-top:10px;border:2px dashed #cbd5e1;border-radius:10px;padding:10px 14px;background:#f8fafc;display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap" id="m-ota-drop">
-                                <div style="min-width:0">
-                                    <div style="font-size:.79rem;font-weight:700;color:#0f172a" id="m-ota-apk-lbl">Ningún APK nuevo seleccionado</div>
-                                    <div style="font-size:.72rem;color:#64748b" id="m-ota-apk-sub">Sube un <code>.apk</code> firmado nuevo o haz clic en <b>A usuarios / A todos</b> en un APK ya subido abajo.</div>
-                                </div>
-                                <div style="display:flex;gap:8px;align-items:center">
-                                    <input type="file" id="m-ota-file" accept=".apk,application/vnd.android.package-archive" style="display:none">
-                                    <input type="hidden" id="m-ota-existente" value="">
-                                    <button type="button" class="em-btn" id="m-ota-elegir"><i class="fas fa-folder-open"></i> Seleccionar .apk</button>
+                                    <i class="fas fa-circle-info"></i> Al seleccionar al usuario puedes enviarle el link directo por <b>WhatsApp</b> de inmediato o pulsar <b>Enviar a Usuarios Seleccionados</b> para activarle el canal dirigido.
                                 </div>
                             </div>
 
@@ -2140,6 +2158,63 @@
                 const uLista = bd.querySelector('#m-ota-u-lista');
                 const uChips = bd.querySelector('#m-ota-u-chips');
                 const uCnt = bd.querySelector('#m-ota-u-cnt');
+                const reusoBar = bd.querySelector('#m-ota-reuso-bar');
+                const reusoApk = bd.querySelector('#m-ota-reuso-apk');
+                const reusoVer = bd.querySelector('#m-ota-reuso-ver');
+                const metaWrap = bd.querySelector('#m-ota-meta-wrap');
+                const apksMap = new Map(apks.map(a => [a.nombre, a]));
+
+                const activarModoReuso = (nomApk, meta, ocultarMeta) => {
+                    const m = meta || apksMap.get(nomApk) || {};
+                    const vcReal = m.versionCode || (gen && gen.archivo === nomApk ? gen.versionCode : 0) || (dirg && dirg.archivo === nomApk ? dirg.versionCode : 0) || vcSug;
+                    const vnReal = m.versionName || (gen && gen.archivo === nomApk ? gen.versionName : '') || (dirg && dirg.archivo === nomApk ? dirg.versionName : '');
+                    const notasReal = m.notas !== undefined ? m.notas : ((gen && gen.archivo === nomApk ? gen.notas : '') || '');
+                    const oblReal = m.obligatoria !== undefined ? !!m.obligatoria : (gen && gen.archivo === nomApk ? !!gen.obligatoria : false);
+
+                    apkFile = null;
+                    inpFile.value = '';
+                    inpEx.value = nomApk;
+                    bd.querySelector('#m-ota-vc').value = vcReal;
+                    bd.querySelector('#m-ota-vn').value = vnReal || (nomApk.match(/v?(\d+\.\d+(?:\.\d+)?)/i)?.[1] || '');
+                    bd.querySelector('#m-ota-notas').value = notasReal;
+                    bd.querySelector('#m-ota-obl').checked = oblReal;
+
+                    lblApk.textContent = `Usando APK existente: ${nomApk}`;
+                    subApk.textContent = 'No volverá a subir el archivo; reutiliza exactamente este APK.';
+                    drop.style.borderColor = '#7c3aed';
+                    drop.style.background = '#faf5ff';
+
+                    if (reusoBar) reusoBar.style.display = 'flex';
+                    if (reusoApk) reusoApk.textContent = nomApk;
+                    if (reusoVer) reusoVer.textContent = `v${bd.querySelector('#m-ota-vn').value || '?'} · code ${vcReal}`;
+                    if (metaWrap) metaWrap.style.display = ocultarMeta ? 'none' : 'block';
+                };
+
+                const volverModoNuevo = () => {
+                    apkFile = null;
+                    inpFile.value = '';
+                    inpEx.value = '';
+                    bd.querySelector('#m-ota-vc').value = vcSug;
+                    bd.querySelector('#m-ota-vn').value = '';
+                    bd.querySelector('#m-ota-notas').value = '';
+                    bd.querySelector('#m-ota-obl').checked = false;
+                    lblApk.textContent = 'Ningún APK nuevo seleccionado';
+                    subApk.textContent = 'Sube un .apk firmado nuevo o elige uno existente abajo.';
+                    drop.style.borderColor = '#cbd5e1';
+                    drop.style.background = '#f8fafc';
+                    if (reusoBar) reusoBar.style.display = 'none';
+                    if (metaWrap) metaWrap.style.display = 'block';
+                };
+
+                const btnTogMeta = bd.querySelector('#m-ota-toggle-meta');
+                if (btnTogMeta) {
+                    btnTogMeta.onclick = () => {
+                        if (!metaWrap) return;
+                        metaWrap.style.display = metaWrap.style.display === 'none' ? 'block' : 'none';
+                    };
+                }
+                const btnNuevaVer = bd.querySelector('#m-ota-nueva-ver');
+                if (btnNuevaVer) btnNuevaVer.onclick = () => volverModoNuevo();
 
                 const pintarChipsYLista = () => {
                     const q = normTxt(uBuscar ? uBuscar.value : '');
@@ -2150,8 +2225,13 @@
                             ? Array.from(seleccionados).map(id => {
                                 const u = mapaU.get(id);
                                 if (!u) return '';
+                                const apkActualObj = apksMap.get(inpEx.value) || gen || dirg;
+                                const waChip = (apkActualObj && apkActualObj.url)
+                                    ? linkWa(u.telefono, bd.querySelector('#m-ota-vn')?.value || apkActualObj.versionName || '', apkActualObj.url)
+                                    : '';
                                 return `<span style="display:inline-flex;align-items:center;gap:5px;background:#7c3aed;color:#fff;padding:2px 8px;border-radius:999px;font-size:.72rem;font-weight:600">
                                     ${esc(u.nombre)} <small style="opacity:.85">@${esc(u.user)}</small>
+                                    ${waChip ? `<a href="${waChip}" target="_blank" rel="noopener" title="Enviar enlace directo del APK por WhatsApp" style="color:#bbf7d0;text-decoration:none;font-size:.82rem"><i class="fab fa-whatsapp"></i></a>` : ''}
                                     <button type="button" class="js-ota-rm-u" data-uid="${id}" style="background:none;border:none;color:#fff;cursor:pointer;padding:0;font-size:.82rem;line-height:1">&times;</button>
                                 </span>`;
                             }).join('')
@@ -2254,26 +2334,25 @@
                     };
                 });
 
-                const cargarEnFormulario = (canalObj, modoAlcance) => {
-                    apkFile = null;
-                    inpFile.value = '';
-                    inpEx.value = canalObj.archivo || '';
-                    bd.querySelector('#m-ota-vc').value = canalObj.versionCode || vcSug;
-                    bd.querySelector('#m-ota-vn').value = canalObj.versionName || '';
-                    bd.querySelector('#m-ota-notas').value = canalObj.notas || '';
-                    bd.querySelector('#m-ota-obl').checked = !!canalObj.obligatoria;
-                    lblApk.textContent = `Usando APK existente: ${canalObj.archivo}`;
-                    subApk.textContent = 'No volverá a subir el archivo; solo actualiza versión y destinatarios.';
-                    drop.style.borderColor = '#16a34a';
-                    drop.style.background = '#f0fdf4';
+                const cargarEnFormulario = (canalObj, modoAlcance, ocultarMeta) => {
+                    activarModoReuso(canalObj.archivo || '', canalObj, !!ocultarMeta);
                     seleccionados = new Set((canalObj.destinatarios || []).map(d => Number(d.id_usuario)).filter(Boolean));
                     setAlcance(modoAlcance);
                 };
 
+                const btnReenviarGen = bd.querySelector('#m-ota-reenviar-gen');
+                if (btnReenviarGen && gen) {
+                    btnReenviarGen.onclick = () => {
+                        activarModoReuso(gen.archivo, gen, true);
+                        seleccionados = new Set((dirg && dirg.archivo === gen.archivo ? (dirg.destinatarios || []) : []).map(d => Number(d.id_usuario)).filter(Boolean));
+                        setAlcance('USUARIOS');
+                        if (uBuscar) uBuscar.focus();
+                    };
+                }
                 const btnEditGen = bd.querySelector('#m-ota-edit-gen');
-                if (btnEditGen && gen) btnEditGen.onclick = () => cargarEnFormulario(gen, 'TODOS');
+                if (btnEditGen && gen) btnEditGen.onclick = () => cargarEnFormulario(gen, 'TODOS', false);
                 const btnEditDir = bd.querySelector('#m-ota-edit-dir');
-                if (btnEditDir && dirg) btnEditDir.onclick = () => cargarEnFormulario(dirg, 'USUARIOS');
+                if (btnEditDir && dirg) btnEditDir.onclick = () => cargarEnFormulario(dirg, 'USUARIOS', true);
 
                 const btnProm = bd.querySelector('#m-ota-promover');
                 if (btnProm && dirg) {
@@ -2300,21 +2379,10 @@
                 }
 
                 const usarApkExistente = (nom, modoAlc) => {
-                    apkFile = null;
-                    inpFile.value = '';
-                    inpEx.value = nom;
-                    lblApk.textContent = `Usando APK existente: ${nom}`;
-                    subApk.textContent = modoAlc === 'USUARIOS'
-                        ? 'Selecciona abajo los usuarios a quienes enviar esta versión.'
-                        : 'Se publicará este APK para todos los usuarios.';
-                    drop.style.borderColor = modoAlc === 'USUARIOS' ? '#7c3aed' : '#16a34a';
-                    drop.style.background = modoAlc === 'USUARIOS' ? '#faf5ff' : '#f0fdf4';
-                    const vnEl = bd.querySelector('#m-ota-vn');
-                    if (vnEl && !vnEl.value.trim()) {
-                        const m = nom.match(/v?(\d+\.\d+(?:\.\d+)?)/i);
-                        if (m) vnEl.value = m[1];
-                    }
+                    const meta = apksMap.get(nom) || {};
+                    activarModoReuso(nom, meta, modoAlc === 'USUARIOS');
                     setAlcance(modoAlc);
+                    if (modoAlc === 'USUARIOS' && uBuscar) uBuscar.focus();
                 };
 
                 bd.querySelectorAll('.js-ota-usar-u').forEach(b => {
