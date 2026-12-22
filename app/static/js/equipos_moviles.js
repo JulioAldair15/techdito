@@ -1708,10 +1708,11 @@
                                     <div style="font-size:.72rem;color:#64748b" class="em-mono">${esc(eq.equipo_imei || eq.equipo_serie || eq.codigo_acta || '')}${eq.linea_numero ? ' · 📱 ' + esc(eq.linea_numero) : ''}${valRef > 0 ? ` · Valor ref.: S/ ${valRef.toFixed(2)}` : ''}</div>
                                 </span>
                             </label>
-                            <div style="min-width:245px">
+                            <div style="min-width:265px">
                                 <select class="em-sel js-dev-res" data-td-select="off" style="height:33px;font-size:.77rem;font-weight:700">
-                                    <option value="CONFORME">✅ Devuelto conforme (Buen estado)</option>
-                                    <option value="DANADO">🔧 Devuelto con daño / faltante</option>
+                                    <option value="CONFORME">✅ Devuelto conforme (Completo)</option>
+                                    <option value="FALTANTE_ACCESORIO">🔌 Equipo OK — Falta cable / adaptador / cargador</option>
+                                    <option value="DANADO">🔧 Devuelto con daño físico (y/o faltantes)</option>
                                     <option value="PERDIDO">🚨 No devuelve — Alega Pérdida</option>
                                     <option value="ROBADO">🚨 No devuelve — Alega Robo</option>
                                     <option value="NO_DEVUELTO">⛔ No devuelve / Retención al cese</option>
@@ -1740,6 +1741,16 @@
                             <div class="js-dev-blk-inc" style="display:none;margin-top:8px;background:#fef2f2;border:1px solid #fecaca;border-radius:9px;padding:9px 11px">
                                 <div style="font-size:.73rem;font-weight:700;color:#991b1b;margin-bottom:7px">
                                     <i class="fas fa-triangle-exclamation"></i> Se creará automáticamente una Incidencia y (si ingresas monto) el Descuento para Liquidación / Planilla
+                                </div>
+                                <div class="js-dev-acc-wrap" style="display:none;margin-bottom:8px;padding:7px 9px;background:#fff;border:1px solid #fed7aa;border-radius:8px">
+                                    <div style="font-size:.71rem;font-weight:700;color:#9a3412;margin-bottom:5px"><i class="fas fa-plug"></i> Marca los accesorios NO devueltos (aplica descuento):</div>
+                                    <div style="display:flex;flex-wrap:wrap;gap:10px;font-size:.75rem;color:#1e293b">
+                                        <label style="display:inline-flex;align-items:center;gap:4px;cursor:pointer;font-weight:600"><input type="checkbox" class="js-dev-acc" value="Cable USB / Tipo C"> Cable USB</label>
+                                        <label style="display:inline-flex;align-items:center;gap:4px;cursor:pointer;font-weight:600"><input type="checkbox" class="js-dev-acc" value="Adaptador de energía (cubo)"> Adaptador de energía</label>
+                                        <label style="display:inline-flex;align-items:center;gap:4px;cursor:pointer;font-weight:600"><input type="checkbox" class="js-dev-acc" value="Cargador completo (cubo + cable)"> Cargador completo</label>
+                                        <label style="display:inline-flex;align-items:center;gap:4px;cursor:pointer;font-weight:600"><input type="checkbox" class="js-dev-acc" value="Funda / Carcasa"> Funda / Carcasa</label>
+                                        <label style="display:inline-flex;align-items:center;gap:4px;cursor:pointer;font-weight:600"><input type="checkbox" class="js-dev-acc" value="Caja / Otros accesorios"> Caja / Otros</label>
+                                    </div>
                                 </div>
                                 <div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:8px">
                                     <div class="em-campo">
@@ -1907,6 +1918,7 @@
                 const inpCuotas = card.querySelector('.js-dev-cuotas');
                 const denWrap = card.querySelector('.js-dev-den-wrap');
                 const nroWrap = card.querySelector('.js-dev-nroh-wrap');
+                const accWrap = card.querySelector('.js-dev-acc-wrap');
                 const linOk = card.querySelector('.js-dev-lin-ok-lbl');
                 const linBlq = card.querySelector('.js-dev-lin-blq-lbl');
                 const unvLbl = card.querySelector('.js-dev-unv-lbl');
@@ -1916,6 +1928,7 @@
                 const esPerdidaRobo = ['PERDIDO', 'ROBADO', 'NO_DEVUELTO'].includes(res);
                 if (blkOk) blkOk.style.display = esPerdidaRobo ? 'none' : 'grid';
                 if (blkInc) blkInc.style.display = res === 'CONFORME' ? 'none' : 'block';
+                if (accWrap) accWrap.style.display = ['FALTANTE_ACCESORIO', 'DANADO'].includes(res) ? 'block' : 'none';
                 if (denWrap) denWrap.style.display = esPerdidaRobo ? 'flex' : 'none';
                 if (nroWrap) nroWrap.style.display = esPerdidaRobo ? 'flex' : 'none';
                 if (linOk) linOk.style.display = esPerdidaRobo ? 'none' : 'inline-flex';
@@ -1925,11 +1938,16 @@
 
                 if (res === 'CONFORME') {
                     if (selDest && selDest.value === 'EN_SOPORTE') selDest.value = 'DISPONIBLE';
-                    if (inpCond && (!inpCond.value.trim() || inpCond.value.includes('DAÑO'))) inpCond.value = 'BUEN ESTADO';
+                    if (inpCond && (!inpCond.value.trim() || inpCond.value.includes('DAÑO') || inpCond.value.includes('FALTA'))) inpCond.value = 'BUEN ESTADO';
                     card.style.borderColor = '#cbd5e1';
+                } else if (res === 'FALTANTE_ACCESORIO') {
+                    if (selDest) selDest.value = 'DISPONIBLE';
+                    const faltSel = Array.from(card.querySelectorAll('.js-dev-acc:checked')).map(c => c.value);
+                    if (inpCond) inpCond.value = faltSel.length ? `EQUIPO OK — FALTA: ${faltSel.join(', ').toUpperCase()}` : 'EQUIPO OK — FALTAN ACCESORIOS';
+                    card.style.borderColor = '#f59e0b';
                 } else if (res === 'DANADO') {
                     if (selDest) selDest.value = 'EN_SOPORTE';
-                    if (inpCond && inpCond.value.trim().toUpperCase() === 'BUEN ESTADO') inpCond.value = 'DEVUELTO CON DAÑO / FALTANTE';
+                    if (inpCond && (inpCond.value.trim().toUpperCase() === 'BUEN ESTADO' || inpCond.value.startsWith('EQUIPO OK'))) inpCond.value = 'DEVUELTO CON DAÑO / FALTANTE';
                     card.style.borderColor = '#f59e0b';
                 } else {
                     if (inpMonto && Number(inpMonto.value || 0) === 0 && valRef > 0) inpMonto.value = valRef.toFixed(2);
@@ -1945,6 +1963,15 @@
                 card.querySelector('.js-dev-res').onchange = () => syncCard(card);
                 const inpM = card.querySelector('.js-dev-monto');
                 if (inpM) inpM.oninput = () => actualizarResumen();
+                card.querySelectorAll('.js-dev-acc').forEach(cb => {
+                    cb.onchange = () => {
+                        if (card.querySelector('.js-dev-res').value === 'FALTANTE_ACCESORIO') {
+                            const falt = Array.from(card.querySelectorAll('.js-dev-acc:checked')).map(c => c.value);
+                            const inpCond = card.querySelector('.js-dev-cond');
+                            if (inpCond) inpCond.value = falt.length ? `EQUIPO OK — FALTA: ${falt.join(', ').toUpperCase()}` : 'EQUIPO OK — FALTAN ACCESORIOS';
+                        }
+                    };
+                });
                 syncCard(card);
             });
             if (selMot) selMot.onchange = () => {
@@ -1964,11 +1991,13 @@
                     const res = card.querySelector('.js-dev-res').value;
                     const monto = Math.max(0, Number(card.querySelector('.js-dev-monto')?.value || 0));
                     const obsItem = (card.querySelector('.js-dev-obs')?.value || '').trim();
+                    const accFalt = Array.from(card.querySelectorAll('.js-dev-acc:checked')).map(c => c.value).join(', ');
                     items.push({
                         asignacion_id: Number(card.dataset.asigId),
                         resultado: res,
                         estado_equipo_destino: card.querySelector('.js-dev-dest')?.value || 'DISPONIBLE',
                         condicion_devolucion: (card.querySelector('.js-dev-cond')?.value || '').trim(),
+                        accesorios_afectados: accFalt,
                         observaciones: [obsItem, obsGen].filter(Boolean).join(' · '),
                         aplica_descuento: res !== 'CONFORME' && monto > 0,
                         monto_descuento: res !== 'CONFORME' ? monto : 0,
