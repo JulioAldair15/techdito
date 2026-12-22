@@ -154,19 +154,25 @@ def registrar_actualizador(app, seguridad=None, registrar_evento=None):
             "sha256": str(canal.get("sha256") or ""),
             "actualizado_en": str(canal.get("actualizado_en") or ""),
             "actualizado_por": str(canal.get("actualizado_por") or ""),
+            "envio_id": str(canal.get("envio_id") or ""),
+            "forzar_reinstalacion": bool(canal.get("forzar_reinstalacion", False)),
             "destinatarios": destinatarios,
         }
 
     def _respuesta_publica_de(info):
         if not info or not info.get("activa"):
             return {"versionCode": 0}
-        return {
+        resp = {
             "versionCode": info["versionCode"],
             "versionName": info["versionName"],
             "url": info["url"],
             "notas": info["notas"],
             "obligatoria": bool(info["obligatoria"]),
         }
+        if info.get("forzar_reinstalacion") and info.get("envio_id"):
+            resp["forzarReinstalacion"] = True
+            resp["envioId"] = info["envio_id"]
+        return resp
 
     def _coincide_destinatario(destinatarios, uid_str, uname_low, emp_str, dni_str):
         if not destinatarios:
@@ -509,6 +515,8 @@ def registrar_actualizador(app, seguridad=None, registrar_evento=None):
         cfg["catalogo_apks"] = cat
         if alcance == "USUARIOS":
             registro["destinatarios"] = destinatarios
+            registro["forzar_reinstalacion"] = True
+            registro["envio_id"] = datetime.now().strftime("%Y%m%d%H%M%S%f")
             cfg["dirigida"] = registro
         else:
             cfg["general"] = registro
@@ -557,6 +565,8 @@ def registrar_actualizador(app, seguridad=None, registrar_evento=None):
 
         promovida = dict(dirg)
         promovida.pop("destinatarios", None)
+        promovida.pop("forzar_reinstalacion", None)
+        promovida.pop("envio_id", None)
         promovida["actualizado_en"] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
         promovida["actualizado_por"] = session.get("user_name") or ""
         cfg["general"] = promovida
