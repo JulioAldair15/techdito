@@ -39,8 +39,8 @@ def registrar_actualizador(app, seguridad=None, registrar_evento=None):
         return jsonify({"versionCode": 0}), 200
 
     def _leer_config():
-        """Lee version.json normalizando formato legado (plano) y formato nuevo (general + dirigida)."""
-        vacio = {"general": None, "dirigida": None}
+        """Lee version.json normalizando formato legado (plano) y formato nuevo (general + dirigida + catalogo_apks)."""
+        vacio = {"general": None, "dirigida": None, "catalogo_apks": {}}
         if not os.path.isfile(ruta_version):
             return vacio
         try:
@@ -55,18 +55,37 @@ def registrar_actualizador(app, seguridad=None, registrar_evento=None):
         # Compatibilidad con version.json plano antiguo
         if "general" not in raw and "dirigida" not in raw:
             if raw.get("versionCode") or raw.get("archivo"):
-                return {"general": raw, "dirigida": None}
+                cat = {}
+                arch = secure_filename(str(raw.get("archivo") or "").strip())
+                if arch:
+                    cat[arch] = {
+                        "versionCode": int(raw.get("versionCode") or 0),
+                        "versionName": str(raw.get("versionName") or ""),
+                        "notas": str(raw.get("notas") or ""),
+                        "obligatoria": bool(raw.get("obligatoria", False)),
+                    }
+                return {"general": raw, "dirigida": None, "catalogo_apks": cat}
             return vacio
 
         gen = raw.get("general") if isinstance(raw.get("general"), dict) else None
         dirg = raw.get("dirigida") if isinstance(raw.get("dirigida"), dict) else None
-        return {"general": gen, "dirigida": dirg}
+        cat = raw.get("catalogo_apks") if isinstance(raw.get("catalogo_apks"), dict) else {}
+        for c in (gen, dirg):
+            if isinstance(c, dict):
+                arch = secure_filename(str(c.get("archivo") or "").strip())
+                if arch and arch not in cat:
+                    cat[arch] = {
+                        "versionCode": int(c.get("versionCode") or 0),
+                        "versionName": str(c.get("versionName") or ""),
+                        "notas": str(c.get("notas") or ""),
+                        "obligatoria": bool(c.get("obligatoria", False)),
+                    }
+        return {"general": gen, "dirigida": dirg, "catalogo_apks": cat}
 
     def _guardar_config(cfg):
         os.makedirs(carpeta, exist_ok=True)
-        # Mantenemos también las claves planas del canal general en la raíz por
-        # compatibilidad si alguna herramienta externa leyera version.json.
         gen = cfg.get("general") or {}
+        cat = cfg.get("catalogo_apks") if isinstance(cfg.get("catalogo_apks"), dict) else {}
         salida = {
             "versionCode": gen.get("versionCode", 0),
             "versionName": gen.get("versionName", ""),
@@ -75,6 +94,7 @@ def registrar_actualizador(app, seguridad=None, registrar_evento=None):
             "obligatoria": bool(gen.get("obligatoria", False)),
             "general": cfg.get("general"),
             "dirigida": cfg.get("dirigida"),
+            "catalogo_apks": cat,
         }
         tmp_json = ruta_version + ".tmp"
         with open(tmp_json, "w", encoding="utf-8") as f:
@@ -199,8 +219,9 @@ def registrar_actualizador(app, seguridad=None, registrar_evento=None):
             log.exception("Actualizador: no se pudo listar usuarios de la app")
             return []
 
-    def _listar_apks(archivos_activos=None):
+    def _listar_apks(archivos_activos=None, catalogo_apks=None):
         activos = set(archivos_activos or [])
+        cat = catalogo_apks if isinstance(catalogo_apks, dict) else {}
         apks = []
         if not os.path.isdir(carpeta):
             return apks
@@ -212,12 +233,17 @@ def registrar_actualizador(app, seguridad=None, registrar_evento=None):
             if not os.path.isfile(full):
                 continue
             st = os.stat(full)
+            meta = cat.get(nombre) if isinstance(cat.get(nombre), dict) else {}
             apks.append({
                 "nombre": nombre,
                 "tamano_bytes": st.st_size,
                 "fecha_mod": datetime.fromtimestamp(st.st_mtime).strftime("%Y-%m-%d %H:%M"),
                 "url": base + "/api/movil/apk/" + nombre,
                 "es_actual": (nombre in activos),
+                "versionCode": int(meta.get("versionCode") or 0),
+                "versionName": str(meta.get("versionName") or ""),
+                "notas": str(meta.get("notas") or ""),
+                "obligatoria": bool(meta.get("obligatoria", False)),
             })
         actuales = [a for a in apks if a["es_actual"]]
         otros = sorted([a for a in apks if not a["es_actual"]], key=lambda x: x["fecha_mod"], reverse=True)
@@ -255,7 +281,7 @@ def registrar_actualizador(app, seguridad=None, registrar_evento=None):
             "actualizado_por": base_top.get("actualizado_por", ""),
             "general": gen,
             "dirigida": dirg,
-            "apks": _listar_apks(archivos_en_uso),
+            "apks": _listar_apks(archivos_en_uso, cfg.get("catalogo_apks")),
             "json_publico_general": _respuesta_publica_de(gen),
             "json_publico_dirigida": _respuesta_publica_de(dirg),
         }
@@ -473,6 +499,14 @@ def registrar_actualizador(app, seguridad=None, registrar_evento=None):
         }
 
         cfg = _leer_config()
+        cat = cfg.get("catalogo_apks") if isinstance(cfg.get("catalogo_apks"), dict) else {}
+        cat[archivo_final] = {
+            "versionCode": version_code,
+            "versionName": version_name,
+            "notas": notas,
+            "obligatoria": obligatoria,
+        }
+        cfg["catalogo_apks"] = cat
         if alcance == "USUARIOS":
             registro["destinatarios"] = destinatarios
             cfg["dirigida"] = registro
