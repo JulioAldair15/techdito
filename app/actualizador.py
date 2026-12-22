@@ -2,13 +2,17 @@
 """
 ACTUALIZADOR OTA (la app móvil se actualiza sola)
 =================================================
-La app, al abrir, consulta /api/movil/version. Si el servidor tiene una
-versión con versionCode MAYOR al instalado, la app la descarga de
-/api/movil/apk/<archivo> y abre la instalación.
+Soporta dos canales simultáneos en app/instaladores/version.json:
+  1) Canal GENERAL (para todos los usuarios de la app).
+  2) Canal DIRIGIDO / PILOTO (envío único a 1 o varios usuarios seleccionados).
 
-Además expone endpoints protegidos (/api/movil/ota/*) consumidos desde el
-modal "App OTA" dentro del módulo Gestión de Equipos Móviles para subir el
-APK firmado y actualizar version.json directamente desde la web.
+Cómo resuelve GET /api/movil/version:
+  - Si la app envía identificación del usuario (query params ?user_id=, ?user=,
+    ?id_empleado=, ?dni= o headers X-User-Id, X-User-Name, X-Empleado-Id, X-Dni)
+    y coincide con la lista de usuarios seleccionados en el canal DIRIGIDO,
+    recibe la versión dirigida (si existe y tiene APK válido).
+  - En cualquier otro caso recibe la versión del canal GENERAL (o versionCode: 0
+    si solo existe una versión dirigida para usuarios específicos).
 """
 import hashlib
 import json
@@ -32,19 +36,50 @@ def registrar_actualizador(app, seguridad=None, registrar_evento=None):
     ruta_version = os.path.join(carpeta, "version.json")
 
     def _sin_version():
-        # La app ignora cualquier respuesta con versionCode 0.
         return jsonify({"versionCode": 0}), 200
 
-    def _leer_version_json():
+    def _leer_config():
+        """Lee version.json normalizando formato legado (plano) y formato nuevo (general + dirigida)."""
+        vacio = {"general": None, "dirigida": None}
         if not os.path.isfile(ruta_version):
-            return {}
+            return vacio
         try:
             with open(ruta_version, "r", encoding="utf-8-sig") as f:
-                data = json.load(f)
-                return data if isinstance(data, dict) else {}
+                raw = json.load(f)
+            if not isinstance(raw, dict):
+                return vacio
         except Exception:
             log.exception("Actualizador: version.json no se pudo leer")
-            return {}
+            return vacio
+
+        # Compatibilidad con version.json plano antiguo
+        if "general" not in raw and "dirigida" not in raw:
+            if raw.get("versionCode") or raw.get("archivo"):
+                return {"general": raw, "dirigida": None}
+            return vacio
+
+        gen = raw.get("general") if isinstance(raw.get("general"), dict) else None
+        dirg = raw.get("dirigida") if isinstance(raw.get("dirigida"), dict) else None
+        return {"general": gen, "dirigida": dirg}
+
+    def _guardar_config(cfg):
+        os.makedirs(carpeta, exist_ok=True)
+        # Mantenemos también las claves planas del canal general en la raíz por
+        # compatibilidad si alguna herramienta externa leyera version.json.
+        gen = cfg.get("general") or {}
+        salida = {
+            "versionCode": gen.get("versionCode", 0),
+            "versionName": gen.get("versionName", ""),
+            "archivo": gen.get("archivo", ""),
+            "notas": gen.get("notas", ""),
+            "obligatoria": bool(gen.get("obligatoria", False)),
+            "general": cfg.get("general"),
+            "dirigida": cfg.get("dirigida"),
+        }
+        tmp_json = ruta_version + ".tmp"
+        with open(tmp_json, "w", encoding="utf-8") as f:
+            json.dump(salida, f, ensure_ascii=False, indent=2)
+        os.replace(tmp_json, ruta_version)
 
     def _autorizado_ota():
         if "user_id" not in session:
@@ -71,7 +106,101 @@ def registrar_actualizador(app, seguridad=None, registrar_evento=None):
                 pass
         return True, None
 
-    def _listar_apks(archivo_actual=""):
+    def _canal_info(canal):
+        if not isinstance(canal, dict):
+            return None
+        try:
+            vc = int(canal.get("versionCode") or 0)
+        except (TypeError, ValueError):
+            vc = 0
+        archivo = secure_filename(str(canal.get("archivo") or "").strip())
+        ruta_apk = os.path.join(carpeta, archivo) if archivo else ""
+        existe = bool(archivo and os.path.isfile(ruta_apk))
+        tamano = os.path.getsize(ruta_apk) if existe else int(canal.get("tamano_bytes") or 0)
+        base = request.host_url.rstrip("/")
+        url_apk = (base + "/api/movil/apk/" + archivo) if existe else ""
+        activa = bool(vc > 0 and existe)
+        destinatarios = canal.get("destinatarios") if isinstance(canal.get("destinatarios"), list) else []
+        return {
+            "activa": activa,
+            "versionCode": vc,
+            "versionName": str(canal.get("versionName") or ""),
+            "archivo": archivo,
+            "archivo_existe": existe,
+            "url": url_apk,
+            "notas": str(canal.get("notas") or ""),
+            "obligatoria": bool(canal.get("obligatoria", False)),
+            "tamano_bytes": tamano,
+            "sha256": str(canal.get("sha256") or ""),
+            "actualizado_en": str(canal.get("actualizado_en") or ""),
+            "actualizado_por": str(canal.get("actualizado_por") or ""),
+            "destinatarios": destinatarios,
+        }
+
+    def _respuesta_publica_de(info):
+        if not info or not info.get("activa"):
+            return {"versionCode": 0}
+        return {
+            "versionCode": info["versionCode"],
+            "versionName": info["versionName"],
+            "url": info["url"],
+            "notas": info["notas"],
+            "obligatoria": bool(info["obligatoria"]),
+        }
+
+    def _coincide_destinatario(destinatarios, uid_str, uname_low, emp_str, dni_str):
+        if not destinatarios:
+            return False
+        if not any([uid_str, uname_low, emp_str, dni_str]):
+            return False
+        for d in destinatarios:
+            if not isinstance(d, dict):
+                continue
+            if uid_str and str(d.get("id_usuario") or "").strip() == uid_str:
+                return True
+            if uname_low and str(d.get("user") or "").strip().lower() == uname_low:
+                return True
+            if emp_str and str(d.get("id_empleado") or "").strip() == emp_str:
+                return True
+            if dni_str and str(d.get("dni") or "").strip() == dni_str:
+                return True
+        return False
+
+    def _listar_usuarios_app():
+        """Catálogo de usuarios de la app (con datos de colaborador y teléfono para envío dirigido)."""
+        try:
+            from .models import Empleado, Usuario
+            usuarios = Usuario.query.order_by(Usuario.user.asc()).all()
+            emp_ids = [u.id_empleado for u in usuarios if u.id_empleado]
+            emps = (
+                {e.id_empleado: e for e in Empleado.query.filter(Empleado.id_empleado.in_(set(emp_ids))).all()}
+                if emp_ids else {}
+            )
+            lista = []
+            for u in usuarios:
+                emp = emps.get(u.id_empleado) if u.id_empleado else None
+                if emp and (emp.estado or "").strip().upper() == "CESADO":
+                    continue
+                nombre = emp.nombre_completo if emp else (u.user or f"Usuario {u.id_usuario}")
+                lista.append({
+                    "id_usuario": u.id_usuario,
+                    "user": (u.user or "").strip(),
+                    "rol": (u.rol or "").strip(),
+                    "tipousu": (u.tipousu or "").strip(),
+                    "id_empleado": u.id_empleado,
+                    "nombre": nombre,
+                    "dni": (emp.dni or "").strip() if emp else "",
+                    "area": (emp.area or "").strip() if emp else "",
+                    "telefono": (emp.telefono or "").strip() if emp else "",
+                })
+            lista.sort(key=lambda x: ((x["nombre"] or "").upper(), (x["user"] or "").upper()))
+            return lista
+        except Exception:
+            log.exception("Actualizador: no se pudo listar usuarios de la app")
+            return []
+
+    def _listar_apks(archivos_activos=None):
+        activos = set(archivos_activos or [])
         apks = []
         if not os.path.isdir(carpeta):
             return apks
@@ -88,87 +217,149 @@ def registrar_actualizador(app, seguridad=None, registrar_evento=None):
                 "tamano_bytes": st.st_size,
                 "fecha_mod": datetime.fromtimestamp(st.st_mtime).strftime("%Y-%m-%d %H:%M"),
                 "url": base + "/api/movil/apk/" + nombre,
-                "es_actual": (nombre == archivo_actual),
+                "es_actual": (nombre in activos),
             })
-        apks.sort(key=lambda x: (not x["es_actual"], x["fecha_mod"]), reverse=False)
-        # Mostrar primero el actual y luego los más recientes
         actuales = [a for a in apks if a["es_actual"]]
         otros = sorted([a for a in apks if not a["es_actual"]], key=lambda x: x["fecha_mod"], reverse=True)
         return actuales + otros
 
-    def _payload_estado():
-        datos = _leer_version_json()
-        try:
-            version_code = int(datos.get("versionCode") or 0)
-        except (TypeError, ValueError):
-            version_code = 0
-        archivo = secure_filename(str(datos.get("archivo") or "").strip())
-        ruta_apk = os.path.join(carpeta, archivo) if archivo else ""
-        existe = bool(archivo and os.path.isfile(ruta_apk))
-        tamano = os.path.getsize(ruta_apk) if existe else int(datos.get("tamano_bytes") or 0)
-        base = request.host_url.rstrip("/")
-        url_apk = (base + "/api/movil/apk/" + archivo) if existe else ""
-        activa = bool(version_code > 0 and existe)
+    def _payload_estado(incluir_usuarios=False):
+        cfg = _leer_config()
+        gen = _canal_info(cfg.get("general"))
+        dirg = _canal_info(cfg.get("dirigida"))
 
-        json_publico = (
-            {
-                "versionCode": version_code,
-                "versionName": datos.get("versionName") or "",
-                "url": url_apk,
-                "notas": datos.get("notas") or "",
-                "obligatoria": bool(datos.get("obligatoria", False)),
-            }
-            if activa
-            else {"versionCode": 0}
+        archivos_en_uso = []
+        if gen and gen["activa"]:
+            archivos_en_uso.append(gen["archivo"])
+        if dirg and dirg["activa"]:
+            archivos_en_uso.append(dirg["archivo"])
+
+        max_vc = max(
+            (gen["versionCode"] if (gen and gen["activa"]) else 0),
+            (dirg["versionCode"] if (dirg and dirg["activa"]) else 0),
         )
 
-        return {
+        # Mantener campos top-level por compatibilidad
+        base_top = gen if (gen and gen["activa"]) else (dirg if (dirg and dirg["activa"]) else {})
+        resp = {
             "success": True,
-            "activa": activa,
-            "versionCode": version_code,
-            "versionName": datos.get("versionName") or "",
-            "archivo": archivo,
-            "archivo_existe": existe,
-            "url": url_apk,
-            "notas": datos.get("notas") or "",
-            "obligatoria": bool(datos.get("obligatoria", False)),
-            "tamano_bytes": tamano,
-            "sha256": datos.get("sha256") or "",
-            "actualizado_en": datos.get("actualizado_en") or "",
-            "actualizado_por": datos.get("actualizado_por") or "",
-            "apks": _listar_apks(archivo if existe else ""),
-            "json_publico": json_publico,
+            "activa": bool((gen and gen["activa"]) or (dirg and dirg["activa"])),
+            "versionCode": max_vc,
+            "versionName": base_top.get("versionName", ""),
+            "archivo": base_top.get("archivo", ""),
+            "url": base_top.get("url", ""),
+            "notas": base_top.get("notas", ""),
+            "obligatoria": bool(base_top.get("obligatoria", False)),
+            "tamano_bytes": int(base_top.get("tamano_bytes", 0)),
+            "actualizado_en": base_top.get("actualizado_en", ""),
+            "actualizado_por": base_top.get("actualizado_por", ""),
+            "general": gen,
+            "dirigida": dirg,
+            "apks": _listar_apks(archivos_en_uso),
+            "json_publico_general": _respuesta_publica_de(gen),
+            "json_publico_dirigida": _respuesta_publica_de(dirg),
         }
+        if incluir_usuarios:
+            resp["usuarios"] = _listar_usuarios_app()
+        return resp
+
+    def _resolver_archivo_subido():
+        apk_file = request.files.get("archivo_apk")
+        archivo_existente = secure_filename((request.form.get("archivo_existente") or "").strip())
+
+        if apk_file and apk_file.filename:
+            nombre_limpio = secure_filename(apk_file.filename)
+            if not nombre_limpio or not nombre_limpio.lower().endswith(".apk"):
+                return None, 0, "", ("Solo se permiten archivos .apk firmados.", 400)
+
+            cab = apk_file.stream.read(4)
+            apk_file.stream.seek(0)
+            if cab != b"PK\x03\x04":
+                return None, 0, "", ("El archivo seleccionado no es un paquete APK válido.", 400)
+
+            destino_tmp = os.path.join(carpeta, f".tmp_{nombre_limpio}")
+            destino = os.path.join(carpeta, nombre_limpio)
+            hasher = hashlib.sha256()
+            tamano_bytes = 0
+            try:
+                os.makedirs(carpeta, exist_ok=True)
+                with open(destino_tmp, "wb") as out:
+                    while True:
+                        chunk = apk_file.stream.read(1024 * 1024)
+                        if not chunk:
+                            break
+                        out.write(chunk)
+                        hasher.update(chunk)
+                        tamano_bytes += len(chunk)
+                os.replace(destino_tmp, destino)
+            except Exception as e:
+                try:
+                    if os.path.exists(destino_tmp):
+                        os.remove(destino_tmp)
+                except Exception:
+                    pass
+                return None, 0, "", (f"No se pudo guardar el APK en el servidor: {e}", 500)
+
+            return nombre_limpio, tamano_bytes, hasher.hexdigest(), None
+
+        if archivo_existente:
+            ruta_ex = os.path.join(carpeta, archivo_existente)
+            if not archivo_existente.lower().endswith(".apk") or not os.path.isfile(ruta_ex):
+                return None, 0, "", ("El APK seleccionado ya no existe en el servidor.", 404)
+            tamano_bytes = os.path.getsize(ruta_ex)
+            hasher = hashlib.sha256()
+            with open(ruta_ex, "rb") as f_in:
+                for chunk in iter(lambda: f_in.read(1024 * 1024), b""):
+                    hasher.update(chunk)
+            return archivo_existente, tamano_bytes, hasher.hexdigest(), None
+
+        return None, 0, "", ("Sube un archivo .apk o selecciona uno ya cargado en el servidor.", 400)
 
     # -------------------------------------------------------------------------
     # ENDPOINTS PÚBLICOS PARA LA APP ANDROID
     # -------------------------------------------------------------------------
     @app.route("/api/movil/version", methods=["GET"])
     def movil_version():
-        datos = _leer_version_json()
-        if not datos:
-            return _sin_version()
+        cfg = _leer_config()
+        gen = _canal_info(cfg.get("general"))
+        dirg = _canal_info(cfg.get("dirigida"))
 
-        try:
-            version_code = int(datos.get("versionCode") or 0)
-        except (TypeError, ValueError):
-            version_code = 0
-        archivo = str(datos.get("archivo") or "").strip()
-        archivo_seguro = secure_filename(archivo)
-        if version_code <= 0 or not archivo_seguro:
-            return _sin_version()
-        if not os.path.isfile(os.path.join(carpeta, archivo_seguro)):
-            log.warning("Actualizador: version.json apunta a '%s' pero el archivo no existe", archivo_seguro)
-            return _sin_version()
+        # Identidad opcional enviada por la app Android
+        uid_str = (
+            request.args.get("user_id")
+            or request.args.get("id_usuario")
+            or request.headers.get("X-User-Id")
+            or ""
+        ).strip()
+        uname_low = (
+            request.args.get("user")
+            or request.args.get("username")
+            or request.headers.get("X-User-Name")
+            or ""
+        ).strip().lower()
+        emp_str = (
+            request.args.get("id_empleado")
+            or request.args.get("empleado_id")
+            or request.headers.get("X-Empleado-Id")
+            or ""
+        ).strip()
+        dni_str = (
+            request.args.get("dni")
+            or request.headers.get("X-Dni")
+            or ""
+        ).strip()
 
-        base = request.host_url.rstrip("/")
-        return jsonify({
-            "versionCode": version_code,
-            "versionName": datos.get("versionName"),
-            "url": base + "/api/movil/apk/" + archivo_seguro,
-            "notas": datos.get("notas"),
-            "obligatoria": bool(datos.get("obligatoria", False)),
-        }), 200
+        # 1. Si hay versión dirigida activa y el usuario pertenece a la lista, priorizarla
+        if dirg and dirg["activa"] and _coincide_destinatario(
+            dirg.get("destinatarios"), uid_str, uname_low, emp_str, dni_str
+        ):
+            return jsonify(_respuesta_publica_de(dirg)), 200
+
+        # 2. Caso contrario, responder con el canal general (o versionCode: 0)
+        if gen and gen["activa"]:
+            return jsonify(_respuesta_publica_de(gen)), 200
+
+        return _sin_version()
 
     @app.route("/api/movil/apk/<path:nombre>", methods=["GET"])
     def movil_apk(nombre):
@@ -193,18 +384,14 @@ def registrar_actualizador(app, seguridad=None, registrar_evento=None):
         ok, err = _autorizado_ota()
         if not ok:
             return err
-        return jsonify(_payload_estado()), 200
+        incluir_u = str(request.args.get("con_usuarios") or "1").lower() not in ("0", "false", "no")
+        return jsonify(_payload_estado(incluir_usuarios=incluir_u)), 200
 
     @app.route("/api/movil/ota/publicar", methods=["POST"])
     def movil_ota_publicar():
         ok, err = _autorizado_ota()
         if not ok:
             return err
-
-        try:
-            os.makedirs(carpeta, exist_ok=True)
-        except Exception as e:
-            return jsonify({"success": False, "error": f"Sin permiso para escribir en app/instaladores: {e}"}), 500
 
         raw_vc = (request.form.get("versionCode") or "").strip()
         try:
@@ -220,63 +407,60 @@ def registrar_actualizador(app, seguridad=None, registrar_evento=None):
 
         notas = (request.form.get("notas") or "").strip()
         obligatoria = str(request.form.get("obligatoria") or "0").strip().lower() in ("1", "true", "si", "on")
+        alcance = (request.form.get("alcance") or "TODOS").strip().upper()
+        if alcance not in ("TODOS", "USUARIOS"):
+            alcance = "TODOS"
 
-        apk_file = request.files.get("archivo_apk")
-        archivo_existente = secure_filename((request.form.get("archivo_existente") or "").strip())
-
-        archivo_final = ""
-        tamano_bytes = 0
-        sha256_hex = ""
-
-        if apk_file and apk_file.filename:
-            nombre_limpio = secure_filename(apk_file.filename)
-            if not nombre_limpio or not nombre_limpio.lower().endswith(".apk"):
-                return jsonify({"success": False, "error": "Solo se permiten archivos .apk firmados."}), 400
-
-            # Validar cabecera ZIP (todo APK válido inicia con PK\x03\x04)
-            cab = apk_file.stream.read(4)
-            apk_file.stream.seek(0)
-            if cab != b"PK\x03\x04":
-                return jsonify({"success": False, "error": "El archivo seleccionado no es un paquete APK válido."}), 400
-
-            destino_tmp = os.path.join(carpeta, f".tmp_{nombre_limpio}")
-            destino = os.path.join(carpeta, nombre_limpio)
-            hasher = hashlib.sha256()
+        destinatarios = []
+        if alcance == "USUARIOS":
+            raw_dest = (request.form.get("destinatarios") or "[]").strip()
             try:
-                with open(destino_tmp, "wb") as out:
-                    while True:
-                        chunk = apk_file.stream.read(1024 * 1024)
-                        if not chunk:
-                            break
-                        out.write(chunk)
-                        hasher.update(chunk)
-                        tamano_bytes += len(chunk)
-                os.replace(destino_tmp, destino)
-            except Exception as e:
-                try:
-                    if os.path.exists(destino_tmp):
-                        os.remove(destino_tmp)
-                except Exception:
-                    pass
-                return jsonify({"success": False, "error": f"No se pudo guardar el APK en el servidor: {e}"}), 500
+                parsed = json.loads(raw_dest)
+                if not isinstance(parsed, list):
+                    parsed = []
+            except Exception:
+                parsed = []
 
-            archivo_final = nombre_limpio
-            sha256_hex = hasher.hexdigest()
-        elif archivo_existente:
-            ruta_ex = os.path.join(carpeta, archivo_existente)
-            if not archivo_existente.lower().endswith(".apk") or not os.path.isfile(ruta_ex):
-                return jsonify({"success": False, "error": "El APK seleccionado ya no existe en el servidor."}), 404
-            archivo_final = archivo_existente
-            tamano_bytes = os.path.getsize(ruta_ex)
-            hasher = hashlib.sha256()
-            with open(ruta_ex, "rb") as f_in:
-                for chunk in iter(lambda: f_in.read(1024 * 1024), b""):
-                    hasher.update(chunk)
-            sha256_hex = hasher.hexdigest()
-        else:
-            return jsonify({"success": False, "error": "Sube un archivo .apk o selecciona uno ya cargado en el servidor."}), 400
+            # Normalizar cada destinatario con datos reales de BD si existen
+            catalogo_u = {u["id_usuario"]: u for u in _listar_usuarios_app()}
+            vistos = set()
+            for item in parsed:
+                uid = None
+                if isinstance(item, int) or (isinstance(item, str) and item.isdigit()):
+                    uid = int(item)
+                elif isinstance(item, dict) and item.get("id_usuario"):
+                    try:
+                        uid = int(item["id_usuario"])
+                    except (TypeError, ValueError):
+                        uid = None
+                if uid and uid in catalogo_u and uid not in vistos:
+                    vistos.add(uid)
+                    destinatarios.append(catalogo_u[uid])
+                elif isinstance(item, dict) and (item.get("user") or item.get("dni")):
+                    clave_f = (str(item.get("user") or "").lower(), str(item.get("dni") or ""))
+                    if clave_f not in vistos:
+                        vistos.add(clave_f)
+                        destinatarios.append({
+                            "id_usuario": item.get("id_usuario"),
+                            "user": str(item.get("user") or "").strip(),
+                            "id_empleado": item.get("id_empleado"),
+                            "nombre": str(item.get("nombre") or item.get("user") or "").strip(),
+                            "dni": str(item.get("dni") or "").strip(),
+                            "area": str(item.get("area") or "").strip(),
+                            "telefono": str(item.get("telefono") or "").strip(),
+                        })
 
-        nuevo_json = {
+            if not destinatarios:
+                return jsonify({
+                    "success": False,
+                    "error": "Selecciona al menos 1 usuario cuando el alcance es 'Solo usuarios específicos'.",
+                }), 400
+
+        archivo_final, tamano_bytes, sha256_hex, err_file = _resolver_archivo_subido()
+        if err_file:
+            return jsonify({"success": False, "error": err_file[0]}), err_file[1]
+
+        registro = {
             "versionCode": version_code,
             "versionName": version_name,
             "archivo": archivo_final,
@@ -287,26 +471,93 @@ def registrar_actualizador(app, seguridad=None, registrar_evento=None):
             "actualizado_en": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
             "actualizado_por": session.get("user_name") or "",
         }
-        tmp_json = ruta_version + ".tmp"
+
+        cfg = _leer_config()
+        if alcance == "USUARIOS":
+            registro["destinatarios"] = destinatarios
+            cfg["dirigida"] = registro
+        else:
+            cfg["general"] = registro
+            # Si había una versión dirigida con versionCode <= la nueva general, limpiarla automáticamente
+            dirg_prev = cfg.get("dirigida")
+            if isinstance(dirg_prev, dict):
+                try:
+                    if int(dirg_prev.get("versionCode") or 0) <= version_code:
+                        cfg["dirigida"] = None
+                except (TypeError, ValueError):
+                    pass
+
         try:
-            with open(tmp_json, "w", encoding="utf-8") as f:
-                json.dump(nuevo_json, f, ensure_ascii=False, indent=2)
-            os.replace(tmp_json, ruta_version)
+            _guardar_config(cfg)
         except Exception as e:
             return jsonify({"success": False, "error": f"No se pudo escribir version.json: {e}"}), 500
+
+        if callable(registrar_evento):
+            try:
+                detalle_alc = (
+                    f"DIRIGIDA ({len(destinatarios)} usuarios)"
+                    if alcance == "USUARIOS"
+                    else "GENERAL (Todos)"
+                )
+                registrar_evento(
+                    user_id=session.get("user_id"),
+                    usuario=session.get("user_name"),
+                    evento="publicar_app_ota",
+                    modulo=f"{detalle_alc} | v{version_name} (code {version_code}) | {archivo_final}",
+                )
+            except Exception:
+                pass
+
+        return jsonify(_payload_estado(incluir_usuarios=True)), 200
+
+    @app.route("/api/movil/ota/promover", methods=["POST"])
+    def movil_ota_promover():
+        """Promueve la versión dirigida (piloto) al canal GENERAL para todos los usuarios."""
+        ok, err = _autorizado_ota()
+        if not ok:
+            return err
+        cfg = _leer_config()
+        dirg = cfg.get("dirigida")
+        if not isinstance(dirg, dict) or not dirg.get("archivo"):
+            return jsonify({"success": False, "error": "No hay ninguna versión dirigida activa para promover."}), 400
+
+        promovida = dict(dirg)
+        promovida.pop("destinatarios", None)
+        promovida["actualizado_en"] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        promovida["actualizado_por"] = session.get("user_name") or ""
+        cfg["general"] = promovida
+        cfg["dirigida"] = None
+        try:
+            _guardar_config(cfg)
+        except Exception as e:
+            return jsonify({"success": False, "error": f"No se pudo actualizar version.json: {e}"}), 500
 
         if callable(registrar_evento):
             try:
                 registrar_evento(
                     user_id=session.get("user_id"),
                     usuario=session.get("user_name"),
-                    evento="publicar_app_ota",
-                    modulo=f"v{version_name} (code {version_code}) | {archivo_final} | obligatoria={obligatoria}",
+                    evento="promover_app_ota",
+                    modulo=f"Promovida a TODOS: v{promovida.get('versionName')} (code {promovida.get('versionCode')})",
                 )
             except Exception:
                 pass
 
-        return jsonify(_payload_estado()), 200
+        return jsonify(_payload_estado(incluir_usuarios=True)), 200
+
+    @app.route("/api/movil/ota/dirigida", methods=["DELETE"])
+    def movil_ota_limpiar_dirigida():
+        """Desactiva el envío dirigido sin afectar la versión general."""
+        ok, err = _autorizado_ota()
+        if not ok:
+            return err
+        cfg = _leer_config()
+        cfg["dirigida"] = None
+        try:
+            _guardar_config(cfg)
+        except Exception as e:
+            return jsonify({"success": False, "error": f"No se pudo actualizar version.json: {e}"}), 500
+        return jsonify(_payload_estado(incluir_usuarios=True)), 200
 
     @app.route("/api/movil/ota/apk/<path:nombre>", methods=["DELETE"])
     def movil_ota_eliminar_apk(nombre):
@@ -316,9 +567,13 @@ def registrar_actualizador(app, seguridad=None, registrar_evento=None):
         seguro = secure_filename(nombre)
         if not seguro or not seguro.lower().endswith(".apk"):
             return jsonify({"success": False, "error": "Nombre de APK inválido."}), 400
-        actual = secure_filename(str(_leer_version_json().get("archivo") or "").strip())
-        if seguro == actual:
-            return jsonify({"success": False, "error": "No puedes eliminar el APK que está publicado actualmente. Publica o activa otra versión primero."}), 400
+        cfg = _leer_config()
+        en_uso = {
+            secure_filename(str((cfg.get("general") or {}).get("archivo") or "").strip()),
+            secure_filename(str((cfg.get("dirigida") or {}).get("archivo") or "").strip()),
+        }
+        if seguro in en_uso:
+            return jsonify({"success": False, "error": "No puedes eliminar un APK que está publicado actualmente (General o Dirigido)."}), 400
         ruta = os.path.join(carpeta, seguro)
         if not os.path.isfile(ruta):
             return jsonify({"success": False, "error": "Archivo no encontrado."}), 404
@@ -326,4 +581,4 @@ def registrar_actualizador(app, seguridad=None, registrar_evento=None):
             os.remove(ruta)
         except Exception as e:
             return jsonify({"success": False, "error": f"No se pudo eliminar: {e}"}), 500
-        return jsonify(_payload_estado()), 200
+        return jsonify(_payload_estado(incluir_usuarios=True)), 200
