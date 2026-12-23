@@ -1428,6 +1428,166 @@
     color: #ffffff;
 }
 
+/* --- Wizard Interactivo 7 Pasos (Expediente de Incidencia) --- */
+.em-step-topbar {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 8px;
+    margin-top: 12px;
+    padding-bottom: 6px;
+    border-bottom: 1px solid #e2e8f0;
+}
+.em-step-topbar-left {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+}
+.em-step-prog-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    background: #eff6ff;
+    color: #1d4ed8;
+    border: 1px solid #bfdbfe;
+    border-radius: 999px;
+    padding: 3px 10px;
+    font-size: 0.72rem;
+    font-weight: 700;
+}
+.em-step-mode-toggle {
+    display: inline-flex;
+    background: #f1f5f9;
+    border: 1px solid #cbd5e1;
+    border-radius: 8px;
+    padding: 2px;
+    gap: 2px;
+}
+.em-step-mode-btn {
+    border: 0;
+    background: transparent;
+    color: #475569;
+    font: inherit;
+    font-size: 0.72rem;
+    font-weight: 600;
+    padding: 4px 10px;
+    border-radius: 6px;
+    cursor: pointer;
+    transition: all 0.15s;
+}
+.em-step-mode-btn.active {
+    background: #ffffff;
+    color: #0f172a;
+    box-shadow: 0 1px 3px rgba(15, 23, 42, 0.12);
+}
+.em-step-box {
+    position: relative;
+}
+.em-step-box:hover {
+    border-color: #93c5fd;
+    background: #f0f9ff;
+    transform: translateY(-1px);
+}
+.em-step-box.viewing {
+    background: #eff6ff !important;
+    border-color: #2563eb !important;
+    box-shadow: 0 0 0 2px rgba(37, 99, 235, 0.24), 0 4px 10px rgba(37, 99, 235, 0.12);
+    transform: translateY(-1px);
+}
+.em-step-box.viewing strong {
+    color: #1d4ed8 !important;
+}
+.em-step-box.na {
+    background: #f8fafc;
+    border-style: dashed;
+    opacity: 0.78;
+}
+.em-step-box .em-step-chk {
+    display: inline-block;
+    margin-left: 3px;
+    color: #059669;
+    font-size: 0.65rem;
+}
+.em-step-box .em-step-na-tag {
+    display: inline-block;
+    margin-top: 2px;
+    font-size: 0.58rem;
+    font-weight: 700;
+    color: #64748b;
+    background: #e2e8f0;
+    padding: 0 5px;
+    border-radius: 999px;
+}
+.em-step-panel {
+    background: #ffffff;
+    border: 1px solid #e2e8f0;
+    border-radius: 12px;
+    padding: 14px 16px;
+    margin-top: 10px;
+    box-shadow: 0 1px 3px rgba(15, 23, 42, 0.04);
+}
+.em-step-panel.hidden {
+    display: none !important;
+}
+.em-step-guide {
+    display: flex;
+    justify-content: space-between;
+    align-items: flex-start;
+    gap: 12px;
+    flex-wrap: wrap;
+    background: linear-gradient(135deg, #f8fafc, #eff6ff);
+    border: 1px solid #dbeafe;
+    border-left: 4px solid #2563eb;
+    border-radius: 9px;
+    padding: 10px 13px;
+    margin-bottom: 12px;
+}
+.em-step-guide-tit {
+    font-size: 0.86rem;
+    font-weight: 700;
+    color: #0f172a;
+    display: flex;
+    align-items: center;
+    gap: 7px;
+}
+.em-step-guide-sub {
+    font-size: 0.76rem;
+    color: #475569;
+    margin-top: 2px;
+    line-height: 1.35;
+}
+.em-step-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    margin-top: 10px;
+}
+.em-step-summary-box {
+    background: #f8fafc;
+    border: 1px solid #e2e8f0;
+    border-radius: 9px;
+    padding: 10px 12px;
+    font-size: 0.8rem;
+    color: #334155;
+    line-height: 1.45;
+}
+.em-step-ft-wrap {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    width: 100%;
+    gap: 8px;
+    flex-wrap: wrap;
+}
+.em-step-ft-grp {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    flex-wrap: wrap;
+}
+
 /* --- Responsive --- */
 @media (max-width: 900px) {
     .em-grid-3 { grid-template-columns: repeat(2, 1fr); }
