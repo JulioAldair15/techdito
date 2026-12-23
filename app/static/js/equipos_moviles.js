@@ -3179,137 +3179,562 @@
 
         modalGestionarIncidencia(inc) {
             if (!inc) return;
-            let pasoSel = inc.paso_actual || 1;
+            const tipo = String(inc.tipo || 'DANO_CAMPO').toUpperCase();
+            const paso3NoAplica = (tipo === 'DANO_CAMPO' || tipo === 'REPARACION');
+            let pasoAvance = Math.max(1, Math.min(7, Number(inc.paso_actual || 1)));
+            let pasoVista = pasoAvance;
+            let verTodo = false;
+            const pdfBase = `/api/equipos_moviles/pdf/incidencia/${inc.id}`;
+            const docsList = Array.isArray(inc.documentos) ? inc.documentos : [];
+
             const html = `
-                <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px">
-                    <div><b>${esc(inc.colaborador)}</b> (${esc(inc.dni)}) · <b>${esc(inc.equipo_marca_modelo)}</b> <span class="em-mono">${esc(inc.equipo_imei || inc.equipo_serie)}</span></div>
-                    <div>${badge(TIPOS_INC, inc.tipo)} ${badge(ESTADOS_DESC, inc.estado_descuento)}</div>
+                <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;padding-bottom:6px">
+                    <div>
+                        <b>${esc(inc.colaborador)}</b> (${esc(inc.dni || '—')}) · <b>${esc(inc.equipo_marca_modelo)}</b>
+                        <span class="em-mono">${esc(inc.equipo_imei || inc.equipo_serie)}</span>
+                    </div>
+                    <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap">
+                        ${badge(TIPOS_INC, inc.tipo)} ${badge(ESTADOS_DESC, inc.estado_descuento)}
+                    </div>
                 </div>
 
-                <div class="em-sec-tit"><i class="fas fa-diagram-project"></i> Avance en Flujo Oficial de 7 Pasos (clic para actualizar paso)</div>
+                <div class="em-step-topbar">
+                    <div class="em-step-topbar-left">
+                        <span style="font-size:.76rem;font-weight:800;color:#0e7490;text-transform:uppercase;letter-spacing:.03em">
+                            <i class="fas fa-diagram-project"></i> Flujo Oficial de 7 Pasos
+                        </span>
+                        <span class="em-step-prog-pill" id="m-gi-prog-pill">
+                            <i class="fas fa-flag-checkered"></i> Avance: Paso ${pasoAvance} de 7
+                        </span>
+                        <label style="font-size:.73rem;color:#475569;display:inline-flex;align-items:center;gap:5px;margin:0">
+                            Marcar avance:
+                            <select class="em-sel" id="m-gi-paso-sel" style="height:26px;padding:2px 8px;font-size:.73rem;width:auto">
+                                ${PASOS_ANEXO.map(p => `<option value="${p.n}" ${p.n === pasoAvance ? 'selected' : ''}>Paso ${p.n}: ${esc(p.tit)}</option>`).join('')}
+                            </select>
+                        </label>
+                    </div>
+                    <div class="em-step-mode-toggle">
+                        <button type="button" class="em-step-mode-btn active" id="m-gi-mode-step"><i class="fas fa-layer-group"></i> Paso a paso</button>
+                        <button type="button" class="em-step-mode-btn" id="m-gi-mode-all"><i class="fas fa-list"></i> Ver todos</button>
+                    </div>
+                </div>
+
                 <div class="em-steps-full" id="m-gi-steps">
-                    ${PASOS_ANEXO.map(p => `
-                        <div class="em-step-box ${p.n < pasoSel ? 'done' : (p.n === pasoSel ? 'curr' : '')}" data-paso="${p.n}">
-                            <strong>PASO ${p.n}</strong><span>${esc(p.tit)}</span>
-                        </div>
-                    `).join('')}
+                    ${PASOS_ANEXO.map(p => {
+                        const esNa = (p.n === 3 && paso3NoAplica);
+                        return `
+                            <div class="em-step-box ${esNa ? 'na' : ''}" data-paso="${p.n}" title="Clic para abrir el Paso ${p.n}: ${esc(p.tit)}">
+                                <strong>PASO ${p.n}<span class="em-step-chk" style="display:none"><i class="fas fa-check-circle"></i></span></strong>
+                                <span>${esc(p.tit)}</span>
+                                ${esNa ? '<em class="em-step-na-tag">No aplica</em>' : ''}
+                            </div>
+                        `;
+                    }).join('')}
                 </div>
 
-                <div class="em-grid-3">
-                    <div class="em-campo"><label>Estado del Caso</label>
-                        <select class="em-sel" id="m-gi-est">
-                            ${['REPORTADO', 'EN_EVALUACION_TI', 'EN_SOPORTE', 'EN_EVALUACION_RRHH', 'CERRADO'].map(x => `<option value="${x}" ${inc.estado === x ? 'selected' : ''}>${x.replace(/_/g, ' ')}</option>`).join('')}
-                        </select>
-                    </div>
-                    <div class="em-campo"><label>¿Correo formal enviado? (Paso 5)</label>
-                        <select class="em-sel" id="m-gi-cor"><option value="0" ${!inc.correo_formal_enviado ? 'selected' : ''}>Pendiente</option><option value="1" ${inc.correo_formal_enviado ? 'selected' : ''}>Sí enviado</option></select>
-                    </div>
-                    <div class="em-campo"><label>Actualizar estado del equipo</label>
-                        <select class="em-sel" id="m-gi-eqest">
-                            <option value="">(No cambiar estado actual)</option>
-                            ${Object.entries(ESTADOS_EQUIPO).map(([k, v]) => `<option value="${k}">${v.txt}</option>`).join('')}
-                        </select>
-                    </div>
-                </div>
-
-                <div class="em-sec-tit"><i class="fas fa-screwdriver-wrench"></i> Ficha de Soporte Técnico / Reparación</div>
-                <div class="em-grid-3">
-                    <div class="em-campo"><label>Recep. Pantalla</label><select class="em-sel" id="m-gi-rp"><option value="">—</option><option value="OK" ${inc.recepcion_pantalla === 'OK' ? 'selected' : ''}>OK</option><option value="DANADA" ${inc.recepcion_pantalla === 'DANADA' ? 'selected' : ''}>Dañada</option></select></div>
-                    <div class="em-campo"><label>Recep. Táctil</label><select class="em-sel" id="m-gi-rt"><option value="">—</option><option value="OK" ${inc.recepcion_tactil === 'OK' ? 'selected' : ''}>OK</option><option value="FALLA" ${inc.recepcion_tactil === 'FALLA' ? 'selected' : ''}>Falla</option></select></div>
-                    <div class="em-campo"><label>Recep. Enciende / Batería</label>
-                        <div style="display:flex;gap:6px">
-                            <select class="em-sel" id="m-gi-re"><option value="">Enc.</option><option value="SI" ${inc.recepcion_enciende === 'SI' ? 'selected' : ''}>Sí</option><option value="NO" ${inc.recepcion_enciende === 'NO' ? 'selected' : ''}>No</option></select>
-                            <select class="em-sel" id="m-gi-rb"><option value="">Bat.</option><option value="OK" ${inc.recepcion_bateria === 'OK' ? 'selected' : ''}>OK</option><option value="FALLA" ${inc.recepcion_bateria === 'FALLA' ? 'selected' : ''}>Falla</option></select>
+                <!-- ==================== PASO 1: OCURRENCIA ==================== -->
+                <div class="em-step-panel" data-step="1">
+                    <div class="em-step-guide">
+                        <div>
+                            <div class="em-step-guide-tit"><i class="fas fa-bolt" style="color:#2563eb"></i> Paso 1 — Ocurrencia del Incidente</div>
+                            <div class="em-step-guide-sub">Datos exactos de cuándo, dónde y cómo ocurrió el evento en campo con el equipo asignado.</div>
                         </div>
                     </div>
-                    <div class="em-campo"><label>Fecha Envío Soporte</label><input type="date" class="em-inp" id="m-gi-sfe" value="${esc(inc.soporte_fecha_envio || '')}"></div>
-                    <div class="em-campo"><label>Proveedor / Técnico</label><input class="em-inp" id="m-gi-spr" value="${esc(inc.soporte_proveedor || '')}" placeholder="Ej: Servicio Técnico Externo"></div>
-                    <div class="em-campo"><label>Costo Reparación (S/)</label><input type="number" step="0.01" class="em-inp" id="m-gi-sco" value="${esc(inc.soporte_costo ?? '')}"></div>
-                    <div class="em-campo"><label>Diagnóstico Técnico</label><input class="em-inp" id="m-gi-sdi" value="${esc(inc.soporte_diagnostico || '')}"></div>
-                    <div class="em-campo"><label>Reparación Realizada</label><input class="em-inp" id="m-gi-sre" value="${esc(inc.soporte_reparacion || '')}"></div>
-                    <div class="em-campo"><label>Repuestos Utilizados</label><input class="em-inp" id="m-gi-srp" value="${esc(inc.soporte_repuestos || '')}"></div>
-                    <div class="em-campo"><label>Fecha Retorno</label><input type="date" class="em-inp" id="m-gi-sfr" value="${esc(inc.soporte_fecha_retorno || '')}"></div>
-                    <div class="em-campo"><label>Estado Final Soporte</label>
-                        <select class="em-sel" id="m-gi-sef">
-                            ${['PENDIENTE', 'CONFORME', 'OBSERVADO'].map(x => `<option value="${x}" ${inc.soporte_estado_final === x ? 'selected' : ''}>${x}</option>`).join('')}
-                        </select>
-                    </div>
-                    <div class="em-campo"><label>Fecha Entrega Conforme</label><input type="date" class="em-inp" id="m-gi-sfent" value="${esc(inc.soporte_fecha_entrega || '')}"></div>
-                </div>
-
-                <div class="em-sec-tit"><i class="fas fa-shield-halved"></i> Denuncia Policial, Bloqueos TI e Intervención</div>
-                <div class="em-grid-3">
-                    <div class="em-campo"><label>Denuncia Policial</label>
-                        <select class="em-sel" id="m-gi-den">
-                            ${['NO_APLICA', 'EN_TRAMITE', 'SI', 'NO'].map(x => `<option value="${x}" ${inc.denuncia_policial === x ? 'selected' : ''}>${x}</option>`).join('')}
-                        </select>
-                    </div>
-                    <div class="em-campo em-span-2"><label>N° Denuncia / Comisaría</label><input class="em-inp" id="m-gi-nden" value="${esc(inc.nro_denuncia_comisaria || '')}"></div>
-                    <div class="em-campo"><label>Bloqueo Línea</label><select class="em-sel" id="m-gi-bl">${['N/A', 'SI', 'NO'].map(x => `<option value="${x}" ${inc.bloqueo_linea === x ? 'selected' : ''}>${x}</option>`).join('')}</select></div>
-                    <div class="em-campo"><label>Fecha/Hora Bloqueo Línea</label><input class="em-inp" id="m-gi-blf" value="${esc(inc.bloqueo_linea_fecha || '')}"></div>
-                    <div class="em-campo"><label>Responsable TI (Línea)</label><input class="em-inp" id="m-gi-blr" value="${esc(inc.bloqueo_linea_resp || '')}"></div>
-                    <div class="em-campo"><label>Bloqueo IMEI</label><select class="em-sel" id="m-gi-bi">${['N/A', 'SI', 'NO'].map(x => `<option value="${x}" ${inc.bloqueo_imei === x ? 'selected' : ''}>${x}</option>`).join('')}</select></div>
-                    <div class="em-campo"><label>Fecha/Hora Bloqueo IMEI</label><input class="em-inp" id="m-gi-bif" value="${esc(inc.bloqueo_imei_fecha || '')}"></div>
-                    <div class="em-campo"><label>Responsable TI (IMEI)</label><input class="em-inp" id="m-gi-bir" value="${esc(inc.bloqueo_imei_resp || '')}"></div>
-                    <div class="em-campo"><label>Tipo Intervención No Aut.</label><input class="em-inp" id="m-gi-itipo" value="${esc(inc.intervencion_tipo || '')}" placeholder="Solo si aplica"></div>
-                    <div class="em-campo"><label>Lugar de Intervención</label><input class="em-inp" id="m-gi-ilug" value="${esc(inc.intervencion_lugar || '')}"></div>
-                    <div class="em-campo"><label>Modo Robo (Monitoreo GPS)</label>
-                        <select class="em-sel" id="m-gi-mr">
-                            <option value="">(No cambiar)</option>
-                            <option value="activar">Activar Modo Robo (GPS 20s)</option>
-                            <option value="desactivar">Desactivar Modo Robo (caso resuelto)</option>
-                        </select>
-                    </div>
-                </div>
-
-                <div class="em-sec-tit"><i class="fas fa-route"></i> Contraste con Recorrido GPS de Monitoreo (Evidencia TI)</div>
-                <div class="em-gps-panel">
-                    <div style="display:flex;align-items:flex-end;gap:10px;flex-wrap:wrap">
-                        <div class="em-campo" style="max-width:170px">
-                            <label>Fecha a contrastar</label>
-                            <input type="date" class="em-inp" id="m-gi-gps-fec" value="${esc(inc.fecha_incidente || hoyIso())}">
+                    <div class="em-grid-3">
+                        <div class="em-campo"><label>Fecha del Incidente</label><input type="date" class="em-inp" id="m-gi-finc" value="${esc(inc.fecha_incidente || '')}"></div>
+                        <div class="em-campo"><label>Hora aproximada</label><input type="text" class="em-inp" id="m-gi-hinc" value="${esc(inc.hora_incidente || '')}" placeholder="Ej: 09:50"></div>
+                        <div class="em-campo"><label>¿Equipo quedó operativo?</label>
+                            <select class="em-sel" id="m-gi-op">
+                                <option value="NO" ${inc.equipo_operativo === 'NO' ? 'selected' : ''}>No operativo</option>
+                                <option value="SI" ${inc.equipo_operativo === 'SI' ? 'selected' : ''}>Sí operativo</option>
+                                <option value="PARCIAL" ${inc.equipo_operativo === 'PARCIAL' ? 'selected' : ''}>Parcialmente operativo</option>
+                            </select>
                         </div>
-                        <button type="button" class="em-btn em-btn-prim" id="m-gi-gps-btn"><i class="fas fa-satellite-dish"></i> Consultar Recorrido GPS</button>
-                        <button type="button" class="em-btn em-btn-ok" id="m-gi-gps-ins" style="display:none"><i class="fas fa-paste"></i> Insertar evidencia en Informe TI</button>
-                        <span class="em-sub" style="margin:0 0 6px 0">Hora declarada: <b>${esc(inc.hora_incidente || 'No indicada')}</b> · Lugar: <b>${esc(inc.lugar_hechos || '—')}</b></span>
+                        <div class="em-campo"><label>Lugar de los Hechos</label><input class="em-inp" id="m-gi-lug" value="${esc(inc.lugar_hechos || '')}" placeholder="Dirección / referencia"></div>
+                        <div class="em-campo"><label>Distrito</label><input class="em-inp" id="m-gi-dis" value="${esc(inc.distrito || '')}"></div>
+                        <div class="em-campo"><label>Ruta / Zona Asignada</label><input class="em-inp" id="m-gi-rut" value="${esc(inc.ruta_asignada || '')}" placeholder="Ej: Ruta / Zona"></div>
+                        <div class="em-campo em-span-3"><label>Accesorios Afectados</label><input class="em-inp" id="m-gi-acc" value="${esc(inc.accesorios_afectados || '')}" placeholder="Ej: Solo celular / Cable USB / Power Bank..."></div>
+                        <div class="em-campo em-span-3"><label>Descripción Detallada de los Hechos</label><textarea class="em-ta" id="m-gi-des" rows="3">${esc(inc.descripcion_hechos || '')}</textarea></div>
+                        <div class="em-campo em-span-3"><label>Acciones Inmediatas del Colaborador</label><textarea class="em-ta" id="m-gi-aco" rows="2">${esc(inc.acciones_colaborador || '')}</textarea></div>
                     </div>
-                    <div id="m-gi-gps-res"></div>
                 </div>
 
-                <div class="em-sec-tit"><i class="fas fa-file-contract"></i> Informe Técnico TI (Paso 6) y Evaluación para Descuento</div>
-                <div class="em-grid-3">
-                    <div class="em-campo em-span-3"><label>Informe Técnico de Investigación TI</label><textarea class="em-ta" id="m-gi-inf">${esc(inc.informe_tecnico_ti || '')}</textarea></div>
-                    <div class="em-campo"><label>¿Existió Negligencia?</label>
-                        <select class="em-sel" id="m-gi-neg">
-                            ${['PENDIENTE', 'SI', 'NO'].map(x => `<option value="${x}" ${inc.hubo_negligencia === x ? 'selected' : ''}>${x}</option>`).join('')}
-                        </select>
+                <!-- ==================== PASO 2: NOTIFICACIÓN Y RECEPCIÓN TI ==================== -->
+                <div class="em-step-panel" data-step="2">
+                    <div class="em-step-guide">
+                        <div>
+                            <div class="em-step-guide-tit"><i class="fas fa-bell" style="color:#2563eb"></i> Paso 2 — Notificación al Supervisor y Recepción TI</div>
+                            <div class="em-step-guide-sub">Registra la notificación formal al supervisor, el estado del caso y la verificación física al recibir el equipo en Sistemas.</div>
+                        </div>
+                        <button type="button" class="em-btn em-btn-sm" id="m-gi-btn-docs-2">
+                            <i class="fas fa-paperclip"></i> Fotos / Evidencias (${docsList.length})
+                        </button>
                     </div>
-                    <div class="em-campo"><label>¿Aplica Descuento?</label>
-                        <select class="em-sel" id="m-gi-apd"><option value="0" ${!inc.aplica_descuento ? 'selected' : ''}>No</option><option value="1" ${inc.aplica_descuento ? 'selected' : ''}>Sí</option></select>
+                    <div class="em-grid-3">
+                        <div class="em-campo"><label>Fecha de Reporte</label><input type="date" class="em-inp" id="m-gi-frep" value="${esc(inc.fecha_reporte || '')}"></div>
+                        <div class="em-campo"><label>Supervisor Notificado</label><input class="em-inp" id="m-gi-sup" value="${esc(inc.supervisor_nombre || '')}" placeholder="Nombre del supervisor"></div>
+                        <div class="em-campo"><label>Estado del Caso</label>
+                            <select class="em-sel" id="m-gi-est">
+                                ${['REPORTADO', 'EN_EVALUACION_TI', 'EN_SOPORTE', 'EN_EVALUACION_RRHH', 'CERRADO'].map(x => `<option value="${x}" ${inc.estado === x ? 'selected' : ''}>${x.replace(/_/g, ' ')}</option>`).join('')}
+                            </select>
+                        </div>
+                        <div class="em-campo"><label>Recep. Pantalla</label><select class="em-sel" id="m-gi-rp"><option value="">—</option><option value="OK" ${inc.recepcion_pantalla === 'OK' ? 'selected' : ''}>OK</option><option value="DANADA" ${inc.recepcion_pantalla === 'DANADA' ? 'selected' : ''}>Dañada</option></select></div>
+                        <div class="em-campo"><label>Recep. Táctil</label><select class="em-sel" id="m-gi-rt"><option value="">—</option><option value="OK" ${inc.recepcion_tactil === 'OK' ? 'selected' : ''}>OK</option><option value="FALLA" ${inc.recepcion_tactil === 'FALLA' ? 'selected' : ''}>Falla</option></select></div>
+                        <div class="em-campo"><label>Recep. Enciende / Batería</label>
+                            <div style="display:flex;gap:6px">
+                                <select class="em-sel" id="m-gi-re"><option value="">Enc.</option><option value="SI" ${inc.recepcion_enciende === 'SI' ? 'selected' : ''}>Sí</option><option value="NO" ${inc.recepcion_enciende === 'NO' ? 'selected' : ''}>No</option></select>
+                                <select class="em-sel" id="m-gi-rb"><option value="">Bat.</option><option value="OK" ${inc.recepcion_bateria === 'OK' ? 'selected' : ''}>OK</option><option value="FALLA" ${inc.recepcion_bateria === 'FALLA' ? 'selected' : ''}>Falla</option></select>
+                            </div>
+                        </div>
+                        <div class="em-campo em-span-3"><label>Actualizar Estado del Equipo en Inventario (opcional)</label>
+                            <select class="em-sel" id="m-gi-eqest">
+                                <option value="">(No cambiar estado actual del equipo)</option>
+                                ${Object.entries(ESTADOS_EQUIPO).map(([k, v]) => `<option value="${k}">${v.txt}</option>`).join('')}
+                            </select>
+                        </div>
                     </div>
-                    <div class="em-campo"><label>Monto Descuento (S/)</label><input type="number" step="0.01" class="em-inp" id="m-gi-md" value="${esc(inc.monto_descuento ?? inc.soporte_costo ?? '')}"></div>
+                </div>
+
+                <!-- ==================== PASO 3: DENUNCIA POLICIAL Y BLOQUEOS TI ==================== -->
+                <div class="em-step-panel" data-step="3">
+                    <div class="em-step-guide">
+                        <div>
+                            <div class="em-step-guide-tit"><i class="fas fa-shield-halved" style="color:#2563eb"></i> Paso 3 — Denuncia Policial, Bloqueos TI e Intervención</div>
+                            <div class="em-step-guide-sub">Obligatorio para <b>Robo</b>, <b>Pérdida</b> o <b>Intervención No Autorizada</b>: denuncia en comisaría, bloqueo de línea/IMEI y Modo Robo GPS.</div>
+                        </div>
+                        <div style="display:flex;gap:6px;flex-wrap:wrap">
+                            <a class="em-btn em-btn-sm" href="${pdfBase}/${tipo === 'INTERVENCION' ? 'ficha_intervencion' : 'ficha_perdida_robo'}" target="_blank" rel="noopener">
+                                <i class="fas fa-file-pdf" style="color:#dc2626"></i> ${tipo === 'INTERVENCION' ? 'PDF Intervención' : 'PDF Pérdida / Robo'}
+                            </a>
+                            <button type="button" class="em-btn em-btn-sm" id="m-gi-btn-docs-3"><i class="fas fa-upload"></i> Adjuntar Denuncia</button>
+                        </div>
+                    </div>
+                    ${paso3NoAplica ? `
+                        <div class="em-alert-banner" style="background:#f0f9ff;border-color:#bae6fd;color:#0c4a6e;margin-bottom:10px" id="m-gi-p3-na-banner">
+                            <i class="fas fa-circle-info" style="color:#0284c7"></i>
+                            <div style="flex:1">
+                                <b>No obligatorio para ${esc((TIPOS_INC[tipo] && TIPOS_INC[tipo].txt) || tipo)}:</b>
+                                este paso aplica principalmente a casos de Robo o Pérdida. Puedes pasar directamente al <b>Paso 4 (Declaración)</b>.
+                                <div class="em-step-actions" style="margin-top:8px">
+                                    <button type="button" class="em-btn em-btn-sm em-btn-prim" id="m-gi-skip-p4">Ir al Paso 4 (Declaración) <i class="fas fa-arrow-right"></i></button>
+                                    <button type="button" class="em-btn em-btn-sm" id="m-gi-toggle-p3">Mostrar campos igualmente</button>
+                                </div>
+                            </div>
+                        </div>
+                    ` : ''}
+                    <div id="m-gi-p3-fields" style="${paso3NoAplica ? 'display:none' : ''}">
+                        <div class="em-grid-3">
+                            <div class="em-campo"><label>Denuncia Policial</label>
+                                <select class="em-sel" id="m-gi-den">
+                                    ${['NO_APLICA', 'EN_TRAMITE', 'SI', 'NO'].map(x => `<option value="${x}" ${inc.denuncia_policial === x ? 'selected' : ''}>${x.replace(/_/g, ' ')}</option>`).join('')}
+                                </select>
+                            </div>
+                            <div class="em-campo em-span-2"><label>N° Denuncia / Comisaría</label><input class="em-inp" id="m-gi-nden" value="${esc(inc.nro_denuncia_comisaria || '')}" placeholder="Ej: Denuncia N° 12345 - Comisaría Ayacucho"></div>
+                            <div class="em-campo"><label>Bloqueo Línea</label><select class="em-sel" id="m-gi-bl">${['N/A', 'SI', 'NO'].map(x => `<option value="${x}" ${inc.bloqueo_linea === x ? 'selected' : ''}>${x}</option>`).join('')}</select></div>
+                            <div class="em-campo"><label>Fecha/Hora Bloqueo Línea</label><input class="em-inp" id="m-gi-blf" value="${esc(inc.bloqueo_linea_fecha || '')}" placeholder="Ej: 22/12/2026 10:30"></div>
+                            <div class="em-campo"><label>Responsable TI (Línea)</label><input class="em-inp" id="m-gi-blr" value="${esc(inc.bloqueo_linea_resp || '')}"></div>
+                            <div class="em-campo"><label>Bloqueo IMEI</label><select class="em-sel" id="m-gi-bi">${['N/A', 'SI', 'NO'].map(x => `<option value="${x}" ${inc.bloqueo_imei === x ? 'selected' : ''}>${x}</option>`).join('')}</select></div>
+                            <div class="em-campo"><label>Fecha/Hora Bloqueo IMEI</label><input class="em-inp" id="m-gi-bif" value="${esc(inc.bloqueo_imei_fecha || '')}" placeholder="Ej: 22/12/2026 10:35"></div>
+                            <div class="em-campo"><label>Responsable TI (IMEI)</label><input class="em-inp" id="m-gi-bir" value="${esc(inc.bloqueo_imei_resp || '')}"></div>
+                            <div class="em-campo"><label>Tipo Intervención No Aut.</label><input class="em-inp" id="m-gi-itipo" value="${esc(inc.intervencion_tipo || '')}" placeholder="Solo si aplica"></div>
+                            <div class="em-campo"><label>Lugar de Intervención</label><input class="em-inp" id="m-gi-ilug" value="${esc(inc.intervencion_lugar || '')}"></div>
+                            <div class="em-campo"><label>Modo Robo (Monitoreo GPS)</label>
+                                <select class="em-sel" id="m-gi-mr">
+                                    <option value="">(No cambiar)</option>
+                                    <option value="activar">Activar Modo Robo (GPS 20s)</option>
+                                    <option value="desactivar">Desactivar Modo Robo (caso resuelto)</option>
+                                </select>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- ==================== PASO 4: DECLARACIÓN DE INCIDENTE ==================== -->
+                <div class="em-step-panel" data-step="4">
+                    <div class="em-step-guide">
+                        <div>
+                            <div class="em-step-guide-tit"><i class="fas fa-file-signature" style="color:#2563eb"></i> Paso 4 — Formato Oficial de Declaración de Incidente</div>
+                            <div class="em-step-guide-sub">Genera el PDF de Declaración de Incidente para firma del colaborador y su supervisor, y sube el documento escaneado o evidencias.</div>
+                        </div>
+                    </div>
+                    <div class="em-step-summary-box" id="m-gi-p4-resumen"></div>
+                    <div class="em-step-actions">
+                        <a class="em-btn em-btn-prim" href="${pdfBase}/declaracion_incidente" target="_blank" rel="noopener">
+                            <i class="fas fa-file-pdf"></i> Generar PDF Declaración de Incidente
+                        </a>
+                        <button type="button" class="em-btn" id="m-gi-btn-docs-4">
+                            <i class="fas fa-cloud-arrow-up"></i> Subir Declaración Firmada / Adjuntos (${docsList.length})
+                        </button>
+                        <button type="button" class="em-btn em-btn-sm" id="m-gi-edit-p1">
+                            <i class="fas fa-pen"></i> Editar hechos (Paso 1)
+                        </button>
+                    </div>
+                    ${docsList.length ? `
+                        <div style="margin-top:10px;font-size:.77rem;color:#334155">
+                            <b>Documentos ya adjuntos en este expediente:</b>
+                            <div style="display:flex;flex-wrap:wrap;gap:6px;margin-top:6px">
+                                ${docsList.map(d => `<a href="${esc(d.url)}" target="_blank" rel="noopener" class="em-btn em-btn-sm"><i class="fas fa-paperclip" style="color:#0891b2"></i> ${esc(d.tipo_documento.replace(/_/g, ' '))}: ${esc(d.nombre_original)}</a>`).join('')}
+                            </div>
+                        </div>
+                    ` : '<div class="em-sub" style="margin-top:10px"><i class="fas fa-info-circle"></i> Aún no se ha subido la Declaración firmada ni fotos adjuntas.</div>'}
+                </div>
+
+                <!-- ==================== PASO 5: CORREO FORMAL ==================== -->
+                <div class="em-step-panel" data-step="5">
+                    <div class="em-step-guide">
+                        <div>
+                            <div class="em-step-guide-tit"><i class="fas fa-envelope-open-text" style="color:#2563eb"></i> Paso 5 — Comunicación Formal a Sistemas, Administración y RRHH</div>
+                            <div class="em-step-guide-sub">Registra la fecha en que se remitió el correo formal con la declaración y evidencias, o copia el resumen listo para enviar.</div>
+                        </div>
+                        <button type="button" class="em-btn em-btn-sm em-btn-prim" id="m-gi-copy-mail">
+                            <i class="fas fa-copy"></i> Copiar resumen para correo
+                        </button>
+                    </div>
+                    <div class="em-grid-3">
+                        <div class="em-campo"><label>¿Correo formal enviado?</label>
+                            <select class="em-sel" id="m-gi-cor">
+                                <option value="0" ${!inc.correo_formal_enviado ? 'selected' : ''}>Pendiente</option>
+                                <option value="1" ${inc.correo_formal_enviado ? 'selected' : ''}>Sí enviado</option>
+                            </select>
+                        </div>
+                        <div class="em-campo"><label>Fecha de Envío de Correo Formal</label>
+                            <input type="date" class="em-inp" id="m-gi-corf" value="${esc(inc.correo_formal_fecha || '')}">
+                        </div>
+                        <div class="em-campo"><label>Estado del Caso</label>
+                            <input class="em-inp" id="m-gi-est-p5-ro" value="${esc((inc.estado || 'REPORTADO').replace(/_/g, ' '))}" disabled style="background:#f8fafc">
+                        </div>
+                    </div>
+                    <div class="em-step-summary-box" id="m-gi-mail-prev" style="margin-top:10px;white-space:pre-line;font-family:inherit"></div>
+                </div>
+
+                <!-- ==================== PASO 6: INFORME TÉCNICO TI + SOPORTE + GPS ==================== -->
+                <div class="em-step-panel" data-step="6">
+                    <div class="em-step-guide">
+                        <div>
+                            <div class="em-step-guide-tit"><i class="fas fa-screwdriver-wrench" style="color:#2563eb"></i> Paso 6 — Soporte Técnico, Contraste GPS e Informe TI</div>
+                            <div class="em-step-guide-sub">Documenta el envío a reparación y su costo real, contrasta el recorrido GPS de Monitoreo y emite el Informe Técnico TI sobre negligencia.</div>
+                        </div>
+                        <a class="em-btn em-btn-sm" href="${pdfBase}/ficha_soporte" target="_blank" rel="noopener">
+                            <i class="fas fa-file-pdf" style="color:#dc2626"></i> PDF Ficha de Soporte Técnico
+                        </a>
+                    </div>
+
+                    <div class="em-sec-tit" style="margin-top:4px"><i class="fas fa-toolbox"></i> Ficha de Soporte Técnico / Reparación</div>
+                    <div class="em-grid-3">
+                        <div class="em-campo"><label>Fecha Envío Soporte</label><input type="date" class="em-inp" id="m-gi-sfe" value="${esc(inc.soporte_fecha_envio || '')}"></div>
+                        <div class="em-campo"><label>Proveedor / Técnico</label><input class="em-inp" id="m-gi-spr" value="${esc(inc.soporte_proveedor || '')}" placeholder="Ej: Servicio Técnico Externo"></div>
+                        <div class="em-campo"><label>Costo Reparación (S/)</label><input type="number" step="0.01" class="em-inp" id="m-gi-sco" value="${esc(inc.soporte_costo ?? '')}"></div>
+                        <div class="em-campo"><label>Diagnóstico Técnico</label><input class="em-inp" id="m-gi-sdi" value="${esc(inc.soporte_diagnostico || '')}"></div>
+                        <div class="em-campo"><label>Reparación Realizada</label><input class="em-inp" id="m-gi-sre" value="${esc(inc.soporte_reparacion || '')}"></div>
+                        <div class="em-campo"><label>Repuestos Utilizados</label><input class="em-inp" id="m-gi-srp" value="${esc(inc.soporte_repuestos || '')}"></div>
+                        <div class="em-campo"><label>Fecha Retorno</label><input type="date" class="em-inp" id="m-gi-sfr" value="${esc(inc.soporte_fecha_retorno || '')}"></div>
+                        <div class="em-campo"><label>Estado Final Soporte</label>
+                            <select class="em-sel" id="m-gi-sef">
+                                ${['PENDIENTE', 'CONFORME', 'OBSERVADO'].map(x => `<option value="${x}" ${inc.soporte_estado_final === x ? 'selected' : ''}>${x}</option>`).join('')}
+                            </select>
+                        </div>
+                        <div class="em-campo"><label>Fecha Entrega Conforme</label><input type="date" class="em-inp" id="m-gi-sfent" value="${esc(inc.soporte_fecha_entrega || '')}"></div>
+                    </div>
+
+                    <div class="em-sec-tit"><i class="fas fa-route"></i> Contraste con Recorrido GPS de Monitoreo (Evidencia TI)</div>
+                    <div class="em-gps-panel">
+                        <div style="display:flex;align-items:flex-end;gap:10px;flex-wrap:wrap">
+                            <div class="em-campo" style="max-width:170px">
+                                <label>Fecha a contrastar</label>
+                                <input type="date" class="em-inp" id="m-gi-gps-fec" value="${esc(inc.fecha_incidente || hoyIso())}">
+                            </div>
+                            <button type="button" class="em-btn em-btn-prim" id="m-gi-gps-btn"><i class="fas fa-satellite-dish"></i> Consultar Recorrido GPS</button>
+                            <button type="button" class="em-btn em-btn-ok" id="m-gi-gps-ins" style="display:none"><i class="fas fa-paste"></i> Insertar evidencia en Informe TI</button>
+                            <span class="em-sub" style="margin:0 0 6px 0">Hora declarada: <b>${esc(inc.hora_incidente || 'No indicada')}</b> · Lugar: <b>${esc(inc.lugar_hechos || '—')}</b></span>
+                        </div>
+                        <div id="m-gi-gps-res"></div>
+                    </div>
+
+                    <div class="em-sec-tit"><i class="fas fa-file-contract"></i> Informe Técnico de Investigación TI</div>
+                    <div class="em-grid-3">
+                        <div class="em-campo em-span-3"><label>Conclusión e Informe Técnico TI</label><textarea class="em-ta" id="m-gi-inf" rows="3" placeholder="Detalle técnico del hallazgo, evidencia GPS y conclusión sobre responsabilidad...">${esc(inc.informe_tecnico_ti || '')}</textarea></div>
+                        <div class="em-campo"><label>¿Existió Negligencia?</label>
+                            <select class="em-sel" id="m-gi-neg">
+                                ${['PENDIENTE', 'SI', 'NO'].map(x => `<option value="${x}" ${inc.hubo_negligencia === x ? 'selected' : ''}>${x}</option>`).join('')}
+                            </select>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- ==================== PASO 7: RESOLUCIÓN RRHH / DESCUENTO Y CIERRE ==================== -->
+                <div class="em-step-panel" data-step="7">
+                    <div class="em-step-guide">
+                        <div>
+                            <div class="em-step-guide-tit"><i class="fas fa-gavel" style="color:#2563eb"></i> Paso 7 — Resolución Final RRHH / Administración (Descuento y Cierre)</div>
+                            <div class="em-step-guide-sub">Define si aplica descuento por planilla, número de cuotas, medida disciplinaria (RIT) y el cierre definitivo del expediente.</div>
+                        </div>
+                        ${badge(ESTADOS_DESC, inc.estado_descuento)}
+                    </div>
+                    <div class="em-grid-3">
+                        <div class="em-campo"><label>¿Aplica Descuento?</label>
+                            <select class="em-sel" id="m-gi-apd">
+                                <option value="0" ${!inc.aplica_descuento ? 'selected' : ''}>No</option>
+                                <option value="1" ${inc.aplica_descuento ? 'selected' : ''}>Sí</option>
+                            </select>
+                        </div>
+                        <div class="em-campo"><label>Monto Descuento (S/)</label><input type="number" step="0.01" class="em-inp" id="m-gi-md" value="${esc(inc.monto_descuento ?? inc.soporte_costo ?? '')}"></div>
+                        <div class="em-campo"><label>N° de Cuotas</label><input type="number" min="1" class="em-inp" id="m-gi-cuo" value="${esc(inc.cuotas_descuento || 1)}"></div>
+                        <div class="em-campo"><label>Medida Disciplinaria (RIT)</label>
+                            <select class="em-sel" id="m-gi-med">
+                                ${['NINGUNA', 'LLAMADA_ATENCION_VERBAL', 'AMONESTACION_ESCRITA', 'MEMORANDUM', 'SUSPENSION', 'OTRO'].map(m => `<option value="${m}" ${inc.medida_disciplinaria === m ? 'selected' : ''}>${m.replace(/_/g, ' ')}</option>`).join('')}
+                            </select>
+                        </div>
+                        <div class="em-campo"><label>Estado Final del Caso</label>
+                            <select class="em-sel" id="m-gi-est-7">
+                                ${['REPORTADO', 'EN_EVALUACION_TI', 'EN_SOPORTE', 'EN_EVALUACION_RRHH', 'CERRADO'].map(x => `<option value="${x}" ${inc.estado === x ? 'selected' : ''}>${x.replace(/_/g, ' ')}</option>`).join('')}
+                            </select>
+                        </div>
+                        <div class="em-campo"><label>Estado Final del Equipo</label>
+                            <select class="em-sel" id="m-gi-eqest-7">
+                                <option value="">(No cambiar estado actual)</option>
+                                ${Object.entries(ESTADOS_EQUIPO).map(([k, v]) => `<option value="${k}">${v.txt}</option>`).join('')}
+                            </select>
+                        </div>
+                        <div class="em-campo em-span-3"><label>Observación de RRHH / Administración</label><textarea class="em-ta" id="m-gi-orrhh" rows="2" placeholder="Acuerdo de cuotas, exoneración o sustento de resolución...">${esc(inc.observacion_rrhh || '')}</textarea></div>
+                    </div>
+                    ${(this.puedeDescuentos() || this.puedeGestionar()) ? `
+                        <div class="em-step-actions" style="justify-content:flex-end;margin-top:12px">
+                            <button type="button" class="em-btn em-btn-ok" id="m-gi-open-res">
+                                <i class="fas fa-gavel"></i> Guardar y Aplicar Resolución / Enviar a Planilla
+                            </button>
+                        </div>
+                    ` : ''}
+                </div>
+            `;
+
+            const footerHtml = `
+                <div class="em-step-ft-wrap">
+                    <div class="em-step-ft-grp">
+                        <button type="button" class="em-btn em-btn-sm" id="m-gi-prev"><i class="fas fa-arrow-left"></i> Anterior</button>
+                        <button type="button" class="em-btn em-btn-sm" id="m-gi-next">Siguiente <i class="fas fa-arrow-right"></i></button>
+                    </div>
+                    <div class="em-step-ft-grp">
+                        <button type="button" class="em-btn em-m-close">Cancelar</button>
+                        ${this.puedeGestionar() ? `
+                            <button type="button" class="em-btn em-btn-ok" id="m-gi-save-next"><i class="fas fa-forward"></i> Guardar y avanzar</button>
+                            <button type="button" class="em-btn em-btn-prim" id="m-gi-save"><i class="fas fa-save"></i> Guardar Cambios</button>
+                        ` : ''}
+                    </div>
                 </div>
             `;
 
             const { bg, cerrar } = abrirModal(
-                `Expediente de Incidencia ${esc(inc.codigo_incidencia)}`, 'fa-sliders', html,
-                `<button type="button" class="em-btn em-m-close">Cancelar</button>
-                 ${this.puedeGestionar() ? `<button type="button" class="em-btn em-btn-prim" id="m-gi-save"><i class="fas fa-save"></i> Guardar Cambios</button>` : ''}`,
-                true
+                `Expediente de Incidencia ${esc(inc.codigo_incidencia)}`, 'fa-sliders', html, footerHtml, true
             );
 
+            const bodyEl = bg.querySelector('.em-modal-bd');
+            const selPaso = bg.querySelector('#m-gi-paso-sel');
+            const progPill = bg.querySelector('#m-gi-prog-pill');
+            const btnPrev = bg.querySelector('#m-gi-prev');
+            const btnNext = bg.querySelector('#m-gi-next');
+            const btnSaveNext = bg.querySelector('#m-gi-save-next');
+            const btnModeStep = bg.querySelector('#m-gi-mode-step');
+            const btnModeAll = bg.querySelector('#m-gi-mode-all');
+            const selEst2 = bg.querySelector('#m-gi-est');
+            const selEst7 = bg.querySelector('#m-gi-est-7');
+            const selEq2 = bg.querySelector('#m-gi-eqest');
+            const selEq7 = bg.querySelector('#m-gi-eqest-7');
+
+            const construirTextoCorreo = () => {
+                const desc = (bg.querySelector('#m-gi-des').value || '').trim() || 'Sin detalle';
+                const lug = (bg.querySelector('#m-gi-lug').value || '').trim() || '—';
+                const fec = bg.querySelector('#m-gi-finc').value || '—';
+                const hra = (bg.querySelector('#m-gi-hinc').value || '').trim() || '—';
+                const sup = (bg.querySelector('#m-gi-sup').value || '').trim() || '—';
+                const costo = bg.querySelector('#m-gi-sco').value;
+                return [
+                    `ASUNTO: Reporte Formal de Incidencia ${inc.codigo_incidencia} — ${inc.colaborador}`,
+                    ``,
+                    `Estimados Administración / RRHH / Sistemas:`,
+                    `Se remite el reporte formal de la incidencia registrada:`,
+                    `• Código: ${inc.codigo_incidencia} (${(TIPOS_INC[tipo] && TIPOS_INC[tipo].txt) || tipo})`,
+                    `• Colaborador: ${inc.colaborador} (DNI: ${inc.dni || '—'} · Área: ${inc.area || '—'})`,
+                    `• Equipo: ${inc.equipo_marca_modelo} · IMEI/Serie: ${inc.equipo_imei || inc.equipo_serie || '—'}`,
+                    `• Fecha/Hora y Lugar: ${fec} ${hra} · ${lug}`,
+                    `• Supervisor notificado: ${sup}`,
+                    `• Resumen de hechos: ${desc}`,
+                    costo ? `• Costo estimado / reparación: S/ ${Number(costo).toFixed(2)}` : null,
+                ].filter(x => x !== null).join('\n');
+            };
+
+            const refrescarResumenes = () => {
+                const p4 = bg.querySelector('#m-gi-p4-resumen');
+                if (p4) {
+                    const fec = bg.querySelector('#m-gi-finc').value || '—';
+                    const hra = bg.querySelector('#m-gi-hinc').value || '—';
+                    const lug = bg.querySelector('#m-gi-lug').value || '—';
+                    const sup = bg.querySelector('#m-gi-sup').value || '—';
+                    const desc = (bg.querySelector('#m-gi-des').value || '').trim() || 'Sin descripción registrada en Paso 1.';
+                    const aco = (bg.querySelector('#m-gi-aco').value || '').trim() || '—';
+                    p4.innerHTML = `
+                        <div><b>Fecha / Hora:</b> ${esc(fec)} · ${esc(hra)} &nbsp;|&nbsp; <b>Lugar:</b> ${esc(lug)} &nbsp;|&nbsp; <b>Supervisor:</b> ${esc(sup)}</div>
+                        <div style="margin-top:5px"><b>Descripción de hechos:</b> ${esc(desc)}</div>
+                        <div style="margin-top:3px"><b>Acciones del colaborador:</b> ${esc(aco)}</div>
+                    `;
+                }
+                const mp = bg.querySelector('#m-gi-mail-prev');
+                if (mp) mp.textContent = construirTextoCorreo();
+                const ro5 = bg.querySelector('#m-gi-est-p5-ro');
+                if (ro5 && selEst2) ro5.value = selEst2.value.replace(/_/g, ' ');
+            };
+
+            const siguientePasoLogico = (n) => {
+                if (n === 2 && paso3NoAplica) return 4;
+                return Math.min(7, n + 1);
+            };
+
+            const renderizarPasos = () => {
+                const cerrado = selEst2 && selEst2.value === 'CERRADO';
+                if (selPaso) selPaso.value = String(pasoAvance);
+                if (progPill) {
+                    progPill.innerHTML = cerrado && pasoAvance === 7
+                        ? '<i class="fas fa-check-circle" style="color:#059669"></i> Expediente cerrado (7/7)'
+                        : `<i class="fas fa-flag-checkered"></i> Avance: Paso ${pasoAvance} de 7`;
+                }
+
+                bg.querySelectorAll('#m-gi-steps .em-step-box').forEach(b => {
+                    const n = Number(b.dataset.paso);
+                    const done = (n < pasoAvance) || (cerrado && n === 7 && pasoAvance === 7);
+                    const curr = !done && (n === pasoAvance);
+                    b.classList.toggle('done', done);
+                    b.classList.toggle('curr', curr);
+                    b.classList.toggle('viewing', !verTodo && n === pasoVista);
+                    const chk = b.querySelector('.em-step-chk');
+                    if (chk) chk.style.display = done ? 'inline-block' : 'none';
+                });
+
+                bg.querySelectorAll('.em-step-panel').forEach(pnl => {
+                    const n = Number(pnl.dataset.step);
+                    pnl.classList.toggle('hidden', !verTodo && n !== pasoVista);
+                });
+
+                if (btnModeStep) btnModeStep.classList.toggle('active', !verTodo);
+                if (btnModeAll) btnModeAll.classList.toggle('active', verTodo);
+
+                if (btnPrev) {
+                    btnPrev.style.display = verTodo ? 'none' : 'inline-flex';
+                    btnPrev.disabled = (pasoVista <= 1);
+                }
+                if (btnNext) {
+                    btnNext.style.display = verTodo ? 'none' : 'inline-flex';
+                    btnNext.disabled = (pasoVista >= 7);
+                    const nxt = Math.min(7, pasoVista + 1);
+                    btnNext.innerHTML = pasoVista < 7
+                        ? `Paso ${nxt}: ${esc(PASOS_ANEXO[nxt - 1].tit)} <i class="fas fa-arrow-right"></i>`
+                        : `Último paso`;
+                }
+                if (btnSaveNext) {
+                    if (pasoVista >= 7) {
+                        btnSaveNext.style.display = 'none';
+                    } else {
+                        const dest = siguientePasoLogico(pasoVista);
+                        btnSaveNext.style.display = 'inline-flex';
+                        btnSaveNext.innerHTML = `<i class="fas fa-forward"></i> Guardar y avanzar al Paso ${dest}`;
+                    }
+                }
+                refrescarResumenes();
+            };
+
+            const irAPaso = (n, scrollTop = true) => {
+                pasoVista = Math.max(1, Math.min(7, Number(n)));
+                renderizarPasos();
+                if (scrollTop && bodyEl) bodyEl.scrollTop = 0;
+            };
+
+            // Clic en cada caja del stepper -> abre ese paso inmediatamente
             bg.querySelectorAll('#m-gi-steps .em-step-box').forEach(box => {
                 box.onclick = () => {
-                    pasoSel = Number(box.dataset.paso);
-                    bg.querySelectorAll('#m-gi-steps .em-step-box').forEach(b => {
-                        const n = Number(b.dataset.paso);
-                        b.classList.toggle('done', n < pasoSel);
-                        b.classList.toggle('curr', n === pasoSel);
-                    });
+                    const n = Number(box.dataset.paso);
+                    verTodo = false;
+                    irAPaso(n);
                 };
             });
 
-            // Integración 5: Contraste de Recorrido GPS en el modal de gestión de incidencia
+            if (selPaso) selPaso.onchange = () => {
+                pasoAvance = Number(selPaso.value);
+                renderizarPasos();
+            };
+            if (btnModeStep) btnModeStep.onclick = () => { verTodo = false; renderizarPasos(); };
+            if (btnModeAll) btnModeAll.onclick = () => { verTodo = true; renderizarPasos(); };
+            if (btnPrev) btnPrev.onclick = () => { if (pasoVista > 1) irAPaso(pasoVista - 1); };
+            if (btnNext) btnNext.onclick = () => { if (pasoVista < 7) irAPaso(pasoVista + 1); };
+
+            // Sincronizar selects compartidos entre Paso 2 y Paso 7
+            if (selEst2 && selEst7) {
+                const syncEst = (val) => {
+                    selEst2.value = val;
+                    selEst7.value = val;
+                    if (val === 'CERRADO') pasoAvance = 7;
+                    renderizarPasos();
+                };
+                selEst2.onchange = () => syncEst(selEst2.value);
+                selEst7.onchange = () => syncEst(selEst7.value);
+            }
+            if (selEq2 && selEq7) {
+                selEq2.onchange = () => { selEq7.value = selEq2.value; };
+                selEq7.onchange = () => { selEq2.value = selEq7.value; };
+            }
+
+            // Paso 3: omitir a Paso 4 o expandir campos
+            const bSkip4 = bg.querySelector('#m-gi-skip-p4');
+            if (bSkip4) bSkip4.onclick = () => {
+                if (pasoAvance < 4) pasoAvance = 4;
+                irAPaso(4);
+            };
+            const bTogP3 = bg.querySelector('#m-gi-toggle-p3');
+            if (bTogP3) bTogP3.onclick = () => {
+                const f3 = bg.querySelector('#m-gi-p3-fields');
+                if (!f3) return;
+                const open = f3.style.display === 'none';
+                f3.style.display = open ? '' : 'none';
+                bTogP3.textContent = open ? 'Ocultar campos' : 'Mostrar campos igualmente';
+            };
+
+            // Paso 4: editar hechos y adjuntos
+            const bEdP1 = bg.querySelector('#m-gi-edit-p1');
+            if (bEdP1) bEdP1.onclick = () => irAPaso(1);
+            ['#m-gi-btn-docs-2', '#m-gi-btn-docs-3', '#m-gi-btn-docs-4'].forEach(sel => {
+                const btn = bg.querySelector(sel);
+                if (btn) btn.onclick = () => this.modalDocumentos({ incidencia_id: inc.id, equipo_id: inc.equipo_id });
+            });
+
+            // Paso 5: auto-llenar fecha correo y copiar resumen
+            const selCor = bg.querySelector('#m-gi-cor');
+            const inpCorF = bg.querySelector('#m-gi-corf');
+            if (selCor && inpCorF) {
+                selCor.onchange = () => {
+                    if (selCor.value === '1' && !inpCorF.value) inpCorF.value = hoyIso();
+                };
+            }
+            const bCopyMail = bg.querySelector('#m-gi-copy-mail');
+            if (bCopyMail) bCopyMail.onclick = async () => {
+                const txt = construirTextoCorreo();
+                try {
+                    await navigator.clipboard.writeText(txt);
+                    toast('Resumen copiado al portapapeles para pegar en tu correo', 'ok');
+                } catch (_) {
+                    toast('No se pudo copiar automáticamente; selecciona el texto del recuadro', 'info');
+                }
+            };
+
+            // Paso 6/7: sugerir monto descuento desde costo reparación si estaba vacío
+            const inpSco = bg.querySelector('#m-gi-sco');
+            const selApd = bg.querySelector('#m-gi-apd');
+            const inpMd = bg.querySelector('#m-gi-md');
+            if (selApd && inpMd && inpSco) {
+                selApd.onchange = () => {
+                    if (selApd.value === '1' && !inpMd.value && inpSco.value) {
+                        inpMd.value = inpSco.value;
+                    }
+                };
+            }
+
+            // Integración 5: Contraste de Recorrido GPS en Paso 6
             let ultimoTextoGps = '';
             const btnGps = bg.querySelector('#m-gi-gps-btn');
             const btnIns = bg.querySelector('#m-gi-gps-ins');
@@ -3379,51 +3804,120 @@
                 toast('Evidencia GPS insertada en el Informe Técnico TI', 'ok');
             };
 
+            const recogerPayload = (pasoFinal) => ({
+                paso_actual: pasoFinal,
+                estado: selEst2.value,
+                actualizar_estado_equipo: selEq2.value || null,
+                // Paso 1
+                fecha_incidente: bg.querySelector('#m-gi-finc').value,
+                hora_incidente: bg.querySelector('#m-gi-hinc').value,
+                equipo_operativo: bg.querySelector('#m-gi-op').value,
+                lugar_hechos: bg.querySelector('#m-gi-lug').value,
+                distrito: bg.querySelector('#m-gi-dis').value,
+                ruta_asignada: bg.querySelector('#m-gi-rut').value,
+                accesorios_afectados: bg.querySelector('#m-gi-acc').value,
+                descripcion_hechos: bg.querySelector('#m-gi-des').value,
+                acciones_colaborador: bg.querySelector('#m-gi-aco').value,
+                // Paso 2
+                fecha_reporte: bg.querySelector('#m-gi-frep').value,
+                supervisor_nombre: bg.querySelector('#m-gi-sup').value,
+                recepcion_pantalla: bg.querySelector('#m-gi-rp').value,
+                recepcion_tactil: bg.querySelector('#m-gi-rt').value,
+                recepcion_enciende: bg.querySelector('#m-gi-re').value,
+                recepcion_bateria: bg.querySelector('#m-gi-rb').value,
+                // Paso 3
+                denuncia_policial: bg.querySelector('#m-gi-den').value,
+                nro_denuncia_comisaria: bg.querySelector('#m-gi-nden').value,
+                bloqueo_linea: bg.querySelector('#m-gi-bl').value,
+                bloqueo_linea_fecha: bg.querySelector('#m-gi-blf').value,
+                bloqueo_linea_resp: bg.querySelector('#m-gi-blr').value,
+                bloqueo_imei: bg.querySelector('#m-gi-bi').value,
+                bloqueo_imei_fecha: bg.querySelector('#m-gi-bif').value,
+                bloqueo_imei_resp: bg.querySelector('#m-gi-bir').value,
+                intervencion_tipo: bg.querySelector('#m-gi-itipo').value,
+                intervencion_lugar: bg.querySelector('#m-gi-ilug').value,
+                modo_robo_accion: bg.querySelector('#m-gi-mr').value || null,
+                // Paso 5
+                correo_formal_enviado: bg.querySelector('#m-gi-cor').value === '1',
+                correo_formal_fecha: bg.querySelector('#m-gi-corf').value,
+                // Paso 6
+                soporte_fecha_envio: bg.querySelector('#m-gi-sfe').value,
+                soporte_proveedor: bg.querySelector('#m-gi-spr').value,
+                soporte_costo: bg.querySelector('#m-gi-sco').value,
+                soporte_diagnostico: bg.querySelector('#m-gi-sdi').value,
+                soporte_reparacion: bg.querySelector('#m-gi-sre').value,
+                soporte_repuestos: bg.querySelector('#m-gi-srp').value,
+                soporte_fecha_retorno: bg.querySelector('#m-gi-sfr').value,
+                soporte_estado_final: bg.querySelector('#m-gi-sef').value,
+                soporte_fecha_entrega: bg.querySelector('#m-gi-sfent').value,
+                informe_tecnico_ti: bg.querySelector('#m-gi-inf').value,
+                hubo_negligencia: bg.querySelector('#m-gi-neg').value,
+                // Paso 7
+                aplica_descuento: bg.querySelector('#m-gi-apd').value === '1',
+                monto_descuento: bg.querySelector('#m-gi-md').value,
+                cuotas_descuento: bg.querySelector('#m-gi-cuo').value,
+                medida_disciplinaria: bg.querySelector('#m-gi-med').value,
+                observacion_rrhh: bg.querySelector('#m-gi-orrhh').value,
+            });
+
+            const guardarCambios = async (pasoFinal) => {
+                await api(`/api/equipos_moviles/incidencias/${inc.id}`, {
+                    method: 'PUT',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify(recogerPayload(pasoFinal)),
+                });
+                Object.assign(inc, {
+                    paso_actual: pasoFinal,
+                    estado: selEst2.value,
+                    soporte_costo: bg.querySelector('#m-gi-sco').value ? Number(bg.querySelector('#m-gi-sco').value) : inc.soporte_costo,
+                    monto_descuento: bg.querySelector('#m-gi-md').value ? Number(bg.querySelector('#m-gi-md').value) : inc.monto_descuento,
+                    cuotas_descuento: Number(bg.querySelector('#m-gi-cuo').value || 1),
+                    medida_disciplinaria: bg.querySelector('#m-gi-med').value,
+                    observacion_rrhh: bg.querySelector('#m-gi-orrhh').value,
+                });
+            };
+
             const bSave = bg.querySelector('#m-gi-save');
             if (bSave) bSave.onclick = async () => {
                 try {
-                    await api(`/api/equipos_moviles/incidencias/${inc.id}`, {
-                        method: 'PUT', headers: { 'Content-Type': 'application/json' },
-                        body: JSON.stringify({
-                            paso_actual: pasoSel,
-                            estado: bg.querySelector('#m-gi-est').value,
-                            correo_formal_enviado: bg.querySelector('#m-gi-cor').value === '1',
-                            actualizar_estado_equipo: bg.querySelector('#m-gi-eqest').value || null,
-                            modo_robo_accion: bg.querySelector('#m-gi-mr').value || null,
-                            recepcion_pantalla: bg.querySelector('#m-gi-rp').value,
-                            recepcion_tactil: bg.querySelector('#m-gi-rt').value,
-                            recepcion_enciende: bg.querySelector('#m-gi-re').value,
-                            recepcion_bateria: bg.querySelector('#m-gi-rb').value,
-                            soporte_fecha_envio: bg.querySelector('#m-gi-sfe').value,
-                            soporte_proveedor: bg.querySelector('#m-gi-spr').value,
-                            soporte_costo: bg.querySelector('#m-gi-sco').value,
-                            soporte_diagnostico: bg.querySelector('#m-gi-sdi').value,
-                            soporte_reparacion: bg.querySelector('#m-gi-sre').value,
-                            soporte_repuestos: bg.querySelector('#m-gi-srp').value,
-                            soporte_fecha_retorno: bg.querySelector('#m-gi-sfr').value,
-                            soporte_estado_final: bg.querySelector('#m-gi-sef').value,
-                            soporte_fecha_entrega: bg.querySelector('#m-gi-sfent').value,
-                            denuncia_policial: bg.querySelector('#m-gi-den').value,
-                            nro_denuncia_comisaria: bg.querySelector('#m-gi-nden').value,
-                            bloqueo_linea: bg.querySelector('#m-gi-bl').value,
-                            bloqueo_linea_fecha: bg.querySelector('#m-gi-blf').value,
-                            bloqueo_linea_resp: bg.querySelector('#m-gi-blr').value,
-                            bloqueo_imei: bg.querySelector('#m-gi-bi').value,
-                            bloqueo_imei_fecha: bg.querySelector('#m-gi-bif').value,
-                            bloqueo_imei_resp: bg.querySelector('#m-gi-bir').value,
-                            intervencion_tipo: bg.querySelector('#m-gi-itipo').value,
-                            intervencion_lugar: bg.querySelector('#m-gi-ilug').value,
-                            informe_tecnico_ti: bg.querySelector('#m-gi-inf').value,
-                            hubo_negligencia: bg.querySelector('#m-gi-neg').value,
-                            aplica_descuento: bg.querySelector('#m-gi-apd').value === '1',
-                            monto_descuento: bg.querySelector('#m-gi-md').value,
-                        }),
-                    });
-                    toast('Expediente actualizado', 'ok');
+                    const pasoFinal = Math.max(pasoAvance, Number(selPaso ? selPaso.value : pasoAvance));
+                    await guardarCambios(pasoFinal);
+                    toast(`Expediente actualizado (Paso ${pasoFinal}/7)`, 'ok');
                     cerrar();
                     this.cargarTab(this.tab);
                 } catch (e) { toast(e.message, 'mal'); }
             };
+
+            if (btnSaveNext) btnSaveNext.onclick = async () => {
+                try {
+                    const dest = siguientePasoLogico(pasoVista);
+                    // Sugerir estado del caso coherente al avanzar si aún estaba en REPORTADO
+                    if (dest === 6 && selEst2.value === 'REPORTADO') {
+                        selEst2.value = bg.querySelector('#m-gi-sfe').value ? 'EN_SOPORTE' : 'EN_EVALUACION_TI';
+                        selEst7.value = selEst2.value;
+                    } else if (dest === 7 && (selEst2.value === 'REPORTADO' || selEst2.value === 'EN_EVALUACION_TI')) {
+                        selEst2.value = 'EN_EVALUACION_RRHH';
+                        selEst7.value = selEst2.value;
+                    }
+                    pasoAvance = Math.max(pasoAvance, dest);
+                    await guardarCambios(pasoAvance);
+                    toast(`Guardado · Avanzaste al Paso ${dest} (${PASOS_ANEXO[dest - 1].tit})`, 'ok');
+                    irAPaso(dest);
+                    this.cargarTab(this.tab);
+                } catch (e) { toast(e.message, 'mal'); }
+            };
+
+            const bOpenRes = bg.querySelector('#m-gi-open-res');
+            if (bOpenRes) bOpenRes.onclick = async () => {
+                try {
+                    pasoAvance = 7;
+                    await guardarCambios(7);
+                    cerrar();
+                    this.modalResolverDescuento(inc);
+                } catch (e) { toast(e.message, 'mal'); }
+            };
+
+            renderizarPasos();
         },
 
         modalPdfsIncidencia(inc) {
