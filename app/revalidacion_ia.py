@@ -57,29 +57,40 @@ _DIR_CACHE: dict[str, tuple[float, dict[str, list[str]]]] = {}
 _DIR_CACHE_TTL = 180.0
 
 
-PROMPT_LOTE_IA = """Eres un auditor experto de lecturas de medidores de agua potable (SEDALIB).
+PROMPT_LOTE_IA = """Eres un auditor experto de lecturas de medidores de agua potable (SEDALIB, Perú).
 Vas a recibir VARIAS fotografías agrupadas por ID_MATRIZ (cada registro puede tener 1 o 2 fotos).
 
 REGLAS CRÍTICAS POR CADA ID_MATRIZ:
 1. Analiza TODAS las fotos de ese ID_MATRIZ y prioriza la foto donde SÍ se vea el medidor (ignora fotos de fachada/puerta si otra foto del mismo ID_MATRIZ muestra el medidor).
 2. Clasifica `tipo_foto`:
-   - "medidor_mecanico": odómetro con rodillos numéricos (negros=enteros m³, rojos=decimales).
-   - "medidor_digital": medidor ultrasónico/electrónico con pantalla LCD.
+   - "medidor_mecanico": odómetro con rodillos numéricos.
+   - "medidor_digital": medidor ultrasónico/electrónico con pantalla LCD (ej. series KA26...).
    - "fachada": solo se ve casa, puerta o calle (ninguna foto muestra el medidor).
    - "caja_cerrada_o_tapada": caja cerrada, inundada o cubierta de barro/tierra sin dígitos visibles.
-   - "ilegible": hay medidor pero está borroso, muy oscuro, con reflejo o cortado y no se distinguen los dígitos.
+   - "ilegible": hay medidor pero está borroso, muy oscuro, con reflejo, cortado o la pantalla LCD muestra test de segmentos ("8888" / "88888888").
    - "otro": otro caso.
-3. Las fotos pueden estar ROTADAS o DE CABEZA (180°). Oriéntalas mentalmente antes de leer y marca `rotada: true` si estaba invertida/girada.
-4. Medidor mecánico:
-   - `digitos_negros`: dígitos sobre fondo NEGRO (izquierda, m³ enteros, ej. "00479").
-   - `digitos_rojos`: dígitos sobre fondo ROJO (derecha, decimales, ej. "56").
-   - `lectura_entera_m3`: número entero m³ SIN ceros a la izquierda (ej. 479). NUNCA incluyas los dígitos rojos aquí.
-   - `lectura_completa`: enteros y decimales juntos (ej. "479.56").
-   - Si el último dígito negro está a medio girar entre dos números, toma el menor y anótalo en `observacion`.
-5. Medidor digital / ultrasónico (LCD):
-   - Lee el volumen acumulado en **m³** (NO confundir con caudal en **m³/h**, que suele mostrar 0.000 m³/h).
-   - Ejemplo: `3.854 m³` y `0.000 m³/h` -> `lectura_entera_m3: 3`, `lectura_completa: "3.854"`.
-6. `nro_medidor`: serie impresa en el cuerpo/tapa del medidor (ej. "DA23126825", "KA26105698") si es legible; si no, null.
+3. Las fotos pueden estar ROTADAS o DE CABEZA (180°). Oriéntalas mentalmente al derecho antes de leer y marca `rotada: true` si estaba invertida/girada.
+
+4. MEDIDOR MECÁNICO (MUY IMPORTANTE — COLORES DE FONDO):
+   - En la mayoría de medidores, los metros cúbicos ENTEROS son los 4 o 5 rodillos de la IZQUIERDA con **FONDO BLANCO y NÚMEROS NEGROS** (y en otros modelos, **FONDO NEGRO con NÚMEROS BLANCOS**).
+   - Los dígitos de la DERECHA que tienen **FONDO ROJO** o **NÚMEROS ROJOS** (o están enmarcados en rojo después de la coma) son DECIMALES (litros) y **NO PERTENECEN A LA LECTURA ENTERA**.
+   - **PROHIBIDO** incluir dígitos con fondo rojo o letras rojas dentro de `lectura_entera_m3` o `digitos_negros`.
+   - `digitos_negros`: SOLO los dígitos enteros (fondo blanco/letras negras, o fondo negro/letras blancas), ej. "01102" o "00479".
+   - `digitos_rojos`: SOLO los dígitos con fondo rojo o letras rojas (decimales), ej. "4" o "56".
+   - `lectura_entera_m3`: número entero SIN ceros a la izquierda obtenido ÚNICAMENTE de `digitos_negros` (ej. 1102, 479).
+   - `lectura_completa`: enteros + punto + decimales rojos (ej. "1102.4", "479.56").
+   - Si el último dígito entero está a medio girar entre dos números, toma el menor y anótalo en `observacion`.
+
+5. MEDIDOR DIGITAL / ULTRASÓNICO LCD (ej. KA26... — MUY IMPORTANTE EL PUNTO DECIMAL):
+   - Lee el volumen acumulado en **m³** (NO el caudal en **m³/h**, que suele mostrar 0.000 m³/h).
+   - **CUIDADO CON EL PUNTO DECIMAL:** Estos medidores SIEMPRE muestran **3 decimales** después del punto (aunque la foto esté de cabeza y el punto se vea pequeño).
+   - Ejemplos CORRECTOS:
+     * `5.369 m³` -> `lectura_entera_m3: 5`, `lectura_completa: "5.369"` (NUNCA devuelvas 5369).
+     * `150.070 m³` -> `lectura_entera_m3: 150`, `lectura_completa: "150.070"` (NUNCA devuelvas 150070).
+     * `3.854 m³` -> `lectura_entera_m3: 3`, `lectura_completa: "3.854"`.
+   - Si la pantalla muestra todos los dígitos como `8888` o `88888888` (test de pantalla), NO es una lectura: marca `tipo_foto: "ilegible"` y deja `lectura_entera_m3: null`.
+
+6. `nro_medidor`: serie impresa en el cuerpo/tapa del medidor (ej. "DA23126825", "KA26091732", "E17M267687") si es legible; si no, null.
 7. Si es `fachada`, `caja_cerrada_o_tapada` o `ilegible`, deja `lectura_entera_m3` y `lectura_completa` en null. NO inventes dígitos.
 8. En `archivo_elegido` devuelve el nombre exacto del archivo de la foto de donde leíste el medidor (o el primero si no hay medidor).
 
@@ -310,13 +321,15 @@ def _leer_imagen_bytes(carpeta_url: str, archivo: str) -> bytes | None:
         except OSError:
             pass
 
-    try:
-        url = f"{BASE_IMAGE_PUBLIC_URL}/{carpeta_url}/{archivo}"
-        resp = requests.get(url, timeout=15)
-        if resp.status_code == 200 and resp.content:
-            return resp.content
-    except requests.RequestException:
-        pass
+    url = f"{BASE_IMAGE_PUBLIC_URL}/{carpeta_url}/{archivo}"
+    for intento in range(2):
+        try:
+            resp = requests.get(url, timeout=20)
+            if resp.status_code == 200 and resp.content:
+                return resp.content
+        except requests.RequestException:
+            if intento == 0:
+                time.sleep(0.8)
     return None
 
 
@@ -400,7 +413,12 @@ def _llamar_gemini_lote(
     try:
         resp = requests.post(url, headers=headers, json=payload, timeout=timeout)
     except requests.RequestException as exc:
-        return None, {"error": f"Error de conexión con Gemini API: {exc}", "status": 0}
+        return None, {
+            "retryable": True,
+            "retry_after_sec": 8,
+            "error": f"Error temporal de conexión con Gemini API: {exc}",
+            "status": 0,
+        }
 
     if resp.status_code == 429:
         retry_after = 15
@@ -413,10 +431,20 @@ def _llamar_gemini_lote(
                 retry_after = max(5, min(90, int(float(m_sec.group(1))) + 2))
         return None, {
             "rate_limited": True,
+            "retryable": True,
             "retry_after_sec": retry_after,
             "status": 429,
             "error": f"Límite gratuito alcanzado (HTTP 429). Esperando {retry_after}s...",
             "detail": resp.text[:350],
+        }
+
+    if resp.status_code in (500, 502, 503, 504):
+        return None, {
+            "retryable": True,
+            "retry_after_sec": 10,
+            "status": resp.status_code,
+            "error": f"Servidor Gemini con alta demanda (HTTP {resp.status_code}). Reintentando...",
+            "detail": resp.text[:300],
         }
 
     if resp.status_code in (400, 401, 403, 404):
@@ -428,6 +456,8 @@ def _llamar_gemini_lote(
 
     if resp.status_code != 200:
         return None, {
+            "retryable": True,
+            "retry_after_sec": 10,
             "status": resp.status_code,
             "error": f"Error temporal de Gemini (HTTP {resp.status_code}): {resp.text[:250]}",
         }
@@ -774,9 +804,10 @@ def registrar_revalidacion_ia(app, db, MatrizValidacion, Imagen):
         ahora = dt.datetime.now()
         usuario_actual = session.get("user_name") or session.get("user") or "Gabinete"
 
-        # Separar registros con foto disponible vs sin foto
+        # Separar registros con foto disponible vs sin foto vs error temporal de descarga
         items_para_ia: list[dict[str, Any]] = []
         sin_foto_regs = []
+        error_descarga_regs = []
 
         for r in registros_ord:
             fotos = fotos_map.get(r.id_matriz, [])
@@ -793,7 +824,7 @@ def registrar_revalidacion_ia(app, db, MatrizValidacion, Imagen):
                     fotos_payload.append((f["archivo"], b64, mime))
 
             if not fotos_payload:
-                sin_foto_regs.append(r)
+                error_descarga_regs.append((r, fotos))
             else:
                 items_para_ia.append({
                     "id_matriz": r.id_matriz,
@@ -803,7 +834,7 @@ def registrar_revalidacion_ia(app, db, MatrizValidacion, Imagen):
                     "fotos_payload": fotos_payload,
                 })
 
-        # Guardar los SIN_FOTO directo en la tabla IA
+        # Guardar los SIN_FOTO y los errores temporales de descarga en la tabla IA
         actualizados_out = []
         for r in sin_foto_regs:
             ia = RevalidacionIAResultado.query.filter_by(id_matriz=r.id_matriz).first()
@@ -820,6 +851,20 @@ def registrar_revalidacion_ia(app, db, MatrizValidacion, Imagen):
             ia.error_detalle = None
             actualizados_out.append((r, ia, []))
 
+        for r, fotos in error_descarga_regs:
+            ia = RevalidacionIAResultado.query.filter_by(id_matriz=r.id_matriz).first()
+            if not ia:
+                ia = RevalidacionIAResultado(id_matriz=r.id_matriz)
+                db.session.add(ia)
+            ia.clicodfac = r.clicodfac
+            ia.resultado = "ERROR"
+            ia.observacion_ia = "No se pudo descargar la foto desde el servidor (reintentar)."
+            ia.error_detalle = "Timeout o error HTTP descargando imagen"
+            ia.modelo_ia = model
+            ia.fecha_analisis = ahora
+            ia.usuario_analisis = usuario_actual
+            actualizados_out.append((r, ia, fotos))
+
         meta_api: dict[str, Any] = {}
         enviados_auto = 0
         protegidos_auto = 0
@@ -827,14 +872,17 @@ def registrar_revalidacion_ia(app, db, MatrizValidacion, Imagen):
         if items_para_ia:
             parsed_list, meta_api = _llamar_gemini_lote(api_key=api_key, model=model, items_lote=items_para_ia)
             if parsed_list is None:
-                db.session.commit()  # Al menos guardamos los SIN_FOTO
+                db.session.commit()  # Al menos guardamos los SIN_FOTO / ERROR descarga
+                is_retryable = bool(meta_api.get("retryable") or meta_api.get("rate_limited"))
+                http_code = 429 if meta_api.get("rate_limited") else (503 if is_retryable else 502)
                 return jsonify({
                     "success": False,
                     "rate_limited": bool(meta_api.get("rate_limited")),
-                    "retry_after_sec": meta_api.get("retry_after_sec", 15),
+                    "retryable": is_retryable,
+                    "retry_after_sec": meta_api.get("retry_after_sec", 10),
                     "fatal": bool(meta_api.get("fatal")),
                     "error": meta_api.get("error", "Error consultando Gemini API."),
-                }), 429 if meta_api.get("rate_limited") else 502
+                }), http_code
 
             # Indexar respuesta por id_matriz
             by_id_parsed: dict[int, dict[str, Any]] = {}
@@ -880,12 +928,37 @@ def registrar_revalidacion_ia(app, db, MatrizValidacion, Imagen):
                     lect_entera = _parse_entero_lectura(lect_entera)
                 negros = str(res_obj.get("digitos_negros") or "").strip() or None
                 rojos = str(res_obj.get("digitos_rojos") or "").strip() or None
-                if lect_entera is None and negros and negros.isdigit():
-                    lect_entera = int(negros)
-
                 nro_med = str(res_obj.get("nro_medidor") or "").strip() or None
                 lect_comp = str(res_obj.get("lectura_completa") or "").strip() or None
                 obs = str(res_obj.get("observacion") or "").strip() or None
+
+                # Salvaguarda 1: si lectura_completa tiene punto o coma decimal ("5.369", "150.070", "1102.4"),
+                # la lectura entera SIEMPRE es la parte anterior al separador decimal.
+                if lect_comp and ("." in lect_comp or "," in lect_comp):
+                    parte_ent = re.split(r"[.,]", lect_comp, maxsplit=1)[0]
+                    parte_ent_dig = re.sub(r"\D", "", parte_ent)
+                    if parte_ent_dig:
+                        lect_entera = int(parte_ent_dig)
+
+                # Salvaguarda 2: en mecánicos, si digitos_negros es limpio y distinto por haber pegado rojos,
+                # priorizar digitos_negros como entero.
+                if tipo_foto == "medidor_mecanico" and negros:
+                    negros_dig = re.sub(r"\D", "", negros)
+                    if negros_dig and (lect_entera is None or (rojos and str(lect_entera).endswith(re.sub(r"\D", "", rojos)) and len(str(lect_entera)) > len(negros_dig.lstrip("0") or "0"))):
+                        lect_entera = int(negros_dig)
+
+                if lect_entera is None and negros and negros.isdigit():
+                    lect_entera = int(negros)
+
+                # Salvaguarda 3: descartar pantallas LCD en test de segmentos (8888 / 88888888)
+                if tipo_foto == "medidor_digital" and lect_entera is not None:
+                    s_ent = str(lect_entera)
+                    if len(s_ent) >= 4 and set(s_ent) == {"8"}:
+                        tipo_foto = "ilegible"
+                        lect_entera = None
+                        lect_comp = None
+                        obs = "Pantalla LCD en modo test de segmentos (8888)."
+
                 conf = str(res_obj.get("confianza") or "media").strip().lower()
                 if conf not in ("alta", "media", "baja"):
                     conf = "media"
