@@ -634,6 +634,40 @@ def registrar_revalidacion_ia(app, db, MatrizValidacion, Imagen):
             return jsonify({"success": False, "error": str(exc)}), 500
 
     # ------------------------------------------------------------------
+    # 1B. LISTAR MODELOS DISPONIBLES PARA LA API KEY ACTUAL
+    # ------------------------------------------------------------------
+    @app.route("/api/revalidacion_ia/modelos", methods=["POST"])
+    def rev_ia_modelos():
+        data = request.get_json(silent=True) or {}
+        api_key = (data.get("api_key") or "").strip() or os.environ.get("GEMINI_API_KEY") or os.environ.get("GOOGLE_API_KEY") or ""
+        if not api_key:
+            return jsonify({"success": False, "error": "Ingresa tu API Key primero."}), 400
+        try:
+            resp = requests.get(
+                "https://generativelanguage.googleapis.com/v1beta/models",
+                headers={"x-goog-api-key": api_key},
+                timeout=15,
+            )
+            if resp.status_code != 200:
+                return jsonify({"success": False, "error": f"HTTP {resp.status_code}: {resp.text[:250]}"}), 400
+            modelos = []
+            for m in (resp.json().get("models") or []):
+                methods = m.get("supportedGenerationMethods") or []
+                if "generateContent" not in methods:
+                    continue
+                name = (m.get("name") or "").replace("models/", "")
+                if any(k in name.lower() for k in ("gemini-", "gemma-3")):
+                    if any(skip in name.lower() for skip in ("embedding", "aqa", "imagen", "veo", "tts", "audio", "robotics")):
+                        continue
+                    modelos.append({
+                        "id": name,
+                        "label": m.get("displayName") or name,
+                    })
+            return jsonify({"success": True, "modelos": modelos})
+        except requests.RequestException as exc:
+            return jsonify({"success": False, "error": f"Error consultando modelos: {exc}"}), 502
+
+    # ------------------------------------------------------------------
     # 2. CARGAR LOTE DE MATRIZ + FOTOS (Misma lógica de /buscar en batch)
     # ------------------------------------------------------------------
     @app.route("/api/revalidacion_ia/lote", methods=["GET"])
@@ -717,7 +751,7 @@ def registrar_revalidacion_ia(app, db, MatrizValidacion, Imagen):
         data = request.get_json(silent=True) or {}
         ids = data.get("ids") or []
         api_key = (data.get("api_key") or "").strip() or os.environ.get("GEMINI_API_KEY") or os.environ.get("GOOGLE_API_KEY") or ""
-        model = (data.get("model") or "gemini-2.5-flash-lite").strip()
+        model = (data.get("model") or "gemini-3.5-flash-lite").strip()
         auto_enviar_pendientes = bool(data.get("auto_enviar_pendientes", False))
 
         if not api_key:
