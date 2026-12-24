@@ -542,6 +542,7 @@ POLITICAS_PREFIJOS = [
     ("/api/cartas/eliminar/",            ("cartas.eliminar",)),
     ("/api/cartas/actualizar/",          ("cartas.gestionar",)),
     ("/api/cartas/",                     ("cartas.ver", "cartas.gestionar")),
+    ("/api/revalidacion_ia/",            ("revalidacion.ver", "revalidacion.gestionar")),
     ("/imagen/",                         ("revalidacion.ver", "revalidacion.gestionar", "mapa.ver", "produccion.ver", "produccion.gestionar", "rutas.ver")),
     ("/ver-pdf-generado/",               ("mapa.ver", "documentos.ver")),
 ]

@@ -5389,14 +5389,26 @@ def _parse_hora_dbf(valor):
     return s[:8]
 
 
+def _sanitizar_texto_dbf(texto, max_len=None):
+    """Elimina comillas y saltos de línea que rompen sentencias SQL en FoxPro (SQLEXEC CONXAGUA/CONXDESA)."""
+    if not texto:
+        return ''
+    s = str(texto).replace('\r', ' ').replace('\n', ' ').replace('\t', ' ')
+    for ch in ("'", '"', '’', '‘', '`'):
+        if ch in s:
+            s = s.replace(ch, '')
+    s = s.rstrip()
+    return s[:max_len] if max_len is not None else s
+
+
 def _parse_texto_dbf(valor, max_len=50):
-    """Parsea texto limpio para campos Character del DBF."""
+    """Parsea texto limpio para campos Character del DBF (sin comillas que rompan FoxPro/SQL)."""
     if valor is None or pd.isna(valor):
         return ''
     s = str(valor).strip()
     if not s or s.lower() in ('nan', 'none'):
         return ''
-    return s[:max_len]
+    return _sanitizar_texto_dbf(s, max_len=max_len)
 
 
 def _convertir_vfp3_a_fox2x_bytes(raw_bytes, campos_cero_si_vacio=()):
@@ -5540,206 +5552,266 @@ def _construir_nexpacc1_fox2x_bytes(meta, filas_32):
 
 def procesar_tablas_cierres(archivos_base, archivo_reporte_path):
     temp_dir = tempfile.mkdtemp()
-    archivos_por_stem = {}
+    try:
+        archivos_por_stem = {}
 
-    for f in archivos_base:
-        nombre_seguro = os.path.basename(f.filename or '').strip()
-        if not nombre_seguro:
-            continue
-        ext = os.path.splitext(nombre_seguro)[1].lower()
-        stem = os.path.splitext(nombre_seguro)[0].lower()
-        f_path = os.path.join(temp_dir, nombre_seguro)
-        f.save(f_path)
-        archivos_por_stem[(stem, ext)] = f_path
+        for f in archivos_base:
+            nombre_seguro = os.path.basename(f.filename or '').strip()
+            if not nombre_seguro:
+                continue
+            ext = os.path.splitext(nombre_seguro)[1].lower()
+            stem = os.path.splitext(nombre_seguro)[0].lower()
+            f_path = os.path.join(temp_dir, nombre_seguro)
+            f.save(f_path)
+            archivos_por_stem[(stem, ext)] = f_path
 
-    # Identificar los 3 DBF base (Nexpacci, Nexpacc1, Nexpacc2)
-    key_acc1 = next((k for k in archivos_por_stem if k[1] == '.dbf' and 'acc1' in k[0]), None)
-    if not key_acc1:
-        raise ValueError('No se encontró el archivo Nexpacc1.DBF entre los archivos base cargados.')
-    key_acci = next((k for k in archivos_por_stem if k[1] == '.dbf' and 'acci' in k[0]), None)
-    key_acc2 = next((k for k in archivos_por_stem if k[1] == '.dbf' and 'acc2' in k[0]), None)
+        # Identificar los 3 DBF base (Nexpacci, Nexpacc1, Nexpacc2)
+        key_acc1 = next((k for k in archivos_por_stem if k[1] == '.dbf' and 'acc1' in k[0]), None)
+        if not key_acc1:
+            raise ValueError('No se encontró el archivo Nexpacc1.DBF entre los archivos base cargados.')
+        key_acci = next((k for k in archivos_por_stem if k[1] == '.dbf' and 'acci' in k[0]), None)
+        key_acc2 = next((k for k in archivos_por_stem if k[1] == '.dbf' and 'acc2' in k[0]), None)
 
-    # Leer reporte Excel detectando automáticamente la fila de encabezados (fila 1 o 2)
-    df_raw = pd.read_excel(archivo_reporte_path, header=None)
-    fila_cabecera_idx = 0
-    for idx, fila in df_raw.iterrows():
-        valores = {str(c).strip().upper() for c in fila.dropna()}
-        if 'NEX_CLI' in valores and ('NEX_OBS' in valores or 'NEX_NRO' in valores or 'NEX_FEC' in valores):
-            fila_cabecera_idx = idx
-            break
+        # Leer reporte Excel detectando automáticamente la fila de encabezados (fila 1 o 2)
+        df_raw = pd.read_excel(archivo_reporte_path, header=None)
+        fila_cabecera_idx = 0
+        for idx, fila in df_raw.iterrows():
+            valores = {str(c).strip().upper() for c in fila.dropna()}
+            if 'NEX_CLI' in valores and ('NEX_OBS' in valores or 'NEX_NRO' in valores or 'NEX_FEC' in valores):
+                fila_cabecera_idx = idx
+                break
 
-    df_reporte = pd.read_excel(archivo_reporte_path, skiprows=fila_cabecera_idx, dtype={'NEX_CLI': str})
-    df_reporte.columns = df_reporte.columns.astype(str).str.strip().str.upper()
+        df_reporte = pd.read_excel(
+            archivo_reporte_path,
+            skiprows=fila_cabecera_idx,
+            dtype={'NEX_CLI': str, 'nex_cli': str}
+        )
+        df_reporte.columns = df_reporte.columns.astype(str).str.strip().str.upper()
 
-    if 'NEX_CLI' not in df_reporte.columns:
-        raise ValueError('El reporte Excel de Cierres no contiene la columna obligatoria NEX_CLI.')
+        if 'NEX_CLI' not in df_reporte.columns:
+            raise ValueError('El reporte Excel de Cierres no contiene la columna obligatoria NEX_CLI.')
 
-    # Índices de búsqueda O(1) para cruzar contra Nexpacc1.DBF
-    idx_exacto = {}   # (ofi, age, nro, cli_norm) -> row_dict
-    idx_nro_cli = {}  # (nro, cli_norm) -> row_dict
-    idx_cli = {}      # cli_norm -> row_dict
+        # Índices de búsqueda O(1) para cruzar contra Nexpacc1.DBF
+        idx_exacto = {}   # (ofi, age, nro, cli_norm) -> row_dict
+        idx_nro_cli = {}  # (nro, cli_norm) -> row_dict
+        idx_cli = {}      # cli_norm -> row_dict
+        xl_servidores = set()
+        xl_ofis = set()
+        xl_nros = set()
 
-    for _, row in df_reporte.iterrows():
-        cli_norm = _norm_cli_clave_dbf(row.get('NEX_CLI'))
-        if not cli_norm:
-            continue
-        ofi = _norm_num_clave_dbf(row.get('NEX_OFI'))
-        age = _norm_num_clave_dbf(row.get('NEX_AGE'))
-        nro = _norm_num_clave_dbf(row.get('NEX_NRO'))
-        row_dict = row.to_dict()
-        if ofi and age and nro:
-            idx_exacto[(ofi, age, nro, cli_norm)] = row_dict
-        if nro:
-            idx_nro_cli[(nro, cli_norm)] = row_dict
-        idx_cli[cli_norm] = row_dict
+        for xl_idx, (_, row) in enumerate(df_reporte.iterrows()):
+            cli_norm = _norm_cli_clave_dbf(row.get('NEX_CLI'))
+            if not cli_norm:
+                continue
+            ofi = _norm_num_clave_dbf(row.get('NEX_OFI'))
+            age = _norm_num_clave_dbf(row.get('NEX_AGE'))
+            nro = _norm_num_clave_dbf(row.get('NEX_NRO'))
+            srv = _parse_texto_dbf(row.get('SERVIDOR'), 30)
+            if srv:
+                xl_servidores.add(srv)
+            if ofi:
+                xl_ofis.add(ofi)
+            if nro:
+                xl_nros.add(nro)
+            row_dict = row.to_dict()
+            row_dict['_xl_pos'] = xl_idx
+            if ofi and age and nro:
+                idx_exacto[(ofi, age, nro, cli_norm)] = row_dict
+            if nro:
+                idx_nro_cli[(nro, cli_norm)] = row_dict
+            idx_cli[cli_norm] = row_dict
 
-    # 1. Leer Nexpacc1.DBF original y construir NEXPACC1.dbf (Fox2x 0x03, 32 cols)
-    #    conservando el orden físico exacto para que Nexpacc1.CDX siga 100% válido
-    raw_acc1 = open(archivos_por_stem[key_acc1], 'rb').read()
-    meta_acc1, orig_rows_acc1 = _leer_dbf_crudo_dicts(raw_acc1)
+        # 1. Leer Nexpacc1.DBF original y construir NEXPACC1.dbf (Fox2x 0x03, 32 cols)
+        #    ordenado exactamente como el Excel (igual al proceso manual) y reindexado
+        #    en FoxPro 2.x puro (.CDX sin bits VFP3)
+        raw_acc1 = open(archivos_por_stem[key_acc1], 'rb').read()
+        meta_acc1, orig_rows_acc1 = _leer_dbf_crudo_dicts(raw_acc1)
 
-    filas_fox2x = []
-    registros_finales = []
+        filas_con_orden = []
+        coincidencias = 0
+        dbf_servidores = set()
+        dbf_ofis = set()
+        dbf_nros = set()
 
-    for orig in orig_rows_acc1:
-        ofi_str = _norm_num_clave_dbf(orig.get('NEX_OFI'))
-        age_str = _norm_num_clave_dbf(orig.get('NEX_AGE'))
-        nro_str = _norm_num_clave_dbf(orig.get('NEX_NRO'))
-        cli_original = orig.get('NEX_CLI', '').strip()
-        cli_norm = _norm_cli_clave_dbf(cli_original)
+        for orig_idx, orig in enumerate(orig_rows_acc1):
+            ofi_str = _norm_num_clave_dbf(orig.get('NEX_OFI'))
+            age_str = _norm_num_clave_dbf(orig.get('NEX_AGE'))
+            nro_str = _norm_num_clave_dbf(orig.get('NEX_NRO'))
+            cli_original = orig.get('NEX_CLI', '').strip()
+            cli_norm = _norm_cli_clave_dbf(cli_original)
+            srv_orig = orig.get('SERVIDOR', '').strip()
+            if srv_orig:
+                dbf_servidores.add(srv_orig)
+            if ofi_str:
+                dbf_ofis.add(ofi_str)
+            if nro_str:
+                dbf_nros.add(nro_str)
 
-        xl = (
-            idx_exacto.get((ofi_str, age_str, nro_str, cli_norm))
-            or idx_nro_cli.get((nro_str, cli_norm))
-            or idx_cli.get(cli_norm)
+            xl = (
+                idx_exacto.get((ofi_str, age_str, nro_str, cli_norm))
+                or idx_nro_cli.get((nro_str, cli_norm))
+                or idx_cli.get(cli_norm)
+            )
+            if xl is not None:
+                coincidencias += 1
+
+            # Fecha: Excel -> YYYYMMDD (o conservar original si existía)
+            fec_dbf_str = orig.get('NEX_FEC', '').strip()
+            fec_iso = ''
+            if xl is not None:
+                v_fec = seguro_parsear_fecha(xl.get('NEX_FEC'))
+                if v_fec is not None:
+                    fec_dbf_str = v_fec.strftime('%Y%m%d')
+                    fec_iso = v_fec.strftime('%Y-%m-%d')
+            elif len(fec_dbf_str) == 8:
+                fec_iso = f"{fec_dbf_str[:4]}-{fec_dbf_str[4:6]}-{fec_dbf_str[6:8]}"
+
+            hra_val = _parse_hora_dbf(xl.get('NEX_HRA')) if xl is not None else orig.get('NEX_HRA', '').strip()
+            glo_val = _parse_texto_dbf(xl.get('NEX_GLO'), max_len=50) if xl is not None else _sanitizar_texto_dbf(orig.get('NEX_GLO', '').strip(), max_len=50)
+
+            obs_val = _parse_entero_dbf(xl.get('NEX_OBS'), default=_parse_entero_dbf(orig.get('NEX_OBS'), 0)) if xl is not None else _parse_entero_dbf(orig.get('NEX_OBS'), 0)
+            niv_val = _parse_entero_dbf(xl.get('NEX_NIV'), default=_parse_entero_dbf(orig.get('NEX_NIV'), 0)) if xl is not None else _parse_entero_dbf(orig.get('NEX_NIV'), 0)
+            ope_val = _parse_entero_dbf(xl.get('NRCX_OPECX'), default=_parse_entero_dbf(orig.get('NRCX_OPECX'), 0)) if xl is not None else _parse_entero_dbf(orig.get('NRCX_OPECX'), 0)
+
+            raw_amb = None
+            if xl is not None:
+                raw_amb = xl.get('NRX_AMB') if 'NRX_AMB' in xl else xl.get('NRCX_AMB')
+            amb_orig = orig.get('NRCX_AMB', orig.get('NRX_AMB', ''))
+            amb_val = _parse_entero_dbf(raw_amb, default=_parse_entero_dbf(amb_orig, 0)) if xl is not None else _parse_entero_dbf(amb_orig, 0)
+
+            eca_val = _parse_entero_dbf(xl.get('ECA'), 0) if xl is not None else 0
+            codprec_val = _parse_entero_dbf(xl.get('CODPRECINT'), 0) if xl is not None else 0
+            tipodisp_val = _parse_entero_dbf(xl.get('TIPODISPCX'), 0) if xl is not None else 0
+            grupo_val = _parse_entero_dbf(xl.get('GRUPO'), 0) if xl is not None else 0
+            sgrupo_val = _parse_entero_dbf(xl.get('SGRUPO'), 0) if xl is not None else 0
+            seccen_val = _parse_entero_dbf(xl.get('SECCEN'), 0) if xl is not None else 0
+            manzcen_val = _parse_entero_dbf(xl.get('MANZCEN'), 0) if xl is not None else 0
+            lotecen_val = _parse_entero_dbf(xl.get('LOTECEN'), 0) if xl is not None else 0
+            carga_val = _parse_entero_dbf(xl.get('CARGA'), _parse_entero_dbf(orig.get('CARGARD'), 0)) if xl is not None else _parse_entero_dbf(orig.get('CARGARD'), 0)
+            orden_val = _parse_entero_dbf(xl.get('ORDEN'), _parse_entero_dbf(orig.get('ORDENRD'), 0)) if xl is not None else _parse_entero_dbf(orig.get('ORDENRD'), 0)
+
+            servidor_val = _sanitizar_texto_dbf(srv_orig, max_len=15) or (_parse_texto_dbf(xl.get('SERVIDOR'), 15) if xl is not None else '')
+
+            fila_32 = {
+                '_DEL': orig.get('_DEL', b' '),
+                'NEX_OFI': _parse_entero_dbf(orig.get('NEX_OFI'), 0),
+                'NEX_AGE': _parse_entero_dbf(orig.get('NEX_AGE'), 0),
+                'NEX_NRO': _parse_entero_dbf(orig.get('NEX_NRO'), 0),
+                'NEX_CLI': cli_original,
+                'NEX_DIR': _sanitizar_texto_dbf(orig.get('NEX_DIR', ''), max_len=70),
+                'NEX_MED': _sanitizar_texto_dbf(orig.get('NEX_MED', ''), max_len=10),
+                'NEX_CIC': _parse_entero_dbf(orig.get('NEX_CIC'), 0),
+                'NEX_TAR': _sanitizar_texto_dbf(orig.get('NEX_TAR', ''), max_len=3),
+                'NEX_NOM': _sanitizar_texto_dbf(orig.get('NEX_NOM', ''), max_len=40),
+                'NEX_DEU': _parse_entero_dbf(orig.get('NEX_DEU'), 0, redondear=True),
+                'NEX_MES': _parse_entero_dbf(orig.get('NEX_MES'), 0),
+                'NEX_MCU': _parse_entero_dbf(orig.get('NEX_MCU'), 0, redondear=True),
+                'NEX_NCU': _parse_entero_dbf(orig.get('NEX_NCU'), 0),
+                'NEX_OLD': _parse_entero_dbf(orig.get('NEX_OLD'), 0),
+                'NEX_OBS': obs_val,
+                'NEX_NIV': niv_val,
+                'NEX_FEC': fec_dbf_str,
+                'NEX_HRA': hra_val,
+                'NEX_GLO': glo_val,
+                'NRCX_OPECX': ope_val,
+                'SERVIDOR': servidor_val,
+                'NRX_AMB': amb_val,
+                'ECA': eca_val,
+                'CODPRECINT': codprec_val,
+                'TIPODISPCX': tipodisp_val,
+                'GRUPO': grupo_val,
+                'SGRUPO': sgrupo_val,
+                'SECCEN': seccen_val,
+                'MANZCEN': manzcen_val,
+                'LOTECEN': lotecen_val,
+                'CARGA': carga_val,
+                'ORDEN': orden_val,
+            }
+            reg_preview = {
+                'NEX_OFI': fila_32['NEX_OFI'],
+                'NEX_AGE': fila_32['NEX_AGE'],
+                'NEX_NRO': fila_32['NEX_NRO'],
+                'NEX_CLI': cli_original,
+                'NEX_NOM': fila_32['NEX_NOM'],
+                'NEX_OBS': obs_val,
+                'NEX_NIV': niv_val,
+                'NRCX_OPECX': ope_val,
+                'NRX_AMB': amb_val,
+                'CODPRECINT': codprec_val,
+                'TIPODISPCX': tipodisp_val,
+                'NEX_FEC': fec_iso,
+                'NEX_HRA': hra_val,
+                'NEX_GLO': glo_val,
+                'CARGA': carga_val,
+                'ORDEN': orden_val,
+                'SERVIDOR': servidor_val or 'SIN SERVIDOR',
+            }
+            sort_key = (0, xl['_xl_pos']) if xl is not None else (1, orig_idx)
+            filas_con_orden.append((sort_key, fila_32, reg_preview))
+
+        # Ordenar filas exactamente en el orden del Excel (igual que MANUAL.zip)
+        filas_con_orden.sort(key=lambda item: item[0])
+        filas_fox2x = [item[1] for item in filas_con_orden]
+        registros_finales = [item[2] for item in filas_con_orden]
+
+        if orig_rows_acc1 and idx_cli and coincidencias == 0:
+            dbf_srv_txt = ', '.join(sorted(dbf_servidores)) or 'N/D'
+            xl_srv_txt = ', '.join(sorted(xl_servidores)) or 'N/D'
+            dbf_ofi_txt = ', '.join(sorted(dbf_ofis)) or 'N/D'
+            xl_ofi_txt = ', '.join(sorted(xl_ofis)) or 'N/D'
+            dbf_nros_s = sorted(dbf_nros, key=lambda x: int(x) if x.isdigit() else 0)
+            xl_nros_s = sorted(xl_nros, key=lambda x: int(x) if x.isdigit() else 0)
+            dbf_nro_txt = ', '.join(dbf_nros_s[:6]) + ('...' if len(dbf_nros_s) > 6 else '')
+            xl_nro_txt = ', '.join(xl_nros_s[:6]) + ('...' if len(xl_nros_s) > 6 else '')
+            raise ValueError(
+                f"No hubo ninguna coincidencia entre Nexpacc1.DBF ({len(orig_rows_acc1)} registros) "
+                f"y el Excel ({len(idx_cli)} suministros). "
+                f"Los archivos no corresponden al mismo lote/servidor: "
+                f"DBF base [SERVIDOR: {dbf_srv_txt}, OFI: {dbf_ofi_txt}, NRO: {dbf_nro_txt}] vs "
+                f"Excel [SERVIDOR: {xl_srv_txt}, OFI: {xl_ofi_txt}, NRO: {xl_nro_txt}]. "
+                f"Verifica que los DBF/CDX origen y el Excel sean del mismo servidor y fecha."
+            )
+
+        from .cierres_cdx import (
+            construir_nexpacci_cdx,
+            construir_nexpacc1_cdx,
+            construir_nexpacc2_cdx,
         )
 
-        # Fecha: Excel -> YYYYMMDD (o conservar original si existía)
-        fec_dbf_str = orig.get('NEX_FEC', '').strip()
-        fec_iso = ''
-        if xl is not None:
-            v_fec = seguro_parsear_fecha(xl.get('NEX_FEC'))
-            if v_fec is not None:
-                fec_dbf_str = v_fec.strftime('%Y%m%d')
-                fec_iso = v_fec.strftime('%Y-%m-%d')
-        elif len(fec_dbf_str) == 8:
-            fec_iso = f"{fec_dbf_str[:4]}-{fec_dbf_str[4:6]}-{fec_dbf_str[6:8]}"
+        # Carpeta limpia de salida con exactamente los 6 archivos en formato FoxPro 2.x puro
+        out_dir = os.path.join(temp_dir, 'salida_cierres')
+        os.makedirs(out_dir, exist_ok=True)
 
-        hra_val = _parse_hora_dbf(xl.get('NEX_HRA')) if xl is not None else orig.get('NEX_HRA', '').strip()
-        glo_val = _parse_texto_dbf(xl.get('NEX_GLO'), max_len=50) if xl is not None else orig.get('NEX_GLO', '').strip()
+        # 1) NEXPACC1.dbf + Nexpacc1.CDX (FoxPro 2.x 0x03, 32 cols, reindexado)
+        with open(os.path.join(out_dir, 'NEXPACC1.dbf'), 'wb') as fw:
+            fw.write(_construir_nexpacc1_fox2x_bytes(meta_acc1, filas_fox2x))
+        with open(os.path.join(out_dir, 'Nexpacc1.CDX'), 'wb') as fw:
+            fw.write(construir_nexpacc1_cdx(filas_fox2x))
 
-        obs_val = _parse_entero_dbf(xl.get('NEX_OBS'), default=_parse_entero_dbf(orig.get('NEX_OBS'), 0)) if xl is not None else _parse_entero_dbf(orig.get('NEX_OBS'), 0)
-        niv_val = _parse_entero_dbf(xl.get('NEX_NIV'), default=_parse_entero_dbf(orig.get('NEX_NIV'), 0)) if xl is not None else _parse_entero_dbf(orig.get('NEX_NIV'), 0)
-        ope_val = _parse_entero_dbf(xl.get('NRCX_OPECX'), default=_parse_entero_dbf(orig.get('NRCX_OPECX'), 0)) if xl is not None else _parse_entero_dbf(orig.get('NRCX_OPECX'), 0)
+        # 2) NEXPACCI.dbf + Nexpacci.CDX (FoxPro 2.x 0x03, NEX_GRA vacío -> 0, reindexado)
+        if key_acci:
+            raw_acci = open(archivos_por_stem[key_acci], 'rb').read()
+            b_acci_fox2x = _convertir_vfp3_a_fox2x_bytes(raw_acci, campos_cero_si_vacio=('NEX_GRA',))
+            with open(os.path.join(out_dir, 'NEXPACCI.dbf'), 'wb') as fw:
+                fw.write(b_acci_fox2x)
+            _, rows_acci = _leer_dbf_crudo_dicts(b_acci_fox2x)
+            with open(os.path.join(out_dir, 'Nexpacci.CDX'), 'wb') as fw:
+                fw.write(construir_nexpacci_cdx(rows_acci))
 
-        raw_amb = None
-        if xl is not None:
-            raw_amb = xl.get('NRX_AMB') if 'NRX_AMB' in xl else xl.get('NRCX_AMB')
-        amb_orig = orig.get('NRCX_AMB', orig.get('NRX_AMB', ''))
-        amb_val = _parse_entero_dbf(raw_amb, default=_parse_entero_dbf(amb_orig, 0)) if xl is not None else _parse_entero_dbf(amb_orig, 0)
+        # 3) NEXPACC2.dbf + Nexpacc2.CDX (FoxPro 2.x 0x03, reindexado)
+        if key_acc2:
+            raw_acc2 = open(archivos_por_stem[key_acc2], 'rb').read()
+            b_acc2_fox2x = _convertir_vfp3_a_fox2x_bytes(raw_acc2)
+            with open(os.path.join(out_dir, 'NEXPACC2.dbf'), 'wb') as fw:
+                fw.write(b_acc2_fox2x)
+            _, rows_acc2 = _leer_dbf_crudo_dicts(b_acc2_fox2x)
+            with open(os.path.join(out_dir, 'Nexpacc2.CDX'), 'wb') as fw:
+                fw.write(construir_nexpacc2_cdx(rows_acc2))
 
-        eca_val = _parse_entero_dbf(xl.get('ECA'), 0) if xl is not None else 0
-        codprec_val = _parse_entero_dbf(xl.get('CODPRECINT'), 0) if xl is not None else 0
-        tipodisp_val = _parse_entero_dbf(xl.get('TIPODISPCX'), 0) if xl is not None else 0
-        grupo_val = _parse_entero_dbf(xl.get('GRUPO'), 0) if xl is not None else 0
-        sgrupo_val = _parse_entero_dbf(xl.get('SGRUPO'), 0) if xl is not None else 0
-        seccen_val = _parse_entero_dbf(xl.get('SECCEN'), 0) if xl is not None else 0
-        manzcen_val = _parse_entero_dbf(xl.get('MANZCEN'), 0) if xl is not None else 0
-        lotecen_val = _parse_entero_dbf(xl.get('LOTECEN'), 0) if xl is not None else 0
-        carga_val = _parse_entero_dbf(xl.get('CARGA'), _parse_entero_dbf(orig.get('CARGARD'), 0)) if xl is not None else _parse_entero_dbf(orig.get('CARGARD'), 0)
-        orden_val = _parse_entero_dbf(xl.get('ORDEN'), _parse_entero_dbf(orig.get('ORDENRD'), 0)) if xl is not None else _parse_entero_dbf(orig.get('ORDENRD'), 0)
-
-        servidor_val = orig.get('SERVIDOR', '').strip() or (_parse_texto_dbf(xl.get('SERVIDOR'), 15) if xl is not None else '')
-
-        fila_32 = {
-            '_DEL': orig.get('_DEL', b' '),
-            'NEX_OFI': _parse_entero_dbf(orig.get('NEX_OFI'), 0),
-            'NEX_AGE': _parse_entero_dbf(orig.get('NEX_AGE'), 0),
-            'NEX_NRO': _parse_entero_dbf(orig.get('NEX_NRO'), 0),
-            'NEX_CLI': cli_original,
-            'NEX_DIR': orig.get('NEX_DIR', '').rstrip(),
-            'NEX_MED': orig.get('NEX_MED', '').rstrip(),
-            'NEX_CIC': _parse_entero_dbf(orig.get('NEX_CIC'), 0),
-            'NEX_TAR': orig.get('NEX_TAR', '').rstrip(),
-            'NEX_NOM': orig.get('NEX_NOM', '').rstrip(),
-            'NEX_DEU': _parse_entero_dbf(orig.get('NEX_DEU'), 0, redondear=True),
-            'NEX_MES': _parse_entero_dbf(orig.get('NEX_MES'), 0),
-            'NEX_MCU': _parse_entero_dbf(orig.get('NEX_MCU'), 0, redondear=True),
-            'NEX_NCU': _parse_entero_dbf(orig.get('NEX_NCU'), 0),
-            'NEX_OLD': _parse_entero_dbf(orig.get('NEX_OLD'), 0),
-            'NEX_OBS': obs_val,
-            'NEX_NIV': niv_val,
-            'NEX_FEC': fec_dbf_str,
-            'NEX_HRA': hra_val,
-            'NEX_GLO': glo_val,
-            'NRCX_OPECX': ope_val,
-            'SERVIDOR': servidor_val,
-            'NRX_AMB': amb_val,
-            'ECA': eca_val,
-            'CODPRECINT': codprec_val,
-            'TIPODISPCX': tipodisp_val,
-            'GRUPO': grupo_val,
-            'SGRUPO': sgrupo_val,
-            'SECCEN': seccen_val,
-            'MANZCEN': manzcen_val,
-            'LOTECEN': lotecen_val,
-            'CARGA': carga_val,
-            'ORDEN': orden_val,
-        }
-        filas_fox2x.append(fila_32)
-
-        registros_finales.append({
-            'NEX_OFI': fila_32['NEX_OFI'],
-            'NEX_AGE': fila_32['NEX_AGE'],
-            'NEX_NRO': fila_32['NEX_NRO'],
-            'NEX_CLI': cli_original,
-            'NEX_NOM': fila_32['NEX_NOM'],
-            'NEX_OBS': obs_val,
-            'NEX_NIV': niv_val,
-            'NRCX_OPECX': ope_val,
-            'NRX_AMB': amb_val,
-            'CODPRECINT': codprec_val,
-            'TIPODISPCX': tipodisp_val,
-            'NEX_FEC': fec_iso,
-            'NEX_HRA': hra_val,
-            'NEX_GLO': glo_val,
-            'CARGA': carga_val,
-            'ORDEN': orden_val,
-            'SERVIDOR': servidor_val or 'SIN SERVIDOR',
-        })
-
-    # Carpeta limpia de salida con exactamente los 6 archivos en el formato Fox2x esperado
-    out_dir = os.path.join(temp_dir, 'salida_cierres')
-    os.makedirs(out_dir, exist_ok=True)
-
-    # 1) NEXPACC1.dbf (Fox2x 0x03, 32 columnas)
-    with open(os.path.join(out_dir, 'NEXPACC1.dbf'), 'wb') as fw:
-        fw.write(_construir_nexpacc1_fox2x_bytes(meta_acc1, filas_fox2x))
-
-    # 2) NEXPACCI.dbf (Fox2x 0x03, NEX_GRA vacío -> 0, idéntico byte a byte al manual)
-    if key_acci:
-        raw_acci = open(archivos_por_stem[key_acci], 'rb').read()
-        with open(os.path.join(out_dir, 'NEXPACCI.dbf'), 'wb') as fw:
-            fw.write(_convertir_vfp3_a_fox2x_bytes(raw_acci, campos_cero_si_vacio=('NEX_GRA',)))
-
-    # 3) NEXPACC2.dbf (Fox2x 0x03, idéntico byte a byte al manual)
-    if key_acc2:
-        raw_acc2 = open(archivos_por_stem[key_acc2], 'rb').read()
-        with open(os.path.join(out_dir, 'NEXPACC2.dbf'), 'wb') as fw:
-            fw.write(_convertir_vfp3_a_fox2x_bytes(raw_acc2))
-
-    # 4) Copiar los archivos .CDX originales intactos (con sus nombres estándar)
-    mapa_cdx_nombres = {
-        'nexpacci': 'Nexpacci.CDX',
-        'nexpacc1': 'Nexpacc1.CDX',
-        'nexpacc2': 'Nexpacc2.CDX',
-    }
-    for (stem, ext), src_path in archivos_por_stem.items():
-        if ext == '.cdx':
-            dest_name = mapa_cdx_nombres.get(stem, os.path.basename(src_path))
-            shutil.copy2(src_path, os.path.join(out_dir, dest_name))
-
-    return temp_dir, out_dir, registros_finales
+        return temp_dir, out_dir, registros_finales
+    except Exception:
+        shutil.rmtree(temp_dir, ignore_errors=True)
+        raise
 
 
 @app.route('/api/cierres/previsualizar', methods=['POST'])
@@ -5765,6 +5837,9 @@ def previsualizar_cierres():
             for servidor, group in df.groupby('SERVIDOR'):
                 data_agrupada[str(servidor)] = group.to_dict(orient='records')
         return jsonify(data_agrupada)
+
+    except ValueError as ve:
+        return jsonify({'error': str(ve)}), 400
 
     except Exception as e:
         print(f"Error en previsualizar_cierres: {e}")
@@ -5805,6 +5880,9 @@ def descargar_cierres():
             as_attachment=True,
             download_name='entregable_cierres.zip'
         )
+
+    except ValueError as ve:
+        return jsonify({'error': str(ve)}), 400
 
     except Exception as e:
         print(f"Error en descargar_cierres: {e}")
@@ -19904,3 +19982,7 @@ FOTOCHECK = registrar_fotocheck(app, db, Empleado, DocumentoEmpleado)
 # Actualizador OTA (la app movil se actualiza sola)
 from .actualizador import registrar_actualizador
 registrar_actualizador(app, db=db, seguridad=SEGURIDAD, registrar_evento=registrar_evento)
+
+# Auto-Lectura IA aislada para Revalidación (no modifica flujo existente ni trabajo en campo)
+from .revalidacion_ia import registrar_revalidacion_ia
+REVALIDACION_IA = registrar_revalidacion_ia(app, db, MatrizValidacion, Imagen)
