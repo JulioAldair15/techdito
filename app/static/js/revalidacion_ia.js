@@ -108,11 +108,15 @@
                             </div>
                             <div class="rev-ia-field">
                                 <label for="rev-ia-model">Modelo Gratis</label>
-                                <select id="rev-ia-model">
-                                    <option value="gemini-2.5-flash-lite">gemini-2.5-flash-lite (Rápido / Free)</option>
-                                    <option value="gemma-3-27b-it">gemma-3-27b-it (Alta cuota Free)</option>
-                                    <option value="gemini-2.5-flash">gemini-2.5-flash (Máxima precisión)</option>
-                                </select>
+                                <div class="rev-ia-key-wrap">
+                                    <select id="rev-ia-model">
+                                        <option value="gemini-3.5-flash-lite">gemini-3.5-flash-lite (Rápido / Free)</option>
+                                        <option value="gemma-3-27b-it">gemma-3-27b-it (Alta cuota Free)</option>
+                                        <option value="gemini-3.5-flash">gemini-3.5-flash (Máxima precisión)</option>
+                                        <option value="gemini-2.5-flash">gemini-2.5-flash (Alternativa)</option>
+                                    </select>
+                                    <button type="button" class="rev-ia-btn rev-ia-btn-ghost" id="rev-ia-btn-detectar-modelos" title="Detectar modelos habilitados en tu API Key"><i class="fas fa-sync-alt"></i></button>
+                                </div>
                             </div>
                             <div class="rev-ia-field" style="min-width:85px;">
                                 <label for="rev-ia-batch">Fotos / lote</label>
@@ -268,9 +272,44 @@
         const savedKey = localStorage.getItem(STORAGE_KEY_API) || "";
         const savedModel = localStorage.getItem(STORAGE_KEY_MODEL) || "";
         if (savedKey) inputKey.value = savedKey;
-        if (savedModel && selModel.querySelector(`option[value="${savedModel}"]`)) {
+        if (savedModel && savedModel !== "gemini-2.5-flash-lite" && selModel.querySelector(`option[value="${savedModel}"]`)) {
             selModel.value = savedModel;
+        } else if (savedModel === "gemini-2.5-flash-lite") {
+            localStorage.setItem(STORAGE_KEY_MODEL, "gemini-3.5-flash-lite");
         }
+
+        document.getElementById("rev-ia-btn-detectar-modelos").addEventListener("click", async () => {
+            const key = inputKey.value.trim();
+            const btn = document.getElementById("rev-ia-btn-detectar-modelos");
+            btn.disabled = true;
+            try {
+                const resp = await fetch("/api/revalidacion_ia/modelos", {
+                    method: "POST",
+                    headers: { "Content-Type": "application/json" },
+                    body: JSON.stringify({ api_key: key }),
+                });
+                const data = await resp.json();
+                if (!data.success || !data.modelos?.length) {
+                    alert("No se pudieron listar modelos: " + (data.error || "Sin resultados"));
+                    return;
+                }
+                const actual = selModel.value;
+                selModel.innerHTML = data.modelos
+                    .map((m) => `<option value="${esc(m.id)}">${esc(m.id)}</option>`)
+                    .join("");
+                const preferido = data.modelos.find((m) => m.id === actual)
+                    || data.modelos.find((m) => m.id.includes("flash-lite"))
+                    || data.modelos.find((m) => m.id.includes("flash"))
+                    || data.modelos[0];
+                if (preferido) selModel.value = preferido.id;
+                localStorage.setItem(STORAGE_KEY_MODEL, selModel.value);
+                alert(`Se detectaron ${data.modelos.length} modelos activos en tu clave. Seleccionado: ${selModel.value}`);
+            } catch (err) {
+                alert("Error de conexión consultando modelos.");
+            } finally {
+                btn.disabled = false;
+            }
+        });
 
         inputKey.addEventListener("change", () => {
             localStorage.setItem(STORAGE_KEY_API, inputKey.value.trim());
