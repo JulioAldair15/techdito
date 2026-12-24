@@ -222,21 +222,35 @@ def _buscar_fotos_lote(db, Imagen, registros) -> dict[int, list[dict[str, str]]]
         for i in range(0, len(lista_codigos), 500):
             chunk = lista_codigos[i : i + 500]
             imgs = (
-                db.session.query(Imagen.suministro, Imagen.carpeta, Imagen.filename)
+                db.session.query(
+                    Imagen.suministro,
+                    Imagen.carpeta,
+                    Imagen.filename,
+                    Imagen.leyenda,
+                    Imagen.origen,
+                )
                 .filter(Imagen.suministro.in_(chunk))
                 .all()
             )
-            for sum_val, carpeta, filename in imgs:
+            for sum_val, carpeta, filename, leyenda, origen in imgs:
                 if not carpeta or not filename:
                     continue
-                # Solo carpetas de LECTURAS (carpeta de 6 dígitos YYYYMM, igual que /buscar)
-                if not (carpeta.isdigit() and len(carpeta) == 6):
+                carpeta_norm = str(carpeta).replace("\\", "/").strip("/")
+                # Acepta tanto "202612/7" (indexador actual) como "202612" (legado), igual que /buscar
+                es_lectura = (
+                    (origen or "").strip().lower() == "lecturas"
+                    or " - " in (leyenda or "")
+                    or bool(re.match(r"^\d{6}(/|$)", carpeta_norm))
+                )
+                if not es_lectura:
                     continue
-                match = re.search(r"_C(\d+)_", filename)
-                if match:
-                    carpeta_rel = f"{carpeta}/{match.group(1)}"
+
+                if carpeta_norm.isdigit() and len(carpeta_norm) == 6:
+                    match = re.search(r"_C(\d+)_", filename)
+                    carpeta_rel = f"{carpeta_norm}/{match.group(1)}" if match else carpeta_norm
                 else:
-                    carpeta_rel = carpeta
+                    carpeta_rel = carpeta_norm
+
                 clave_sum = (sum_val or "").strip().zfill(11)
                 fotos_por_suministro.setdefault(clave_sum, []).append((carpeta_rel, filename))
 
@@ -285,15 +299,16 @@ def _buscar_fotos_lote(db, Imagen, registros) -> dict[int, list[dict[str, str]]]
 
 
 def _leer_imagen_bytes(carpeta_url: str, archivo: str) -> bytes | None:
-    """Lee la foto desde la red local UNC y, si no está accesible, cae al servidor HTTP."""
-    sub_win = carpeta_url.replace("/", os.sep)
-    ruta_unc = os.path.join(BASE_LECTURAS_UNC, sub_win, archivo)
-    try:
-        if os.path.isfile(ruta_unc):
-            with open(ruta_unc, "rb") as fh:
-                return fh.read()
-    except OSError:
-        pass
+    """Lee la foto desde la red local UNC (en Windows) o desde el servidor HTTP de almacenamiento."""
+    if os.name == "nt":
+        sub_win = carpeta_url.replace("/", os.sep)
+        ruta_unc = os.path.join(BASE_LECTURAS_UNC, sub_win, archivo)
+        try:
+            if os.path.isfile(ruta_unc):
+                with open(ruta_unc, "rb") as fh:
+                    return fh.read()
+        except OSError:
+            pass
 
     try:
         url = f"{BASE_IMAGE_PUBLIC_URL}/{carpeta_url}/{archivo}"
