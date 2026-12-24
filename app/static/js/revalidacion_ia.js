@@ -132,7 +132,11 @@
                             </div>
                             <label class="rev-ia-check" title="Si está activo, toda discrepancia en estado PENDIENTE pasa directo a POR MODIFICAR. Nunca toca órdenes descargadas o validadas en campo.">
                                 <input type="checkbox" id="rev-ia-auto-enviar">
-                                Auto-pasar discrepancias PENDIENTES a revisión manual
+                                Auto-pasar discrepancias PENDIENTES
+                            </label>
+                            <label class="rev-ia-check" title="Reprocesa también los registros ya analizados en este lote.">
+                                <input type="checkbox" id="rev-ia-reanalizar">
+                                Re-analizar todo
                             </label>
                             <button type="button" class="rev-ia-btn rev-ia-btn-primary" id="rev-ia-btn-iniciar">
                                 <i class="fas fa-play"></i> Iniciar Auto-Lectura IA
@@ -709,11 +713,12 @@
         const batchSize = Number(document.getElementById("rev-ia-batch").value) || 6;
         const delaySec = Math.max(1, Number(document.getElementById("rev-ia-delay").value) || 4);
         const autoEnviar = document.getElementById("rev-ia-auto-enviar").checked;
+        const reanalizarTodo = document.getElementById("rev-ia-reanalizar").checked;
 
-        // Solo procesar los que tienen foto y aún no fueron analizados (o tuvieron error)
-        const pendientes = state.filas.filter((f) => f.total_fotos > 0 && (!f.analizado || f.resultado === "ERROR"));
+        // Procesar los que tienen foto (pendientes/error, o todos si marcó Re-analizar todo)
+        const pendientes = state.filas.filter((f) => f.total_fotos > 0 && (reanalizarTodo || !f.analizado || f.resultado === "ERROR"));
         if (!pendientes.length) {
-            alert("No hay registros pendientes con fotografía en este lote.");
+            alert("No hay registros pendientes con fotografía en este lote. (Marca 'Re-analizar todo' si deseas volver a leerlos).");
             return;
         }
 
@@ -726,6 +731,7 @@
         const total = pendientes.length;
         let procesados = 0;
         let idx = 0;
+        let reintentosSeguidos = 0;
 
         try {
             while (idx < total && !state.pausarSolicitado) {
@@ -750,14 +756,25 @@
                 });
                 const data = await resp.json();
 
-                if (resp.status === 429 || data.rate_limited) {
-                    const espera = Number(data.retry_after_sec || 15);
+                if (resp.status === 429 || resp.status === 503 || data.rate_limited || data.retryable) {
+                    reintentosSeguidos++;
+                    if (reintentosSeguidos > 6) {
+                        mostrarProgreso(true, `Pausado tras varios reintentos: ${data.error || "Servidor saturado"}. Presiona Iniciar para continuar donde quedó.`, (procesados / total) * 100, false);
+                        break;
+                    }
+                    const baseEspera = Number(data.retry_after_sec || 10);
+                    const espera = Math.min(60, baseEspera + (reintentosSeguidos - 1) * 5);
+                    const motivo = resp.status === 429 || data.rate_limited
+                        ? "Límite gratuito (429)"
+                        : `Alta demanda Gemini (${resp.status || "red"})`;
                     for (let s = espera; s > 0 && !state.pausarSolicitado; s--) {
-                        mostrarProgreso(true, `Límite gratuito alcanzado (429). Reanudando automáticamente en ${s}s...`, (procesados / total) * 100, true);
+                        mostrarProgreso(true, `${motivo}. Reintento ${reintentosSeguidos}/6 automáticamente en ${s}s...`, (procesados / total) * 100, true);
                         await dormir(1000);
                     }
-                    continue; // Reintenta el mismo bloque
+                    continue; // Reintenta el mismo bloque sin perder avance
                 }
+
+                reintentosSeguidos = 0;
 
                 if (!resp.ok || !data.success) {
                     mostrarProgreso(true, `Detenido: ${data.error || "Error en API"}`, (procesados / total) * 100, false);
