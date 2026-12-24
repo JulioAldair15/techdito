@@ -600,7 +600,9 @@
 
         const f = fotos[state.fotoIdx] || fotos[0];
         idxLbl.textContent = `${state.fotoIdx + 1}/${fotos.length}`;
-        stage.innerHTML = `<img id="rev-ia-img" src="${esc(f.url_local)}" alt="${esc(f.archivo)}" onerror="if(!this.dataset.fb){this.dataset.fb='1';this.src='${esc(f.url_publica)}';}">`;
+        const urlPrimaria = f.url_publica || f.url_local;
+        const urlRespaldo = f.url_local || f.url_publica;
+        stage.innerHTML = `<img id="rev-ia-img" src="${esc(urlPrimaria)}" alt="${esc(f.archivo)}" onerror="if(!this.dataset.fb){this.dataset.fb='1';this.src='${esc(urlRespaldo)}';}">`;
         aplicarTransformFoto();
     }
 
